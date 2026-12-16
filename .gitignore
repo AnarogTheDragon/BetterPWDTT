@@ -7,8 +7,7 @@ bin/
 
 # Frontend dependencies & generated build output
 frontend/node_modules/
-frontend/dist/*
-!frontend/dist/.gitkeep
+frontend/dist/
 
 # Local / OS / editor temporary files
 .DS_Store

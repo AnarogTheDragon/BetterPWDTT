@@ -77,6 +77,9 @@ try {
         if ($authExit -ne 0) {
             throw "GitHub CLI is not authenticated. Run 'gh auth login'."
         }
+        $ErrorActionPreference = "Continue"
+        & $ghExe auth setup-git 2>&1 | Out-Null
+        $ErrorActionPreference = $prevEAP
         $existingTag = git tag -l $tag
         if ($existingTag) {
             throw "Git tag '$tag' already exists locally."
