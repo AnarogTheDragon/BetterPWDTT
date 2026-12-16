@@ -2,13 +2,16 @@ param(
     [Parameter(Mandatory = $true)]
     [string]$Version,
     [string]$Notes = "",
-    [string]$RootDir = (Split-Path -Parent $PSScriptRoot),
+    [string]$RootDir = "",
     [switch]$WithCore,
     [switch]$RebuildServer,
     [switch]$DryRun
 )
 
 $ErrorActionPreference = "Stop"
+if ([string]::IsNullOrWhiteSpace($RootDir)) {
+    $RootDir = Split-Path -Parent $PSScriptRoot
+}
 
 $ver = $Version.Trim().TrimStart("v", "V")
 if ($ver -notmatch '^\d+\.\d+\.\d+$') {
@@ -134,8 +137,14 @@ try {
     if ($LASTEXITCODE -ne 0) { throw "git push tag failed" }
 
     $exePath = Join-Path $RootDir "bin\BetterPWDTT.exe"
-    & $ghExe release create $tag "${exePath}#BetterPWDTT.exe" --title "BetterPWDTT $tag" --notes $Notes
-    if ($LASTEXITCODE -ne 0) { throw "gh release create failed" }
+    $notesFile = [System.IO.Path]::GetTempFileName()
+    try {
+        [System.IO.File]::WriteAllText($notesFile, $Notes, $utf8NoBom)
+        & $ghExe release create $tag "${exePath}#BetterPWDTT.exe" --title "BetterPWDTT $tag" --notes-file $notesFile
+        if ($LASTEXITCODE -ne 0) { throw "gh release create failed" }
+    } finally {
+        Remove-Item $notesFile -ErrorAction SilentlyContinue
+    }
 
     Write-Host "Successfully published BetterPWDTT $tag!" -ForegroundColor Green
 } finally {
