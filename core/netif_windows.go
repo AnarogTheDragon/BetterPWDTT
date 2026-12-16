@@ -107,7 +107,7 @@ func DialDNSContext(ctx context.Context, network, addr string, timeout time.Dura
 
 	ifIndex, localIP := discoverPhysicalInterface4()
 	if ifIndex == 0 || (dstIP != nil && dstIP.To4() == nil) {
-		DebugLogf("[DNS/IF] unbound dial %s %s (ifIndex=%d, dstIP=%v)", network, addr, ifIndex, dstIP)
+		VerboseWarnf("[DNS/IF] unbound dial %s %s (ifIndex=%d, dstIP=%v)", network, addr, ifIndex, dstIP)
 		return d.DialContext(ctx, network, addr)
 	}
 
@@ -133,18 +133,18 @@ func DialDNSContext(ctx context.Context, network, addr string, timeout time.Dura
 		if err := rc.Control(func(fd uintptr) {
 			sockErr = bindSocketToInterface4(windows.Handle(fd), ifIndex)
 		}); err != nil {
-			DebugLogf("[DNS/IF] socket control failed %s -> %s (ifIndex=%d): %v", ctrlNet, ctrlAddr, ifIndex, err)
+			VerboseErrorf("[DNS/IF] socket control failed %s -> %s (ifIndex=%d): %v", ctrlNet, ctrlAddr, ifIndex, err)
 			return err
 		}
 		if sockErr != nil {
-			DebugLogf("[DNS/IF] IP_UNICAST_IF failed %s -> %s (ifIndex=%d): %v", ctrlNet, ctrlAddr, ifIndex, sockErr)
+			VerboseErrorf("[DNS/IF] IP_UNICAST_IF failed %s -> %s (ifIndex=%d): %v", ctrlNet, ctrlAddr, ifIndex, sockErr)
 		}
 		return sockErr
 	}
 
 	conn, err := d.DialContext(ctx, network, addr)
 	if err != nil {
-		DebugLogf("[DNS/IF] bound dial failed %s -> %s (ifIndex=%d localIP=%v): %v", network, addr, ifIndex, localIP, err)
+		VerboseErrorf("[DNS/IF] bound dial failed %s -> %s (ifIndex=%d localIP=%v): %v", network, addr, ifIndex, localIP, err)
 	}
 	return conn, err
 }

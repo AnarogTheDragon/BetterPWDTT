@@ -78,8 +78,8 @@ func NewTunnelService(settings *SettingsService, profiles *ProfilesService, auth
 
 func (s *TunnelService) ServiceStartup(_ context.Context, _ application.ServiceOptions) error {
 	_, _ = EnsureAppDirs()
-	core.SetDebugLogSink(func(msg string) {
-		s.AppendLog("DEBUG", msg)
+	core.SetVerboseLogSink(func(level, msg string) {
+		s.AppendLog(level, msg)
 	})
 	if s.settings != nil {
 		core.SetVerboseLogging(s.settings.GetSettings().VerboseLogs)
@@ -110,8 +110,10 @@ func (s *TunnelService) AppendLog(level, msg string) {
 	if msg == "" {
 		return
 	}
-	if level == "INFO" && strings.HasPrefix(strings.ToLower(msg), "[debug]") {
-		level = "DEBUG"
+	if level == "INFO" {
+		if inferred := core.ClassifyLogLevel(msg); inferred != "INFO" {
+			level = inferred
+		}
 	}
 	entry := LogEntry{
 		Time:    time.Now().Format("15:04:05.000"),

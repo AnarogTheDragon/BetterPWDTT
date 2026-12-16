@@ -98,7 +98,7 @@ func (c *dnsChain) markFailed(i int, err error) {
 	if first {
 		log.Printf("[DNS] %s не отвечает (%v) — пробуем следующий", c.upstreams[i], shortDNSErr(err))
 	} else {
-		DebugLogf("[DNS] upstream %s failed (cooldown active): %v", c.upstreams[i], err)
+		VerboseErrorf("[DNS] upstream %s failed (cooldown active): %v", c.upstreams[i], err)
 	}
 }
 
@@ -135,7 +135,7 @@ func (c *dnsChain) resolve(ctx context.Context, query []byte) ([]byte, error) {
 		}
 		if err != nil {
 			lastErr = err
-			DebugLogf("[DNS] %s (%s) failed in %s: %v", c.upstreams[i].kind, c.upstreams[i].addr, time.Since(t0).Round(time.Millisecond), err)
+			VerboseErrorf("[DNS] %s (%s) failed in %s: %v", c.upstreams[i].kind, c.upstreams[i].addr, time.Since(t0).Round(time.Millisecond), err)
 			c.markFailed(i, err)
 			continue
 		}
@@ -143,7 +143,7 @@ func (c *dnsChain) resolve(ctx context.Context, query []byte) ([]byte, error) {
 		c.markOK(i)
 		return resp, nil
 	}
-	DebugLogf("[DNS] all %d upstreams failed for label=%s: %v", len(c.upstreams), c.label, lastErr)
+	VerboseErrorf("[DNS] all %d upstreams failed for label=%s: %v", len(c.upstreams), c.label, lastErr)
 	return nil, fmt.Errorf("dns: ни один сервер не ответил: %w", lastErr)
 }
 
@@ -182,7 +182,7 @@ func (c *dnsChain) exchange(ctx context.Context, u dnsUpstream, query []byte) ([
 	resp, err := udpDNSExchange(ctx, u.addr, query)
 	if err == nil && len(resp) > 2 && resp[2]&0x02 != 0 {
 		// Ответ обрезан (TC) — тот же сервер по TCP.
-		DebugLogf("[DNS] truncated UDP reply from %s, retrying TCP", u.addr)
+		VerboseWarnf("[DNS] truncated UDP reply from %s, retrying TCP", u.addr)
 		return tcpDNSExchange(ctx, u.addr, query)
 	}
 	return resp, err
@@ -250,12 +250,12 @@ func dohExchange(ctx context.Context, client *http.Client, endpoint string, quer
 	}
 	resp, err := client.Do(req)
 	if err != nil {
-		DebugLogf("[DNS/DoH] POST %s (Host=%s) transport error: %v", safeURLForLog(endpoint), dohHostHeader(endpoint), err)
+		VerboseErrorf("[DNS/DoH] POST %s (Host=%s) transport error: %v", safeURLForLog(endpoint), dohHostHeader(endpoint), err)
 		return nil, err
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		DebugLogf("[DNS/DoH] POST %s (Host=%s) HTTP %d", safeURLForLog(endpoint), dohHostHeader(endpoint), resp.StatusCode)
+		VerboseErrorf("[DNS/DoH] POST %s (Host=%s) HTTP %d", safeURLForLog(endpoint), dohHostHeader(endpoint), resp.StatusCode)
 		return nil, fmt.Errorf("HTTP %d", resp.StatusCode)
 	}
 	return io.ReadAll(io.LimitReader(resp.Body, 65535))

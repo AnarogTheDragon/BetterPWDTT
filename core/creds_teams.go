@@ -171,22 +171,26 @@ func newTeamsPost() (teamsPost, error) {
 
 		resp, err := client.Do(req)
 		if err != nil {
-			DebugLogf("[HTTP/Teams] POST %s transport error: %v", safeURLForLog(url), err)
+			VerboseErrorf("[HTTP/Teams] POST %s transport error: %v", safeURLForLog(url), err)
 			return nil, "", err
 		}
 		defer resp.Body.Close()
 
 		raw, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 		if err != nil {
-			DebugLogf("[HTTP/Teams] POST %s HTTP %d read error: %v", safeURLForLog(url), resp.StatusCode, err)
+			VerboseErrorf("[HTTP/Teams] POST %s HTTP %d read error: %v", safeURLForLog(url), resp.StatusCode, err)
 			return nil, "", err
 		}
 		var out map[string]interface{}
 		if err := json.Unmarshal(raw, &out); err != nil {
-			DebugLogf("[HTTP/Teams] POST %s -> HTTP %d invalid JSON (%d bytes)", safeURLForLog(url), resp.StatusCode, len(raw))
+			VerboseErrorf("[HTTP/Teams] POST %s -> HTTP %d invalid JSON (%d bytes)", safeURLForLog(url), resp.StatusCode, len(raw))
 			return nil, "", fmt.Errorf("HTTP %d, ответ не JSON", resp.StatusCode)
 		}
-		DebugLogf("[HTTP/Teams] POST %s -> HTTP %d (%d bytes)", safeURLForLog(url), resp.StatusCode, len(raw))
+		if resp.StatusCode >= 400 {
+			VerboseErrorf("[HTTP/Teams] POST %s -> HTTP %d (%d bytes)", safeURLForLog(url), resp.StatusCode, len(raw))
+		} else {
+			DebugLogf("[HTTP/Teams] POST %s -> HTTP %d (%d bytes)", safeURLForLog(url), resp.StatusCode, len(raw))
+		}
 		return out, resp.Header.Get("Date"), nil
 	}, nil
 }

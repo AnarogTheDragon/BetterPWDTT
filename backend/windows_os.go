@@ -31,26 +31,35 @@ func hideWindow(cmd *exec.Cmd) {
 	}
 }
 
-func runHiddenCmd(name string, args ...string) (string, error) {
+func execHiddenCmd(logErrors bool, name string, args ...string) (string, error) {
 	cmd := exec.Command(name, args...)
 	hideWindow(cmd)
 	rawOut, err := cmd.CombinedOutput()
 	out := strings.TrimSpace(string(rawOut))
 	if core.IsVerboseLogging() {
-		if err != nil {
-			core.DebugLogf("[PROC] %s %s failed (%v): %q", name, strings.Join(args, " "), err, out)
-		} else {
+		if err != nil && logErrors {
+			core.VerboseErrorf("[PROC] %s %s failed (%v): %q", name, strings.Join(args, " "), err, out)
+		} else if err == nil {
 			core.DebugLogf("[PROC] %s %s ok", name, strings.Join(args, " "))
 		}
 	}
 	return out, err
 }
 
+func runHiddenCmd(name string, args ...string) (string, error) {
+	return execHiddenCmd(true, name, args...)
+}
+
+func runHiddenCmdQuiet(name string, args ...string) (string, error) {
+	return execHiddenCmd(false, name, args...)
+}
+
 // SetAutoStart creates or removes a UAC-free elevated logon scheduled task for BetterPWDTT.
 func SetAutoStart(enabled bool) error {
 	if !enabled {
-		out, err := runHiddenCmd("schtasks", "/delete", "/tn", autoStartTaskName, "/f")
+		out, err := runHiddenCmdQuiet("schtasks", "/delete", "/tn", autoStartTaskName, "/f")
 		if err != nil && !strings.Contains(strings.ToLower(out), "cannot find") && !strings.Contains(out, "не удается найти") {
+			core.VerboseErrorf("[PROC] schtasks /delete %s failed (%v): %q", autoStartTaskName, err, out)
 			return fmt.Errorf("schtasks delete: %w (%s)", err, out)
 		}
 		return nil
@@ -75,7 +84,8 @@ func SetAutoStart(enabled bool) error {
 
 // IsAutoStartEnabled checks whether the Windows logon scheduled task exists.
 func IsAutoStartEnabled() bool {
-	_, err := runHiddenCmd("schtasks", "/query", "/tn", autoStartTaskName)
+	_, err := runHiddenCmdQuiet("schtasks", "/query", "/tn", autoStartTaskName)
+	core.DebugLogf("[PROC] autostart task %s present=%v", autoStartTaskName, err == nil)
 	return err == nil
 }
 

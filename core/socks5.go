@@ -90,7 +90,7 @@ func dialIPv4Only(tnet *netstack.Net) func(ctx context.Context, network, addr st
 		}
 		c, err := tnet.DialContext(ctx, network, addr)
 		if err != nil {
-			DebugLogf("[SOCKS/PORT] netstack dial %s %s failed: %v", network, addr, err)
+			VerboseErrorf("[SOCKS/PORT] netstack dial %s %s failed: %v", network, addr, err)
 		}
 		return c, err
 	}
@@ -114,7 +114,7 @@ func runSocks5Server(ctx context.Context, listenAddr string, tnet *netstack.Net,
 
 	ln, err := net.Listen("tcp", listenAddr)
 	if err != nil {
-		DebugLogf("[PORT] SOCKS5 listen %s failed: %v", listenAddr, err)
+		VerboseErrorf("[PORT] SOCKS5 listen %s failed: %v", listenAddr, err)
 		return fmt.Errorf("listen %s: %w", listenAddr, err)
 	}
 	DebugLogf("[PORT] SOCKS5 bound %s", ln.Addr())

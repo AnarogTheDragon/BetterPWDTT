@@ -13,8 +13,8 @@ var (
 	verboseLogging      atomic.Bool
 	coreLogWriterActive atomic.Bool
 
-	debugSinkMu sync.RWMutex
-	debugSink   func(msg string)
+	verboseSinkMu sync.RWMutex
+	verboseSink   func(level, msg string)
 )
 
 // SetVerboseLogging toggles heavy debug diagnostics globally across core and backend.
@@ -28,31 +28,45 @@ func IsVerboseLogging() bool {
 	return verboseLogging.Load()
 }
 
-// SetDebugLogSink registers an external sink (used when Core.Start is not active).
-func SetDebugLogSink(fn func(msg string)) {
-	debugSinkMu.Lock()
-	debugSink = fn
-	debugSinkMu.Unlock()
+// SetVerboseLogSink registers an external sink (used when Core.Start is not active).
+func SetVerboseLogSink(fn func(level, msg string)) {
+	verboseSinkMu.Lock()
+	verboseSink = fn
+	verboseSinkMu.Unlock()
 }
 
-// DebugLogf emits a "[DEBUG] ..." log line only when verbose logging is active.
-func DebugLogf(format string, args ...any) {
+func emitVerbose(level, prefix, format string, args ...any) {
 	if !verboseLogging.Load() {
 		return
 	}
-	msg := "[DEBUG] " + fmt.Sprintf(format, args...)
+	msg := prefix + fmt.Sprintf(format, args...)
 	if coreLogWriterActive.Load() {
 		log.Print(msg)
 		return
 	}
-	debugSinkMu.RLock()
-	sink := debugSink
-	debugSinkMu.RUnlock()
+	verboseSinkMu.RLock()
+	sink := verboseSink
+	verboseSinkMu.RUnlock()
 	if sink != nil {
-		sink(msg)
+		sink(level, msg)
 		return
 	}
 	log.Print(msg)
+}
+
+// DebugLogf emits a "[DEBUG] ..." trace line only when verbose logging is active.
+func DebugLogf(format string, args ...any) {
+	emitVerbose("DEBUG", "[DEBUG] ", format, args...)
+}
+
+// VerboseWarnf emits a "[VERBOSE] [WARN] ..." warning line (shown under WARN filter) only when verbose logging is active.
+func VerboseWarnf(format string, args ...any) {
+	emitVerbose("WARN", "[VERBOSE] [WARN] ", format, args...)
+}
+
+// VerboseErrorf emits a "[VERBOSE] [ERROR] ..." error line (shown under ERROR filter) only when verbose logging is active.
+func VerboseErrorf(format string, args ...any) {
+	emitVerbose("ERROR", "[VERBOSE] [ERROR] ", format, args...)
 }
 
 func safeURLForLog(rawURL string) string {

@@ -129,16 +129,16 @@ func (n *NullLogger) Debugf(_ string, _ ...interface{}) {}
 func (n *NullLogger) Info(_ string)                     {}
 func (n *NullLogger) Infof(_ string, _ ...interface{})  {}
 func (n *NullLogger) Warn(msg string) {
-	DebugLogf("[PION/%s] WARN: %s", n.scope, msg)
+	VerboseWarnf("[PION/%s] %s", n.scope, msg)
 }
 func (n *NullLogger) Warnf(format string, args ...interface{}) {
-	DebugLogf("[PION/%s] WARN: "+format, append([]interface{}{n.scope}, args...)...)
+	VerboseWarnf("[PION/%s] "+format, append([]interface{}{n.scope}, args...)...)
 }
 func (n *NullLogger) Error(msg string) {
-	DebugLogf("[PION/%s] ERROR: %s", n.scope, msg)
+	VerboseErrorf("[PION/%s] %s", n.scope, msg)
 }
 func (n *NullLogger) Errorf(format string, args ...interface{}) {
-	DebugLogf("[PION/%s] ERROR: "+format, append([]interface{}{n.scope}, args...)...)
+	VerboseErrorf("[PION/%s] "+format, append([]interface{}{n.scope}, args...)...)
 }
 
 func RunSession(
@@ -203,7 +203,7 @@ func RunSession(
 	defer tc.Close()
 
 	if err = tc.Listen(); err != nil {
-		DebugLogf("[SESSION #%d] TURN Listen on %s (%s) failed: %v", sessionID, turnAddr, target.Transport, err)
+		VerboseErrorf("[SESSION #%d] TURN Listen on %s (%s) failed: %v", sessionID, turnAddr, target.Transport, err)
 		return false, fmt.Errorf("TURN Listen: %w", err)
 	}
 
@@ -225,7 +225,7 @@ func RunSession(
 
 	relay, err := tc.Allocate()
 	if err != nil {
-		DebugLogf("[SESSION #%d] TURN Allocate on %s (%s) failed: %v", sessionID, turnAddr, target.Transport, err)
+		VerboseErrorf("[SESSION #%d] TURN Allocate on %s (%s) failed: %v", sessionID, turnAddr, target.Transport, err)
 		if isAuthError(err) {
 			handleAuthError(creds.CacheStreamID)
 		}
@@ -326,7 +326,7 @@ func RunSession(
 				n, _, readErr := relay.ReadFrom(buf)
 				if readErr != nil {
 					if sessCtx.Err() == nil {
-						DebugLogf("[SESSION #%d] relay.ReadFrom error (%s): %v", sessionID, relay.LocalAddr(), readErr)
+						VerboseErrorf("[SESSION #%d] relay.ReadFrom error (%s): %v", sessionID, relay.LocalAddr(), readErr)
 					}
 					return
 				}
@@ -357,7 +357,7 @@ func RunSession(
 				}
 				if _, writeErr := pipeA.WriteTo(payload, peer); writeErr != nil {
 					if sessCtx.Err() == nil {
-						DebugLogf("[SESSION #%d] pipeA.WriteTo %s failed: %v", sessionID, peer, writeErr)
+						VerboseErrorf("[SESSION #%d] pipeA.WriteTo %s failed: %v", sessionID, peer, writeErr)
 					}
 					return
 				}
@@ -373,7 +373,7 @@ func RunSession(
 				n, _, readErr := pipeA.ReadFrom(b)
 				if readErr != nil {
 					if sessCtx.Err() == nil {
-						DebugLogf("[SESSION #%d] pipeA.ReadFrom failed: %v", sessionID, readErr)
+						VerboseErrorf("[SESSION #%d] pipeA.ReadFrom failed: %v", sessionID, readErr)
 					}
 					return
 				}
@@ -393,7 +393,7 @@ func RunSession(
 				}
 				if _, writeErr := relay.WriteTo(out, peer); writeErr != nil {
 					if sessCtx.Err() == nil {
-						DebugLogf("[SESSION #%d] relay.WriteTo %s failed: %v", sessionID, peer, writeErr)
+						VerboseErrorf("[SESSION #%d] relay.WriteTo %s failed: %v", sessionID, peer, writeErr)
 					}
 					return
 				}
@@ -438,7 +438,7 @@ func RunSession(
 
 		if err != nil {
 			dtlsConn.Close()
-			DebugLogf("[SESSION #%d] DTLS handshake %s via %s failed: %v", sessionID, peer, turnAddr, err)
+			VerboseErrorf("[SESSION #%d] DTLS handshake %s via %s failed: %v", sessionID, peer, turnAddr, err)
 			if useWrap {
 				errStr := strings.ToLower(err.Error())
 				if strings.Contains(errStr, "deadline") || strings.Contains(errStr, "timeout") {
@@ -721,7 +721,7 @@ func RunSession(
 	log.Printf("[СЕССИЯ #%d] Завершена", sessionID)
 	select {
 	case sessionErr := <-sessionErrCh:
-		DebugLogf("[SESSION #%d] exiting with error: %v", sessionID, sessionErr)
+		VerboseErrorf("[SESSION #%d] exiting with error: %v", sessionID, sessionErr)
 		return configDelivered, sessionErr
 	default:
 	}

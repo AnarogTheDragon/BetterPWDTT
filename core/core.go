@@ -224,7 +224,7 @@ func (c *Core) Start() (<-chan Event, error) {
 		}
 		localConn, err := listenUDP(c.cfg.LocalListen)
 		if err != nil {
-			DebugLogf("[PORT] local UDP listen %s failed: %v", c.cfg.LocalListen, err)
+			VerboseErrorf("[PORT] local UDP listen %s failed: %v", c.cfg.LocalListen, err)
 			return nil, fmt.Errorf("local UDP listen %s: %w", c.cfg.LocalListen, err)
 		}
 		DebugLogf("[PORT] local UDP listener bound %s -> %s", c.cfg.LocalListen, localConn.LocalAddr())
@@ -560,20 +560,26 @@ func (lw *coreLogWriter) Write(p []byte) (int, error) {
 	if msg == "" {
 		return len(p), nil
 	}
-	level := classifyLogLevel(msg)
+	level := ClassifyLogLevel(msg)
 	lw.core.emit(Event{Type: EventLog, Level: level, Message: msg})
 	return len(p), nil
 }
 
-func classifyLogLevel(msg string) string {
-	low := strings.ToLower(msg)
+// ClassifyLogLevel maps a raw core/tunnel log line to ERROR, WARN, DEBUG, or INFO.
+func ClassifyLogLevel(msg string) string {
+	low := strings.ToLower(strings.TrimSpace(msg))
 	switch {
+	case strings.HasPrefix(low, "[verbose] [error]") || strings.Contains(low, "[error]"):
+		return "ERROR"
+	case strings.HasPrefix(low, "[verbose] [warn]") || strings.Contains(low, "[warn]"):
+		return "WARN"
 	case strings.HasPrefix(low, "[debug]") || strings.HasPrefix(low, "debug:"):
 		return "DEBUG"
 	case strings.Contains(low, "fatal") || strings.Contains(low, "ошибка") || strings.Contains(low, "error") || strings.Contains(low, "denied"):
 		return "ERROR"
 	case strings.Contains(low, "warn") || strings.Contains(low, "не удалось") || strings.Contains(low, "retry") ||
-		strings.Contains(low, "квота") || strings.Contains(low, "молчит") || strings.Contains(low, "переподключ"):
+		strings.Contains(low, "квота") || strings.Contains(low, "молчит") || strings.Contains(low, "переподключ") ||
+		strings.Contains(low, "предупрежден"):
 		return "WARN"
 	default:
 		return "INFO"

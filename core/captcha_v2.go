@@ -659,7 +659,7 @@ func (s *captchaV2Session) doRaw(
 
 	resp, err := s.client.Do(req)
 	if err != nil {
-		DebugLogf("[HTTP/Captcha] %s %s transport error: %v", method, safeURLForLog(endpoint), err)
+		VerboseErrorf("[HTTP/Captcha] %s %s transport error: %v", method, safeURLForLog(endpoint), err)
 		return nil, err
 	}
 	defer func() {
@@ -669,10 +669,14 @@ func (s *captchaV2Session) doRaw(
 	}()
 	raw, readErr := io.ReadAll(resp.Body)
 	if readErr != nil {
-		DebugLogf("[HTTP/Captcha] %s %s HTTP %d read error: %v", method, safeURLForLog(endpoint), resp.StatusCode, readErr)
+		VerboseErrorf("[HTTP/Captcha] %s %s HTTP %d read error: %v", method, safeURLForLog(endpoint), resp.StatusCode, readErr)
 		return nil, readErr
 	}
-	DebugLogf("[HTTP/Captcha] %s %s -> HTTP %d (%d bytes)", method, safeURLForLog(endpoint), resp.StatusCode, len(raw))
+	if resp.StatusCode >= 400 {
+		VerboseErrorf("[HTTP/Captcha] %s %s -> HTTP %d (%d bytes)", method, safeURLForLog(endpoint), resp.StatusCode, len(raw))
+	} else {
+		DebugLogf("[HTTP/Captcha] %s %s -> HTTP %d (%d bytes)", method, safeURLForLog(endpoint), resp.StatusCode, len(raw))
+	}
 	return raw, nil
 }
 

@@ -201,7 +201,9 @@ func (m *WindowsTunManager) ApplyWG(conf string, turnIPs, bypassCIDRs []string, 
 				logf("[DEBUG] [WG] " + fmt.Sprintf(format, args...))
 			}
 		},
-		Errorf: func(format string, args ...interface{}) { logf(fmt.Sprintf(format, args...)) },
+		Errorf: func(format string, args ...interface{}) {
+			logf("[VERBOSE] [ERROR] [WG] " + fmt.Sprintf(format, args...))
+		},
 	}
 	dev := device.NewDevice(tunDev, conn.NewDefaultBind(), logger)
 	m.activeWG = dev
@@ -331,7 +333,7 @@ func (m *WindowsTunManager) configureInterfaceAndRoutesLocked(
 				m.excludeSet[c] = true
 				excludes = append(excludes, c)
 			} else {
-				core.DebugLogf("[ROUTE] exclude route add %s/%s via %s failed: %v", rIP, rMask, gw, err)
+				core.VerboseErrorf("[ROUTE] exclude route add %s/%s via %s failed: %v", rIP, rMask, gw, err)
 			}
 		}
 	}
@@ -383,6 +385,8 @@ func (m *WindowsTunManager) AddDynamicExcludeIPs(ips []string) {
 			m.excludeSet[cidr] = true
 			m.activeExcludeCIDRs = append(m.activeExcludeCIDRs, cidr)
 			changed = true
+		} else {
+			core.VerboseErrorf("[ROUTE] dynamic exclude route add %s via %s failed: %v", parsed.String(), m.physGW, err)
 		}
 	}
 	if changed {
@@ -401,9 +405,9 @@ func (m *WindowsTunManager) teardownLocked() {
 	for _, cidr := range m.activeExcludeCIDRs {
 		if ip, mask, err := parseCIDRMask(cidr); err == nil && ip != "" {
 			if m.physGW != "" {
-				_, _ = runHiddenCmd("route", "delete", ip, "mask", mask, m.physGW)
+				_, _ = runHiddenCmdQuiet("route", "delete", ip, "mask", mask, m.physGW)
 			} else {
-				_, _ = runHiddenCmd("route", "delete", ip)
+				_, _ = runHiddenCmdQuiet("route", "delete", ip)
 			}
 		}
 	}
@@ -412,7 +416,7 @@ func (m *WindowsTunManager) teardownLocked() {
 	m.physGW = ""
 
 	for _, cidr := range m.activeTunnelCIDRs {
-		_, _ = runHiddenCmd("netsh", "interface", "ip", "delete", "route", cidr, wintunAdapterName)
+		_, _ = runHiddenCmdQuiet("netsh", "interface", "ip", "delete", "route", cidr, wintunAdapterName)
 	}
 	m.activeTunnelCIDRs = nil
 
@@ -452,14 +456,14 @@ func CleanupStaleRoutes(logf func(string)) {
 		for _, cidr := range st.ExcludeCIDRs {
 			if ip, mask, err := parseCIDRMask(cidr); err == nil && ip != "" {
 				if st.Gateway != "" {
-					_, _ = runHiddenCmd("route", "delete", ip, "mask", mask, st.Gateway)
+					_, _ = runHiddenCmdQuiet("route", "delete", ip, "mask", mask, st.Gateway)
 				} else {
-					_, _ = runHiddenCmd("route", "delete", ip)
+					_, _ = runHiddenCmdQuiet("route", "delete", ip)
 				}
 			}
 		}
 		for _, cidr := range st.TunnelCIDRs {
-			_, _ = runHiddenCmd("netsh", "interface", "ip", "delete", "route", cidr, st.Iface)
+			_, _ = runHiddenCmdQuiet("netsh", "interface", "ip", "delete", "route", cidr, st.Iface)
 		}
 		if logf != nil {
 			logf("Очищены незакрытые маршруты прошлой сессии")

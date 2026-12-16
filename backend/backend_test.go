@@ -701,12 +701,29 @@ func TestVerboseLogsAndAutoScrollPersistence(t *testing.T) {
 		t.Fatalf("expected persisted verboseLogs=true, logsAutoScroll=false, got %+v", reloaded)
 	}
 
-	// TunnelService.AppendLog upgrades INFO messages with [DEBUG] prefix cleanly to DEBUG
+	// TunnelService.AppendLog routes [DEBUG] -> DEBUG and [VERBOSE] [ERROR] -> ERROR cleanly
 	tun := NewTunnelService(svc2, nil, nil)
-	tun.AppendLog("INFO", "[DEBUG] [DNS] test failure detail")
+	core.SetVerboseLogSink(func(level, msg string) {
+		tun.AppendLog(level, msg)
+	})
+	defer core.SetVerboseLogSink(nil)
+
+	core.DebugLogf("[DNS] trace detail")
+	core.VerboseErrorf("[DNS] query timed out")
+	_ = IsAutoStartEnabled()
+
 	logs := tun.GetLogs()
-	if len(logs) == 0 || logs[len(logs)-1].Level != "DEBUG" {
-		t.Fatalf("expected DEBUG level for [DEBUG] message, got %+v", logs)
+	if len(logs) < 3 {
+		t.Fatalf("expected at least 3 captured logs, got %+v", logs)
+	}
+	if logs[0].Level != "DEBUG" {
+		t.Fatalf("expected DEBUG level for DebugLogf trace, got %+v", logs[0])
+	}
+	if logs[1].Level != "ERROR" {
+		t.Fatalf("expected ERROR level for VerboseErrorf so ERROR filter shows it, got %+v", logs[1])
+	}
+	if logs[2].Level == "ERROR" || strings.Contains(logs[2].Message, "cannot find the file") {
+		t.Fatalf("IsAutoStartEnabled must not log missing scheduled task as ERROR, got %+v", logs[2])
 	}
 
 	// Reset restores VerboseLogs=false and LogsAutoScroll=true

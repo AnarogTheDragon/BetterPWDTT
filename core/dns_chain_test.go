@@ -320,26 +320,43 @@ func TestVerboseDebugLoggingAndClassification(t *testing.T) {
 	prev := IsVerboseLogging()
 	defer func() {
 		SetVerboseLogging(prev)
-		SetDebugLogSink(nil)
+		SetVerboseLogSink(nil)
 	}()
 
-	var captured []string
-	SetDebugLogSink(func(msg string) {
-		captured = append(captured, msg)
+	type capturedEntry struct {
+		level string
+		msg   string
+	}
+	var captured []capturedEntry
+	SetVerboseLogSink(func(level, msg string) {
+		captured = append(captured, capturedEntry{level: level, msg: msg})
 	})
 
 	SetVerboseLogging(false)
 	DebugLogf("[DNS] should be suppressed when verbose is off")
+	VerboseWarnf("[DNS] warn should be suppressed when verbose is off")
+	VerboseErrorf("[HTTP] error should be suppressed when verbose is off")
 	if len(captured) != 0 {
-		t.Fatalf("expected 0 debug logs when disabled, got %v", captured)
+		t.Fatalf("expected 0 verbose logs when disabled, got %v", captured)
 	}
 
 	SetVerboseLogging(true)
-	DebugLogf("[HTTP] POST %s failed: error=500", safeURLForLog("https://api.vk.ru/method/test?access_token=SECRET"))
-	if len(captured) != 1 || captured[0] != "[DEBUG] [HTTP] POST https://api.vk.ru/method/test failed: error=500" {
-		t.Fatalf("unexpected debug output: %v", captured)
+	DebugLogf("[DNS] resolved via udp (77.88.8.8:53) in 12ms")
+	VerboseWarnf("[WORKER #1] exited cleanly — restarting")
+	VerboseErrorf("[HTTP] POST %s failed: error=500", safeURLForLog("https://api.vk.ru/method/test?access_token=SECRET"))
+	if len(captured) != 3 {
+		t.Fatalf("expected 3 verbose logs, got %v", captured)
 	}
-	if lvl := classifyLogLevel(captured[0]); lvl != "DEBUG" {
-		t.Fatalf("expected DEBUG level even when message contains error=, got %s", lvl)
+	if captured[0].level != "DEBUG" || ClassifyLogLevel(captured[0].msg) != "DEBUG" {
+		t.Fatalf("expected DEBUG trace classification, got %+v", captured[0])
+	}
+	if captured[1].level != "WARN" || ClassifyLogLevel(captured[1].msg) != "WARN" {
+		t.Fatalf("expected WARN classification, got %+v", captured[1])
+	}
+	if captured[2].level != "ERROR" || ClassifyLogLevel(captured[2].msg) != "ERROR" {
+		t.Fatalf("expected ERROR classification for VerboseErrorf, got %+v", captured[2])
+	}
+	if captured[2].msg != "[VERBOSE] [ERROR] [HTTP] POST https://api.vk.ru/method/test failed: error=500" {
+		t.Fatalf("unexpected redacted URL log: %q", captured[2].msg)
 	}
 }

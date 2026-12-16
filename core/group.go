@@ -304,7 +304,7 @@ func WorkerGroup(
 					if strings.Contains(errStr, "хеш мёртв") ||
 						strings.Contains(errStr, "FATAL_AUTH") {
 						log.Printf("[ВОРКЕР #%d] Фатальная ошибка: %s", wid, errStr)
-						DebugLogf("[WORKER #%d] died permanently (group=%d, alive=%s): %s", wid, groupID, time.Since(sessStarted).Round(time.Millisecond), errStr)
+						VerboseErrorf("[WORKER #%d] died permanently (group=%d, alive=%s): %s", wid, groupID, time.Since(sessStarted).Round(time.Millisecond), errStr)
 						return
 					}
 
@@ -334,7 +334,7 @@ func WorkerGroup(
 
 					if isStunDeath {
 						log.Printf("[ВОРКЕР #%d] Невосстановимая TURN/STUN ошибка, завершение: %s", wid, errStr)
-						DebugLogf("[WORKER #%d] died permanently on STUN/TURN error (alive=%s): %s", wid, time.Since(sessStarted).Round(time.Millisecond), errStr)
+						VerboseErrorf("[WORKER #%d] died permanently on STUN/TURN error (alive=%s): %s", wid, time.Since(sessStarted).Round(time.Millisecond), errStr)
 						return
 					}
 				}
@@ -357,7 +357,11 @@ func WorkerGroup(
 				} else if fastRetry {
 					retryDelay = time.Duration(1+rand.Intn(3)) * time.Second
 				}
-				DebugLogf("[WORKER #%d] died after %s (err=%v) — restarting in %s (attempt=%d, quotaStreak=%d, fastRetry=%v)", wid, time.Since(sessStarted).Round(time.Millisecond), sessErr, retryDelay.Round(time.Millisecond), attempt, quotaStreak, fastRetry)
+				if sessErr != nil {
+					VerboseErrorf("[WORKER #%d] died after %s (err=%v) — restarting in %s (attempt=%d, quotaStreak=%d, fastRetry=%v)", wid, time.Since(sessStarted).Round(time.Millisecond), sessErr, retryDelay.Round(time.Millisecond), attempt, quotaStreak, fastRetry)
+				} else {
+					VerboseWarnf("[WORKER #%d] exited cleanly after %s — restarting in %s (attempt=%d)", wid, time.Since(sessStarted).Round(time.Millisecond), retryDelay.Round(time.Millisecond), attempt)
+				}
 				select {
 				case <-time.After(retryDelay):
 				case <-ctx.Done():

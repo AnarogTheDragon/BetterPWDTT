@@ -498,7 +498,7 @@ func getTokenChain(ctx context.Context, link string, streamID int, creds VKCrede
 
 		httpResp, err := client.Do(req)
 		if err != nil {
-			DebugLogf("[HTTP/VK] POST %s transport error: %v", safeURLForLog(url), err)
+			VerboseErrorf("[HTTP/VK] POST %s transport error: %v", safeURLForLog(url), err)
 			return nil, err
 		}
 		defer func() {
@@ -509,17 +509,17 @@ func getTokenChain(ctx context.Context, link string, streamID int, creds VKCrede
 
 		body, err := io.ReadAll(httpResp.Body)
 		if err != nil {
-			DebugLogf("[HTTP/VK] POST %s HTTP %d read error: %v", safeURLForLog(url), httpResp.StatusCode, err)
+			VerboseErrorf("[HTTP/VK] POST %s HTTP %d read error: %v", safeURLForLog(url), httpResp.StatusCode, err)
 			return nil, err
 		}
 
 		err = json.Unmarshal(body, &resp)
 		if err != nil {
-			DebugLogf("[HTTP/VK] POST %s HTTP %d invalid JSON (%d bytes): %v", safeURLForLog(url), httpResp.StatusCode, len(body), err)
+			VerboseErrorf("[HTTP/VK] POST %s HTTP %d invalid JSON (%d bytes): %v", safeURLForLog(url), httpResp.StatusCode, len(body), err)
 			return nil, err
 		}
 		if httpResp.StatusCode >= 400 || resp["error"] != nil {
-			DebugLogf("[HTTP/VK] POST %s -> HTTP %d (%d bytes) err=%v", safeURLForLog(url), httpResp.StatusCode, len(body), resp["error"])
+			VerboseErrorf("[HTTP/VK] POST %s -> HTTP %d (%d bytes) err=%v", safeURLForLog(url), httpResp.StatusCode, len(body), resp["error"])
 		} else {
 			DebugLogf("[HTTP/VK] POST %s -> HTTP %d (%d bytes)", safeURLForLog(url), httpResp.StatusCode, len(body))
 		}
