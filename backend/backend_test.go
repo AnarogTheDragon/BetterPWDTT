@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -350,4 +351,103 @@ func TestSettingsCrashLoopDisablesAutoConnect(t *testing.T) {
 	if warn := svc3.ConsumeRecoveryWarning(); !strings.Contains(strings.ToLower(warn), "auto-connect") {
 		t.Fatalf("expected crash-loop warning, got %q", warn)
 	}
+}
+
+func TestDeviceIDImmutableAcrossResetCorruptionAndErrors(t *testing.T) {
+	setupTempAppData(t)
+	devPath := filepath.Join(ConfigDir(), "device_id")
+
+	// 1. Concurrent GetOrCreateDeviceID calls must agree on a single created ID
+	const workers = 16
+	results := make(chan string, workers)
+	var wg sync.WaitGroup
+	wg.Add(workers)
+	for i := 0; i < workers; i++ {
+		go func() {
+			defer wg.Done()
+			results <- GetOrCreateDeviceID()
+		}()
+	}
+	wg.Wait()
+	close(results)
+
+	initialID := ""
+	for got := range results {
+		if got == "" || !strings.HasPrefix(got, "win-") {
+			t.Fatalf("unexpected generated device_id: %q", got)
+		}
+		if initialID == "" {
+			initialID = got
+		} else if got != initialID {
+			t.Fatalf("concurrent GetOrCreateDeviceID mismatch: got %q want %q", got, initialID)
+		}
+	}
+
+	assertUnchanged := func(stage string) {
+		t.Helper()
+		raw, err := os.ReadFile(devPath)
+		if err != nil {
+			t.Fatalf("%s: device_id missing or unreadable: %v", stage, err)
+		}
+		if got := strings.TrimSpace(string(raw)); got != initialID {
+			t.Fatalf("%s: device_id changed on disk: got %q want %q", stage, got, initialID)
+		}
+		if got := GetOrCreateDeviceID(); got != initialID {
+			t.Fatalf("%s: GetOrCreateDeviceID returned %q want %q", stage, got, initialID)
+		}
+	}
+
+	// 2. Settings modification & ResetSettings must never alter or remove device_id
+	svc := NewSettingsService()
+	st := svc.GetSettings()
+	st.Workers = 4
+	st.AutoConnect = true
+	if _, err := svc.SaveSettings(st); err != nil {
+		t.Fatalf("SaveSettings: %v", err)
+	}
+	if _, err := svc.ResetSettings(); err != nil {
+		t.Fatalf("ResetSettings: %v", err)
+	}
+	if info := svc.GetAppInfo(); info.DeviceID != initialID {
+		t.Fatalf("GetAppInfo.DeviceID mismatch after reset: got %q want %q", info.DeviceID, initialID)
+	}
+	assertUnchanged("after ResetSettings")
+
+	// 3. Corrupt settings.json + backup + checksum + crash-loop recovery must not touch device_id
+	svc.MarkStartupHealthy()
+	_ = os.WriteFile(settingsFilePath(), []byte("{corrupt"), 0o600)
+	_ = os.WriteFile(settingsBackupPath(), []byte("bad backup"), 0o600)
+	_ = os.WriteFile(settingsChecksumPath(), []byte("badsum"), 0o600)
+	_ = NewSettingsService().GetSettings()
+	_ = NewSettingsService().GetSettings()
+	_ = NewSettingsService().GetSettings()
+	assertUnchanged("after settings corruption and crash-loop recovery")
+
+	// 4. Clearing VK session data must not touch device_id
+	auth := NewAuthService(svc)
+	if err := auth.ClearVKSessionData(); err != nil {
+		t.Fatalf("ClearVKSessionData: %v", err)
+	}
+	assertUnchanged("after ClearVKSessionData")
+
+	// 5. Non-ErrNotExist read failure (e.g., AV lock / permission error) must NEVER overwrite existing device_id
+	deviceIDMu.Lock()
+	delete(deviceIDCache, filepath.Clean(devPath))
+	deviceIDMu.Unlock()
+	_ = getOrCreateDeviceIDAt(devPath, func(string) ([]byte, error) {
+		return nil, os.ErrPermission
+	})
+	assertUnchanged("after transient read failure")
+
+	// 6. Simulated race where O_EXCL sees existing file must preserve existing device_id on disk
+	deviceIDMu.Lock()
+	delete(deviceIDCache, filepath.Clean(devPath))
+	deviceIDMu.Unlock()
+	raceGot := getOrCreateDeviceIDAt(devPath, func(string) ([]byte, error) {
+		return nil, os.ErrNotExist
+	})
+	if raceGot != initialID {
+		t.Fatalf("O_EXCL race check returned %q want %q", raceGot, initialID)
+	}
+	assertUnchanged("after O_EXCL race")
 }

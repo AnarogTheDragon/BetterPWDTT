@@ -3,17 +3,21 @@ package backend
 import (
 	"crypto/rand"
 	"encoding/hex"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/wailsapp/wails/v3/pkg/application"
 )
 
 var (
-	appMu sync.RWMutex
-	app   *application.App
+	appMu         sync.RWMutex
+	app           *application.App
+	deviceIDMu    sync.Mutex
+	deviceIDCache = make(map[string]string)
 )
 
 // AttachApp binds the Wails application instance so backend services can emit events and manage windows.
@@ -46,21 +50,86 @@ func newID() string {
 }
 
 // GetOrCreateDeviceID returns a persistent device identifier stored in ConfigDir.
+// Once created, an existing device_id file is never modified, overwritten, or removed
+// (including across settings resets, settings corruption recovery, or transient read errors).
 func GetOrCreateDeviceID() string {
-	path := filepath.Join(ConfigDir(), "device_id")
-	if raw, err := os.ReadFile(path); err == nil {
-		id := strings.TrimSpace(string(raw))
-		if id != "" {
-			return id
-		}
+	return getOrCreateDeviceIDAt(filepath.Join(ConfigDir(), "device_id"), os.ReadFile)
+}
+
+func readDeviceIDFile(path string, readFn func(string) ([]byte, error)) (string, error) {
+	raw, err := readFn(path)
+	if err != nil {
+		return "", err
 	}
-	var b [16]byte
-	if _, err := rand.Read(b[:]); err != nil {
+	return strings.TrimSpace(string(raw)), nil
+}
+
+func getOrCreateDeviceIDAt(path string, readFn func(string) ([]byte, error)) string {
+	deviceIDMu.Lock()
+	defer deviceIDMu.Unlock()
+
+	cleanPath := filepath.Clean(path)
+	id, err := readDeviceIDFile(path, readFn)
+	if err == nil && id != "" {
+		deviceIDCache[cleanPath] = id
+		return id
+	}
+
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		// Retry briefly in case of a transient lock, and NEVER overwrite an existing file.
+		for i := 0; i < 3; i++ {
+			time.Sleep(15 * time.Millisecond)
+			if retryID, retryErr := readDeviceIDFile(path, readFn); retryErr == nil && retryID != "" {
+				deviceIDCache[cleanPath] = retryID
+				return retryID
+			}
+		}
+		if cached := deviceIDCache[cleanPath]; cached != "" {
+			return cached
+		}
 		return "win-default-device"
 	}
-	id := "win-" + hex.EncodeToString(b[:])
-	_ = AtomicWrite(path, []byte(id), 0o600)
-	return id
+
+	var b [16]byte
+	if _, randErr := rand.Read(b[:]); randErr != nil {
+		if cached := deviceIDCache[cleanPath]; cached != "" {
+			return cached
+		}
+		return "win-default-device"
+	}
+	newID := "win-" + hex.EncodeToString(b[:])
+
+	if errors.Is(err, os.ErrNotExist) {
+		if mkErr := os.MkdirAll(filepath.Dir(path), 0o700); mkErr == nil {
+			f, openErr := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+			if openErr == nil {
+				_, writeErr := f.Write([]byte(newID))
+				_ = f.Sync()
+				_ = f.Close()
+				if writeErr == nil {
+					deviceIDCache[cleanPath] = newID
+				}
+				return newID
+			}
+			// Another process created device_id first; preserve its ID instead of overwriting.
+			if errors.Is(openErr, os.ErrExist) {
+				for i := 0; i < 3; i++ {
+					if existing, rErr := readDeviceIDFile(path, os.ReadFile); rErr == nil && existing != "" {
+						deviceIDCache[cleanPath] = existing
+						return existing
+					}
+					time.Sleep(10 * time.Millisecond)
+				}
+			}
+		}
+		return newID
+	}
+
+	// File existed but was empty / whitespace-only.
+	if writeErr := AtomicWrite(path, []byte(newID), 0o600); writeErr == nil {
+		deviceIDCache[cleanPath] = newID
+	}
+	return newID
 }
 
 func serverHostFromAddr(addr string) string {
