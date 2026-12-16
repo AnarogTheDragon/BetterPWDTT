@@ -7,7 +7,7 @@ import (
 	"strings"
 )
 
-const AppVersion = "2.0.3"
+const AppVersion = "2.0.4"
 
 // ConfigDir returns %APPDATA%\BetterPWDTT (or platform fallback in tests).
 func ConfigDir() string {
