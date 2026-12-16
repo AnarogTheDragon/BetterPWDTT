@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   IconAlertCircle,
   IconCheck,
@@ -83,122 +83,222 @@ export function SettingsPage({
   );
   const [errors, setErrors] = useState<FieldErrors>({});
   const [saving, setSaving] = useState(false);
+  const [saveStatus, setSaveStatus] = useState<"idle" | "saving" | "saved" | "error">("idle");
   const [checkingUpdate, setCheckingUpdate] = useState(false);
   const [dnsProbeResult, setDnsProbeResult] = useState<DNSProbeResult | null>(null);
   const [probingDns, setProbingDns] = useState(false);
 
-  useEffect(() => {
-    setDraft(settings);
-    setFallbackDnsText((settings.dnsFallback ?? []).join(", "));
-    setErrors({});
-  }, [settings]);
+  const debounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const pendingSaveRef = useRef<{ candidate: Settings; refreshAppInfo: boolean } | null>(null);
+  const lastCommittedJsonRef = useRef<string>(JSON.stringify(settings));
+  const draftRef = useRef<Settings>(settings);
+  const fallbackTextRef = useRef<string>((settings.dnsFallback ?? []).join(", "));
+  draftRef.current = draft;
+  fallbackTextRef.current = fallbackDnsText;
 
-  const validateAll = (candidate: Settings): FieldErrors => {
-    const errs: FieldErrors = {};
-    if (!Number.isInteger(candidate.workers) || candidate.workers < 1 || candidate.workers > 64) {
-      errs.workers = t("errWorkersRange");
-    }
-    if (
-      !Number.isInteger(candidate.accountPerHash) ||
-      candidate.accountPerHash < 1 ||
-      candidate.accountPerHash > 16
-    ) {
-      errs.accountPerHash = t("errAccountPerHashRange");
-    }
-    if (
-      !Number.isInteger(candidate.defaultDirectPort) ||
-      candidate.defaultDirectPort < 1 ||
-      candidate.defaultDirectPort > 65535
-    ) {
-      errs.defaultDirectPort = t("errDirectPortRange");
-    }
-    if (
-      !Number.isInteger(candidate.defaultRawPort) ||
-      candidate.defaultRawPort < 1 ||
-      candidate.defaultRawPort > 65535
-    ) {
-      errs.defaultRawPort = t("errRawPortRange");
-    } else if (candidate.defaultRawPort === candidate.defaultDirectPort) {
-      errs.defaultRawPort = t("errPortsSame");
-    }
-    if (!isValidHostPortStr(candidate.socksAddr)) {
-      errs.socksAddr = t("errSocksAddr");
-    }
-    if (
-      candidate.socksAuth &&
-      (!candidate.socksUser.trim() || !candidate.socksPass.trim())
-    ) {
-      errs.socksAuth = t("errSocksCreds");
-    }
-    if (!isValidGoDnsStr(candidate.goDns)) {
-      errs.goDns = t("errGoDns");
-    }
-    if (candidate.customDns.trim()) {
-      const tokens = candidate.customDns
-        .split(/[,\s;]+/)
-        .map((x) => x.trim())
-        .filter(Boolean);
-      if (tokens.some((tok) => !IPV4_RE.test(tok))) {
-        errs.customDns = t("errCustomDns");
-      }
-    }
-    if (candidate.turnPort.trim()) {
-      const tp = Number(candidate.turnPort.trim());
-      if (!Number.isInteger(tp) || tp < 1 || tp > 65535) {
-        errs.turnPort = t("errTurnPort");
-      }
-    }
-    return errs;
-  };
-
-  const validateSingleField = (key: keyof FieldErrors, candidate = draft) => {
-    const all = validateAll(candidate);
-    setErrors((prev) => ({ ...prev, [key]: all[key] }));
-  };
-
-  const clearFieldError = (key: keyof FieldErrors) => {
-    if (errors[key]) {
-      setErrors((prev) => ({ ...prev, [key]: undefined }));
-    }
-  };
-
-  const handleSave = async (e: React.FormEvent) => {
-    e.preventDefault();
-    const dnsFallback = fallbackDnsText
+  const parseFallbackList = (raw: string): string[] =>
+    raw
       .split(/[,\s;]+/)
       .map((s) => s.trim())
       .filter(Boolean);
-    const nextCandidate: Settings = { ...draft, dnsFallback };
 
-    const validationErrs = validateAll(nextCandidate);
-    setErrors(validationErrs);
-    const firstErrKey = Object.keys(validationErrs)[0] as keyof FieldErrors | undefined;
-    if (firstErrKey) {
-      onToast(t("fixValidationBanner"));
-      const fieldIdMap: Record<keyof FieldErrors, string> = {
-        workers: "set-workers",
-        accountPerHash: "set-acc-hash",
-        defaultDirectPort: "set-direct-port",
-        defaultRawPort: "set-raw-port",
-        socksAddr: "set-socks-addr",
-        socksAuth: "set-socks-user",
-        goDns: "set-godns",
-        customDns: "set-custom-dns",
-        turnPort: "set-turn-port",
-      };
-      document.getElementById(fieldIdMap[firstErrKey])?.focus();
+  useEffect(() => {
+    const incomingJson = JSON.stringify(settings);
+    if (incomingJson !== lastCommittedJsonRef.current && debounceRef.current === null) {
+      lastCommittedJsonRef.current = incomingJson;
+      setDraft(settings);
+      setFallbackDnsText((settings.dnsFallback ?? []).join(", "));
+      setErrors({});
+    }
+  }, [settings]);
+
+  const validateAll = useCallback(
+    (candidate: Settings): FieldErrors => {
+      const errs: FieldErrors = {};
+      if (!Number.isInteger(candidate.workers) || candidate.workers < 1 || candidate.workers > 64) {
+        errs.workers = t("errWorkersRange");
+      }
+      if (
+        !Number.isInteger(candidate.accountPerHash) ||
+        candidate.accountPerHash < 1 ||
+        candidate.accountPerHash > 16
+      ) {
+        errs.accountPerHash = t("errAccountPerHashRange");
+      }
+      if (
+        !Number.isInteger(candidate.defaultDirectPort) ||
+        candidate.defaultDirectPort < 1 ||
+        candidate.defaultDirectPort > 65535
+      ) {
+        errs.defaultDirectPort = t("errDirectPortRange");
+      }
+      if (
+        !Number.isInteger(candidate.defaultRawPort) ||
+        candidate.defaultRawPort < 1 ||
+        candidate.defaultRawPort > 65535
+      ) {
+        errs.defaultRawPort = t("errRawPortRange");
+      } else if (candidate.defaultRawPort === candidate.defaultDirectPort) {
+        errs.defaultRawPort = t("errPortsSame");
+      }
+      if (!isValidHostPortStr(candidate.socksAddr)) {
+        errs.socksAddr = t("errSocksAddr");
+      }
+      if (
+        candidate.socksAuth &&
+        (!candidate.socksUser.trim() || !candidate.socksPass.trim())
+      ) {
+        errs.socksAuth = t("errSocksCreds");
+      }
+      if (!isValidGoDnsStr(candidate.goDns)) {
+        errs.goDns = t("errGoDns");
+      }
+      if (candidate.customDns.trim()) {
+        const tokens = candidate.customDns
+          .split(/[,\s;]+/)
+          .map((x) => x.trim())
+          .filter(Boolean);
+        if (tokens.some((tok) => !IPV4_RE.test(tok))) {
+          errs.customDns = t("errCustomDns");
+        }
+      }
+      if (candidate.turnPort.trim()) {
+        const tp = Number(candidate.turnPort.trim());
+        if (!Number.isInteger(tp) || tp < 1 || tp > 65535) {
+          errs.turnPort = t("errTurnPort");
+        }
+      }
+      return errs;
+    },
+    [t],
+  );
+
+  const commitCandidate = useCallback(
+    async (candidate: Settings, refreshAppInfo = false) => {
+      if (debounceRef.current !== null) {
+        clearTimeout(debounceRef.current);
+        debounceRef.current = null;
+      }
+      pendingSaveRef.current = null;
+
+      const validationErrs = validateAll(candidate);
+      setErrors(validationErrs);
+      if (Object.keys(validationErrs).length > 0) {
+        setSaveStatus("error");
+        return;
+      }
+
+      lastCommittedJsonRef.current = JSON.stringify(candidate);
+      setSaving(true);
+      setSaveStatus("saving");
+      try {
+        await onUpdateSettings(candidate);
+        if (refreshAppInfo) {
+          await onRefreshAppInfo();
+        }
+        setSaveStatus("saved");
+      } catch (err) {
+        lastCommittedJsonRef.current = "";
+        setSaveStatus("error");
+        onToast(err instanceof Error ? err.message : String(err));
+      } finally {
+        setSaving(false);
+      }
+    },
+    [onRefreshAppInfo, onToast, onUpdateSettings, validateAll],
+  );
+
+  const commitRef = useRef(commitCandidate);
+  commitRef.current = commitCandidate;
+
+  useEffect(() => {
+    return () => {
+      if (debounceRef.current !== null) {
+        clearTimeout(debounceRef.current);
+        debounceRef.current = null;
+        if (pendingSaveRef.current) {
+          const { candidate, refreshAppInfo } = pendingSaveRef.current;
+          pendingSaveRef.current = null;
+          void commitRef.current(candidate, refreshAppInfo);
+        }
+      }
+    };
+  }, []);
+
+  const applyImmediate = (nextDraft: Settings, opts?: { refreshAppInfo?: boolean }) => {
+    setDraft(nextDraft);
+    const candidate: Settings = {
+      ...nextDraft,
+      dnsFallback: parseFallbackList(fallbackTextRef.current),
+    };
+    void commitCandidate(candidate, opts?.refreshAppInfo ?? false);
+  };
+
+  const applyTextChange = (
+    nextDraft: Settings,
+    nextFallbackText = fallbackTextRef.current,
+    clearKey?: keyof FieldErrors,
+  ) => {
+    setDraft(nextDraft);
+    if (nextFallbackText !== fallbackTextRef.current) {
+      setFallbackDnsText(nextFallbackText);
+    }
+    const candidate: Settings = {
+      ...nextDraft,
+      dnsFallback: parseFallbackList(nextFallbackText),
+    };
+    const allErrs = validateAll(candidate);
+    if (clearKey && !allErrs[clearKey] && errors[clearKey]) {
+      setErrors((prev) => ({ ...prev, [clearKey]: undefined }));
+    }
+    if (Object.keys(allErrs).length > 0) {
+      if (debounceRef.current !== null) {
+        clearTimeout(debounceRef.current);
+        debounceRef.current = null;
+      }
+      pendingSaveRef.current = null;
+      if (clearKey && allErrs[clearKey]) {
+        setErrors((prev) => ({ ...prev, [clearKey]: allErrs[clearKey] }));
+      }
+      setSaveStatus("error");
       return;
     }
+    setErrors({});
+    pendingSaveRef.current = { candidate, refreshAppInfo: false };
+    if (debounceRef.current !== null) {
+      clearTimeout(debounceRef.current);
+    }
+    debounceRef.current = setTimeout(() => {
+      debounceRef.current = null;
+      const pending = pendingSaveRef.current;
+      pendingSaveRef.current = null;
+      if (pending) {
+        void commitCandidate(pending.candidate, pending.refreshAppInfo);
+      }
+    }, 260);
+  };
 
-    setSaving(true);
-    try {
-      await onUpdateSettings(nextCandidate);
-      await onRefreshAppInfo();
-      onToast(t("settingsSavedToast"));
-    } catch (err) {
-      onToast(err instanceof Error ? err.message : String(err));
-    } finally {
-      setSaving(false);
+  const flushOnBlur = (...keys: Array<keyof FieldErrors>) => {
+    const candidate: Settings = {
+      ...draftRef.current,
+      dnsFallback: parseFallbackList(fallbackTextRef.current),
+    };
+    const allErrs = validateAll(candidate);
+    if (keys.length > 0) {
+      setErrors((prev) => {
+        const next = { ...prev };
+        for (const k of keys) {
+          next[k] = allErrs[k];
+        }
+        return next;
+      });
+    } else {
+      setErrors(allErrs);
+    }
+    if (Object.keys(allErrs).length === 0) {
+      void commitCandidate(candidate, false);
+    } else {
+      setSaveStatus("error");
     }
   };
 
@@ -224,7 +324,7 @@ export function SettingsPage({
 
   const handleCheckDns = async () => {
     if (!isValidGoDnsStr(draft.goDns)) {
-      validateSingleField("goDns");
+      flushOnBlur("goDns");
       return;
     }
     setProbingDns(true);
@@ -252,20 +352,43 @@ export function SettingsPage({
   const hardcodedRepo = appInfo?.githubRepo || updateResult?.repo || OFFICIAL_GITHUB_REPO;
 
   return (
-    <form onSubmit={handleSave} noValidate>
+    <div className="form-stack">
       <div className="page-header">
         <div>
           <h1 className="page-title">{t("navSettings")}</h1>
           <p className="page-subtitle">{t("settingsSubtitle")}</p>
         </div>
         <div className="row-actions">
+          <span
+            className={`badge ${
+              saveStatus === "error"
+                ? "warn"
+                : saveStatus === "saved"
+                  ? "ok"
+                  : ""
+            }`}
+          >
+            <IconCheck size={13} />
+            {saveStatus === "saving"
+              ? t("settingsAutoSavingBadge")
+              : saveStatus === "error"
+                ? t("settingsInvalidBadge")
+                : t("settingsAutoSavedBadge")}
+          </span>
           <button
             type="button"
             className="btn"
             disabled={saving}
             onClick={async () => {
+              if (debounceRef.current !== null) {
+                clearTimeout(debounceRef.current);
+                debounceRef.current = null;
+              }
+              pendingSaveRef.current = null;
+              lastCommittedJsonRef.current = "";
               try {
                 await onResetSettings();
+                setSaveStatus("saved");
                 onToast(t("settingsResetDoneToast"));
               } catch (err) {
                 onToast(err instanceof Error ? err.message : String(err));
@@ -274,10 +397,6 @@ export function SettingsPage({
           >
             <IconRestore size={16} />
             {t("settingsResetBtn")}
-          </button>
-          <button type="submit" className="btn btn-primary" disabled={saving}>
-            <IconCheck size={16} />
-            {saving ? t("savingLabel") : t("saveBtn")}
           </button>
         </div>
       </div>
@@ -292,7 +411,7 @@ export function SettingsPage({
               id="set-theme"
               className="select"
               value={draft.theme}
-              onChange={(e) => setDraft({ ...draft, theme: e.target.value })}
+              onChange={(e) => applyImmediate({ ...draft, theme: e.target.value })}
             >
               <option value="dark">{t("themeDark")}</option>
               <option value="light">{t("themeLight")}</option>
@@ -306,7 +425,7 @@ export function SettingsPage({
               id="set-lang"
               className="select"
               value={draft.language}
-              onChange={(e) => setDraft({ ...draft, language: e.target.value })}
+              onChange={(e) => applyImmediate({ ...draft, language: e.target.value })}
             >
               <option value="en">English</option>
               <option value="ru">Русский</option>
@@ -332,7 +451,9 @@ export function SettingsPage({
               id="set-vk-auth"
               className="select"
               value={draft.vkAuthMode}
-              onChange={(e) => setDraft({ ...draft, vkAuthMode: e.target.value })}
+              onChange={(e) =>
+                applyImmediate({ ...draft, vkAuthMode: e.target.value })
+              }
             >
               <option value="teams">{t("vkAuthTeamsOpt")}</option>
               <option value="anonymous">{t("vkAuthAnonOpt")}</option>
@@ -347,7 +468,9 @@ export function SettingsPage({
               id="set-anon-path"
               className="select"
               value={draft.vkAnonPath}
-              onChange={(e) => setDraft({ ...draft, vkAnonPath: e.target.value })}
+              onChange={(e) =>
+                applyImmediate({ ...draft, vkAnonPath: e.target.value })
+              }
             >
               <option value="vkcalls">vkcalls</option>
               <option value="legacy">legacy</option>
@@ -361,7 +484,9 @@ export function SettingsPage({
               id="set-cap-mode"
               className="select"
               value={draft.captchaMode}
-              onChange={(e) => setDraft({ ...draft, captchaMode: e.target.value })}
+              onChange={(e) =>
+                applyImmediate({ ...draft, captchaMode: e.target.value })
+              }
             >
               <option value="auto">{t("captchaAutoOpt")}</option>
               <option value="rjs">{t("captchaRjsOpt")}</option>
@@ -383,11 +508,14 @@ export function SettingsPage({
                 errors.accountPerHash ? "err-acc-hash" : "hint-acc-hash"
               }
               value={draft.accountPerHash}
-              onChange={(e) => {
-                clearFieldError("accountPerHash");
-                setDraft({ ...draft, accountPerHash: Number(e.target.value) });
-              }}
-              onBlur={() => validateSingleField("accountPerHash")}
+              onChange={(e) =>
+                applyTextChange(
+                  { ...draft, accountPerHash: Number(e.target.value) },
+                  fallbackTextRef.current,
+                  "accountPerHash",
+                )
+              }
+              onBlur={() => flushOnBlur("accountPerHash")}
             />
             {errors.accountPerHash ? (
               <span id="err-acc-hash" className="error-msg">
@@ -433,7 +561,7 @@ export function SettingsPage({
               id="set-mode"
               className="select"
               value={draft.mode}
-              onChange={(e) => setDraft({ ...draft, mode: e.target.value })}
+              onChange={(e) => applyImmediate({ ...draft, mode: e.target.value })}
             >
               <option value="vpn">{t("modeVpn")}</option>
               <option value="rawtun">{t("modeRaw")}</option>
@@ -448,7 +576,7 @@ export function SettingsPage({
               id="set-obfs"
               className="select"
               value={draft.obfsMode}
-              onChange={(e) => setDraft({ ...draft, obfsMode: e.target.value })}
+              onChange={(e) => applyImmediate({ ...draft, obfsMode: e.target.value })}
             >
               <option value="audio">{t("obfsAudioOpt")}</option>
               <option value="video">{t("obfsVideoOpt")}</option>
@@ -463,7 +591,9 @@ export function SettingsPage({
               id="set-turn-tr"
               className="select"
               value={draft.turnTransport}
-              onChange={(e) => setDraft({ ...draft, turnTransport: e.target.value })}
+              onChange={(e) =>
+                applyImmediate({ ...draft, turnTransport: e.target.value })
+              }
             >
               <option value="udp">UDP</option>
               <option value="tcp">TCP</option>
@@ -482,11 +612,14 @@ export function SettingsPage({
               aria-invalid={errors.workers ? "true" : "false"}
               aria-describedby={errors.workers ? "err-workers" : "hint-workers"}
               value={draft.workers}
-              onChange={(e) => {
-                clearFieldError("workers");
-                setDraft({ ...draft, workers: Number(e.target.value) });
-              }}
-              onBlur={() => validateSingleField("workers")}
+              onChange={(e) =>
+                applyTextChange(
+                  { ...draft, workers: Number(e.target.value) },
+                  fallbackTextRef.current,
+                  "workers",
+                )
+              }
+              onBlur={() => flushOnBlur("workers")}
             />
             {errors.workers ? (
               <span id="err-workers" className="error-msg">
@@ -510,7 +643,6 @@ export function SettingsPage({
                 value={dnsParts.mode}
                 onChange={(e) => {
                   const nextMode = e.target.value as DnsProviderMode;
-                  clearFieldError("goDns");
                   setDnsProbeResult(null);
                   const nextVal =
                     nextMode === "custom"
@@ -524,7 +656,15 @@ export function SettingsPage({
                             dnsParts.mode === "doh" ? dnsParts.customValue : "",
                           )
                         : nextMode;
-                  setDraft({ ...draft, goDns: nextVal });
+                  if (nextMode === "custom" || nextMode === "doh") {
+                    applyTextChange(
+                      { ...draft, goDns: nextVal },
+                      fallbackTextRef.current,
+                      "goDns",
+                    );
+                  } else {
+                    applyImmediate({ ...draft, goDns: nextVal });
+                  }
                 }}
               >
                 <optgroup label={t("dnsGroupUdp")}>
@@ -576,14 +716,17 @@ export function SettingsPage({
                   aria-describedby={errors.goDns ? "err-godns" : undefined}
                   value={dnsParts.customValue}
                   onChange={(e) => {
-                    clearFieldError("goDns");
                     setDnsProbeResult(null);
-                    setDraft({
-                      ...draft,
-                      goDns: joinGoDnsValue(dnsParts.mode, e.target.value),
-                    });
+                    applyTextChange(
+                      {
+                        ...draft,
+                        goDns: joinGoDnsValue(dnsParts.mode, e.target.value),
+                      },
+                      fallbackTextRef.current,
+                      "goDns",
+                    );
                   }}
-                  onBlur={() => validateSingleField("goDns")}
+                  onBlur={() => flushOnBlur("goDns")}
                 />
               </div>
             )}
@@ -631,7 +774,8 @@ export function SettingsPage({
               className="input mono"
               spellCheck={false}
               value={fallbackDnsText}
-              onChange={(e) => setFallbackDnsText(e.target.value)}
+              onChange={(e) => applyTextChange(draft, e.target.value)}
+              onBlur={() => flushOnBlur()}
             />
             <span className="field-hint">{t("dnsFallbackHint")}</span>
           </div>
@@ -643,7 +787,10 @@ export function SettingsPage({
               className="input mono"
               spellCheck={false}
               value={draft.turnHosts}
-              onChange={(e) => setDraft({ ...draft, turnHosts: e.target.value })}
+              onChange={(e) =>
+                applyTextChange({ ...draft, turnHosts: e.target.value })
+              }
+              onBlur={() => flushOnBlur()}
             />
             <span className="field-hint">{t("turnHostsHint")}</span>
           </div>
@@ -658,11 +805,14 @@ export function SettingsPage({
               aria-invalid={errors.turnPort ? "true" : "false"}
               aria-describedby={errors.turnPort ? "err-turn-port" : "hint-turn-port"}
               value={draft.turnPort}
-              onChange={(e) => {
-                clearFieldError("turnPort");
-                setDraft({ ...draft, turnPort: e.target.value });
-              }}
-              onBlur={() => validateSingleField("turnPort")}
+              onChange={(e) =>
+                applyTextChange(
+                  { ...draft, turnPort: e.target.value },
+                  fallbackTextRef.current,
+                  "turnPort",
+                )
+              }
+              onBlur={() => flushOnBlur("turnPort")}
             />
             {errors.turnPort ? (
               <span id="err-turn-port" className="error-msg">
@@ -686,11 +836,14 @@ export function SettingsPage({
               aria-invalid={errors.customDns ? "true" : "false"}
               aria-describedby={errors.customDns ? "err-custom-dns" : "hint-custom-dns"}
               value={draft.customDns}
-              onChange={(e) => {
-                clearFieldError("customDns");
-                setDraft({ ...draft, customDns: e.target.value });
-              }}
-              onBlur={() => validateSingleField("customDns")}
+              onChange={(e) =>
+                applyTextChange(
+                  { ...draft, customDns: e.target.value },
+                  fallbackTextRef.current,
+                  "customDns",
+                )
+              }
+              onBlur={() => flushOnBlur("customDns")}
             />
             {errors.customDns ? (
               <span id="err-custom-dns" className="error-msg">
@@ -718,15 +871,14 @@ export function SettingsPage({
                   errors.defaultDirectPort ? "err-direct-port" : "hint-direct-port"
                 }
                 value={draft.defaultDirectPort}
-                onChange={(e) => {
-                  clearFieldError("defaultDirectPort");
-                  clearFieldError("defaultRawPort");
-                  setDraft({ ...draft, defaultDirectPort: Number(e.target.value) });
-                }}
-                onBlur={() => {
-                  validateSingleField("defaultDirectPort");
-                  validateSingleField("defaultRawPort");
-                }}
+                onChange={(e) =>
+                  applyTextChange(
+                    { ...draft, defaultDirectPort: Number(e.target.value) },
+                    fallbackTextRef.current,
+                    "defaultDirectPort",
+                  )
+                }
+                onBlur={() => flushOnBlur("defaultDirectPort", "defaultRawPort")}
               />
               {errors.defaultDirectPort ? (
                 <span id="err-direct-port" className="error-msg">
@@ -753,11 +905,14 @@ export function SettingsPage({
                   errors.defaultRawPort ? "err-raw-port" : "hint-raw-port"
                 }
                 value={draft.defaultRawPort}
-                onChange={(e) => {
-                  clearFieldError("defaultRawPort");
-                  setDraft({ ...draft, defaultRawPort: Number(e.target.value) });
-                }}
-                onBlur={() => validateSingleField("defaultRawPort")}
+                onChange={(e) =>
+                  applyTextChange(
+                    { ...draft, defaultRawPort: Number(e.target.value) },
+                    fallbackTextRef.current,
+                    "defaultRawPort",
+                  )
+                }
+                onBlur={() => flushOnBlur("defaultRawPort", "defaultDirectPort")}
               />
               {errors.defaultRawPort ? (
                 <span id="err-raw-port" className="error-msg">
@@ -779,7 +934,9 @@ export function SettingsPage({
               <input
                 type="checkbox"
                 checked={draft.noDtls}
-                onChange={(e) => setDraft({ ...draft, noDtls: e.target.checked })}
+                onChange={(e) =>
+                  applyImmediate({ ...draft, noDtls: e.target.checked })
+                }
               />
               <span>{t("noDtlsDefaultLabel")}</span>
             </label>
@@ -791,7 +948,9 @@ export function SettingsPage({
               <input
                 type="checkbox"
                 checked={draft.diagAuto}
-                onChange={(e) => setDraft({ ...draft, diagAuto: e.target.checked })}
+                onChange={(e) =>
+                  applyImmediate({ ...draft, diagAuto: e.target.checked })
+                }
               />
               <span>{t("diagAutoLabel")}</span>
             </label>
@@ -813,11 +972,14 @@ export function SettingsPage({
               aria-invalid={errors.socksAddr ? "true" : "false"}
               aria-describedby={errors.socksAddr ? "err-socks-addr" : "hint-socks-addr"}
               value={draft.socksAddr}
-              onChange={(e) => {
-                clearFieldError("socksAddr");
-                setDraft({ ...draft, socksAddr: e.target.value });
-              }}
-              onBlur={() => validateSingleField("socksAddr")}
+              onChange={(e) =>
+                applyTextChange(
+                  { ...draft, socksAddr: e.target.value },
+                  fallbackTextRef.current,
+                  "socksAddr",
+                )
+              }
+              onBlur={() => flushOnBlur("socksAddr")}
             />
             {errors.socksAddr ? (
               <span id="err-socks-addr" className="error-msg">
@@ -838,11 +1000,14 @@ export function SettingsPage({
               className="input"
               aria-invalid={errors.socksAuth ? "true" : "false"}
               value={draft.socksUser}
-              onChange={(e) => {
-                clearFieldError("socksAuth");
-                setDraft({ ...draft, socksUser: e.target.value });
-              }}
-              onBlur={() => validateSingleField("socksAuth")}
+              onChange={(e) =>
+                applyTextChange(
+                  { ...draft, socksUser: e.target.value },
+                  fallbackTextRef.current,
+                  "socksAuth",
+                )
+              }
+              onBlur={() => flushOnBlur("socksAuth")}
             />
           </div>
 
@@ -854,11 +1019,14 @@ export function SettingsPage({
               className="input"
               aria-invalid={errors.socksAuth ? "true" : "false"}
               value={draft.socksPass}
-              onChange={(e) => {
-                clearFieldError("socksAuth");
-                setDraft({ ...draft, socksPass: e.target.value });
-              }}
-              onBlur={() => validateSingleField("socksAuth")}
+              onChange={(e) =>
+                applyTextChange(
+                  { ...draft, socksPass: e.target.value },
+                  fallbackTextRef.current,
+                  "socksAuth",
+                )
+              }
+              onBlur={() => flushOnBlur("socksAuth")}
             />
           </div>
         </div>
@@ -878,8 +1046,7 @@ export function SettingsPage({
                 checked={draft.socksAuth}
                 onChange={(e) => {
                   const next = { ...draft, socksAuth: e.target.checked };
-                  setDraft(next);
-                  validateSingleField("socksAuth", next);
+                  applyImmediate(next);
                 }}
               />
               <span>{t("socksAuthLabel")}</span>
@@ -893,7 +1060,7 @@ export function SettingsPage({
                 type="checkbox"
                 checked={draft.setSystemProxy}
                 onChange={(e) =>
-                  setDraft({ ...draft, setSystemProxy: e.target.checked })
+                  applyImmediate({ ...draft, setSystemProxy: e.target.checked })
                 }
               />
               <span>{t("setSystemProxyLabel")}</span>
@@ -919,7 +1086,12 @@ export function SettingsPage({
               <input
                 type="checkbox"
                 checked={draft.autoStart}
-                onChange={(e) => setDraft({ ...draft, autoStart: e.target.checked })}
+                onChange={(e) =>
+                  applyImmediate(
+                    { ...draft, autoStart: e.target.checked },
+                    { refreshAppInfo: true },
+                  )
+                }
               />
               <span>{t("autoStartLabel")}</span>
             </label>
@@ -932,7 +1104,7 @@ export function SettingsPage({
                 type="checkbox"
                 checked={draft.minimizeToTray}
                 onChange={(e) =>
-                  setDraft({ ...draft, minimizeToTray: e.target.checked })
+                  applyImmediate({ ...draft, minimizeToTray: e.target.checked })
                 }
               />
               <span>{t("minimizeToTrayLabel")}</span>
@@ -946,7 +1118,7 @@ export function SettingsPage({
                 type="checkbox"
                 checked={draft.startMinimized}
                 onChange={(e) =>
-                  setDraft({ ...draft, startMinimized: e.target.checked })
+                  applyImmediate({ ...draft, startMinimized: e.target.checked })
                 }
               />
               <span>{t("startMinimizedLabel")}</span>
@@ -959,7 +1131,9 @@ export function SettingsPage({
               <input
                 type="checkbox"
                 checked={draft.autoConnect}
-                onChange={(e) => setDraft({ ...draft, autoConnect: e.target.checked })}
+                onChange={(e) =>
+                  applyImmediate({ ...draft, autoConnect: e.target.checked })
+                }
               />
               <span>{t("autoConnectLabel")}</span>
             </label>
@@ -972,7 +1146,9 @@ export function SettingsPage({
                 id="set-verbose-logs"
                 type="checkbox"
                 checked={draft.verboseLogs}
-                onChange={(e) => setDraft({ ...draft, verboseLogs: e.target.checked })}
+                onChange={(e) =>
+                  applyImmediate({ ...draft, verboseLogs: e.target.checked })
+                }
               />
               <span>{t("verboseLogsLabel")}</span>
             </label>
@@ -985,7 +1161,9 @@ export function SettingsPage({
                 id="set-logs-autoscroll"
                 type="checkbox"
                 checked={draft.logsAutoScroll}
-                onChange={(e) => setDraft({ ...draft, logsAutoScroll: e.target.checked })}
+                onChange={(e) =>
+                  applyImmediate({ ...draft, logsAutoScroll: e.target.checked })
+                }
               />
               <span>{t("autoScrollSettingLabel")}</span>
             </label>
@@ -1063,7 +1241,7 @@ export function SettingsPage({
                 type="checkbox"
                 checked={draft.updateCheckEnabled}
                 onChange={(e) =>
-                  setDraft({ ...draft, updateCheckEnabled: e.target.checked })
+                  applyImmediate({ ...draft, updateCheckEnabled: e.target.checked })
                 }
               />
               <span>{t("updateEnableLabel")}</span>
@@ -1151,6 +1329,6 @@ export function SettingsPage({
           </div>
         )}
       </div>
-    </form>
+    </div>
   );
 }

@@ -61,8 +61,8 @@ const fallbackSettings: Settings = {
   vkAuthMode: "teams",
   vkAnonPath: "vkcalls",
   captchaMode: "auto",
-  workers: 1,
-  accountPerHash: 2,
+  workers: 18,
+  accountPerHash: 8,
   goDns: "yandex",
   dnsFallback: ["77.88.8.8", "1.1.1.1"],
   customDns: "",
@@ -267,8 +267,20 @@ export function App() {
   }, []);
 
   const handleUpdateSettings = async (next: Settings) => {
-    const saved = await api.settings.SaveSettings(next);
-    setSettings(saved);
+    const prev = settings;
+    setSettings(next);
+    try {
+      const saved = await api.settings.SaveSettings(next);
+      if (saved) setSettings(saved);
+    } catch (err) {
+      if (
+        window.location.protocol === "wails:" ||
+        window.location.hostname === "wails.localhost"
+      ) {
+        setSettings(prev);
+        throw err;
+      }
+    }
   };
 
   const handleResetSettings = async () => {
@@ -368,6 +380,7 @@ export function App() {
             tunnel={tunnel}
             vkAuth={vkAuth}
             onUpdateSettings={handleUpdateSettings}
+            onRefreshProfiles={loadProfilesAndSubs}
             onOpenImport={() => {
               setImportOpen(true);
               setPage("profiles");

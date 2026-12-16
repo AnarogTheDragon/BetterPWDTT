@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from "vitest";
 import App from "./App";
 import { formatBytes, formatDuration, formatGiB, detectFlagCode } from "./lib/format";
 import { ModalDialog } from "./components/ModalDialog";
+import { ConnectPage } from "./pages/ConnectPage";
 import { ProfilesPage } from "./pages/ProfilesPage";
 import { api } from "./lib/api";
 
@@ -61,6 +62,10 @@ describe("App English default, explanations & settings validation", () => {
   it("renders descriptive settings explanations and catches invalid inputs", () => {
     render(<App />);
     fireEvent.click(screen.getByRole("button", { name: "Settings" }));
+
+    // Confirm manual Save button was removed in favor of instant auto-save
+    expect(screen.queryByRole("button", { name: /^Save$/i })).toBeNull();
+    expect(screen.getByText(/Auto-saved/i)).toBeInTheDocument();
 
     expect(screen.getByText(/^Disabled by default$/i)).toBeInTheDocument();
     expect(screen.getByText("AnarogTheDragon/BetterPWDTT")).toBeInTheDocument();
@@ -314,5 +319,161 @@ describe("App English default, explanations & settings validation", () => {
     expect((screen.getByLabelText("Verbose debug logs") as HTMLInputElement).checked).toBe(true);
 
     prefSpy.mockRestore();
+  });
+
+  it("renders Connect sliders, obfuscation, Account warnings/status, and instant Settings -> Connect sync", async () => {
+    const saveSpy = vi.spyOn(api.settings, "SaveSettings").mockImplementation((s) =>
+      Object.assign(Promise.resolve(s), {
+        cancel: () => {},
+        cancelOn: () => {},
+      }) as unknown as ReturnType<typeof api.settings.SaveSettings>,
+    );
+
+    render(<App />);
+
+    // Default Teams mode on Connect shows Power (Threads) slider & Teams description
+    const powerSlider = screen.getByLabelText(/Power \(Threads\)/i) as HTMLInputElement;
+    expect(powerSlider.min).toBe("9");
+    expect(powerSlider.max).toBe("54");
+    expect(screen.getByText(/Calls to be created: 2/i)).toBeInTheDocument();
+    expect(screen.getByText(/No setup needed: no call links and no VK sign-in required/i)).toBeInTheDocument();
+
+    // Switch VK Auth to Account right on Connect -> shows 1..9 slider (8 recommended), burner warning & VK auth status
+    fireEvent.click(screen.getByRole("radio", { name: "Account" }));
+    await waitFor(() => {
+      expect(screen.getByLabelText(/Threads \(1 call\)/i)).toBeInTheDocument();
+    });
+    const accSlider = screen.getByLabelText(/Threads \(1 call\)/i) as HTMLInputElement;
+    expect(accSlider.min).toBe("1");
+    expect(accSlider.max).toBe("9");
+    expect(accSlider.value).toBe("8");
+    expect(screen.getByText(/Use a separate burner VK account/i)).toBeInTheDocument();
+    expect(screen.getByText(/Not signed in/i)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /Sign in to VK/i })).toBeInTheDocument();
+
+    // Moving slider to 9 triggers 9/9 headroom caution text
+    fireEvent.change(accSlider, { target: { value: "9" } });
+    expect(screen.getByText(/9 threads \(1 call\) leaves no safety reserve/i)).toBeInTheDocument();
+
+    // Change VK Auth back to VK Links & Tunnel Mode to SOCKS5 via Settings (zero Save button!) and verify Connect immediately reflects both
+    fireEvent.click(screen.getByRole("button", { name: "Settings" }));
+    const vkAuthSelect = screen.getByLabelText(/VK Auth Mode/i) as HTMLSelectElement;
+    fireEvent.change(vkAuthSelect, { target: { value: "anonymous" } });
+    const modeSelect = screen.getByLabelText(/Default Tunnel Mode/i) as HTMLSelectElement;
+    fireEvent.change(modeSelect, { target: { value: "socks" } });
+
+    await waitFor(() => {
+      expect(saveSpy).toHaveBeenCalled();
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "Connect" }));
+    expect(screen.getByRole("radio", { name: "VK Links" })).toBeChecked();
+    expect(screen.getByRole("radio", { name: "SOCKS5" })).toBeChecked();
+    expect(screen.getByText(/Backup method: uses your own VK call links anonymously/i)).toBeInTheDocument();
+
+    saveSpy.mockRestore();
+  });
+
+  it("enforces profile server overrides visually on Connect and warns on missing hashes", () => {
+    render(
+      <ConnectPage
+        lang="en"
+        settings={{
+          theme: "dark",
+          language: "en",
+          minimizeToTray: true,
+          startMinimized: false,
+          autoStart: false,
+          autoConnect: false,
+          verboseLogs: false,
+          logsAutoScroll: true,
+          activeProfileId: "p-ovr",
+          activeGroupId: "default",
+          mode: "vpn",
+          noDtls: false,
+          obfsMode: "audio",
+          turnTransport: "udp",
+          turnHosts: "",
+          turnPort: "",
+          vkAuthMode: "anonymous",
+          vkAnonPath: "vkcalls",
+          captchaMode: "auto",
+          workers: 18,
+          accountPerHash: 8,
+          goDns: "yandex",
+          dnsFallback: ["77.88.8.8", "1.1.1.1"],
+          customDns: "",
+          socksAddr: "127.0.0.1:1080",
+          socksAuth: false,
+          socksUser: "",
+          socksPass: "",
+          setSystemProxy: false,
+          diagAuto: true,
+          defaultDirectPort: 56003,
+          defaultRawPort: 56004,
+          bypassMode: "all",
+          bypassRules: "",
+          updateCheckEnabled: false,
+          updateRepo: "AnarogTheDragon/BetterPWDTT",
+          lastUpdateCheckAt: 0,
+        }}
+        profiles={[
+          {
+            id: "p-ovr",
+            name: "Germany [Server]",
+            groupId: "default",
+            serverAddr: "rtc-de.example.com:56000",
+            password: "pw",
+            hashes: [],
+            workers: 18,
+            rawPort: 56004,
+            directPort: 56003,
+            diagKey: "",
+            adminPort: 56002,
+            adminPin: "",
+            modeOverride: "rawtun",
+            obfsOverride: "video",
+            noDtlsOverride: "true",
+            subscriptionId: "",
+            sortOrder: 0,
+            lastLatencyMs: 22,
+            createdAt: 1,
+            updatedAt: 1,
+          },
+        ]}
+        tunnel={{
+          state: "disconnected",
+          profileId: "",
+          profileName: "",
+          serverAddr: "",
+          mode: "vpn",
+          vkAuthMode: "anonymous",
+          activeWorkers: 0,
+          bytesUp: 0,
+          bytesDown: 0,
+          upBps: 0,
+          downBps: 0,
+          connectedSince: 0,
+        }}
+        vkAuth={{
+          loggedIn: false,
+          lastLoginAt: 0,
+          captchaPending: false,
+          captchaMode: "",
+          accountJoinPending: false,
+          accountJoinLink: "",
+        }}
+        onUpdateSettings={async () => {}}
+        onOpenImport={() => {}}
+        onToast={() => {}}
+      />,
+    );
+
+    expect(screen.getAllByText(/Server override/i).length).toBeGreaterThanOrEqual(1);
+    expect(screen.getByRole("radio", { name: "Raw-IP" })).toBeChecked();
+    expect(screen.getByRole("radio", { name: "Raw-IP" })).toBeDisabled();
+    expect(screen.getByRole("radio", { name: "Video" })).toBeChecked();
+    expect(screen.getByRole("radio", { name: "Video" })).toBeDisabled();
+    expect(screen.getByText(/Active profile has 0 VK hashes/i)).toBeInTheDocument();
   });
 });

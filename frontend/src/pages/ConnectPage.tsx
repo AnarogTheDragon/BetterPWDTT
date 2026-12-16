@@ -7,6 +7,10 @@ import {
   IconClipboardPlus,
   IconDevices,
   IconExternalLink,
+  IconHash,
+  IconLock,
+  IconLogin,
+  IconLogout,
   IconRefresh,
   IconShieldCheck,
 } from "@tabler/icons-react";
@@ -31,8 +35,23 @@ interface ConnectPageProps {
   tunnel: TunnelStatus;
   vkAuth: VKAuthState;
   onUpdateSettings: (next: Settings) => Promise<void>;
+  onRefreshProfiles?: () => Promise<void>;
   onOpenImport: () => void;
   onToast: (msg: string) => void;
+}
+
+const TEAM_SLIDER_TICKS = [9, 18, 27, 36, 45, 54];
+const ACCOUNT_SLIDER_TICKS = [1, 2, 3, 4, 5, 6, 7, 8, 9];
+
+function snapGroupWorkers(raw: number): number {
+  const safe = Number.isFinite(raw) && raw > 0 ? raw : 18;
+  const snapped = Math.round(safe / 9) * 9;
+  return Math.min(54, Math.max(9, snapped));
+}
+
+function clampAccountThreads(raw: number): number {
+  const safe = Number.isFinite(raw) && raw > 0 ? Math.round(raw) : 8;
+  return Math.min(9, Math.max(1, safe));
 }
 
 export function ConnectPage({
@@ -42,6 +61,7 @@ export function ConnectPage({
   tunnel,
   vkAuth,
   onUpdateSettings,
+  onRefreshProfiles,
   onOpenImport,
   onToast,
 }: ConnectPageProps) {
@@ -55,6 +75,10 @@ export function ConnectPage({
   const [quotaData, setQuotaData] = useState<ProfileSelfStatus | null>(null);
   const [quotaErr, setQuotaErr] = useState("");
 
+  const [hashesOpen, setHashesOpen] = useState(false);
+  const [hashesText, setHashesText] = useState("");
+  const [savingHashes, setSavingHashes] = useState(false);
+
   useEffect(() => {
     if (tunnel.state !== "connected") return;
     const id = setInterval(() => setNowSec(Math.floor(Date.now() / 1000)), 1000);
@@ -65,6 +89,38 @@ export function ConnectPage({
     profiles.find((p) => p.id === settings.activeProfileId) ?? profiles[0] ?? null;
 
   const isBusy = tunnel.state === "connected" || tunnel.state === "connecting";
+
+  // Resolve effective protocol parameters including server/subscription profile overrides.
+  const modeLocked = Boolean(activeProfile?.modeOverride);
+  const obfsLocked = Boolean(activeProfile?.obfsOverride);
+  const effectiveMode = activeProfile?.modeOverride || settings.mode;
+  const effectiveObfs = activeProfile?.obfsOverride || settings.obfsMode;
+  const noDtlsLocked =
+    Boolean(activeProfile?.noDtlsOverride) || effectiveMode === "rawtun";
+  const effectiveNoDtls =
+    activeProfile?.noDtlsOverride === "true"
+      ? true
+      : activeProfile?.noDtlsOverride === "false"
+        ? false
+        : settings.noDtls || effectiveMode === "rawtun";
+  const hasAnyOverride =
+    modeLocked || obfsLocked || Boolean(activeProfile?.noDtlsOverride);
+
+  const authMode = settings.vkAuthMode;
+  const profileHashesCount = activeProfile?.hashes?.length ?? 0;
+  const needsHashes = authMode === "anonymous" || authMode === "account";
+  const missingHashes = needsHashes && Boolean(activeProfile) && profileHashesCount === 0;
+
+  const accountPerCall = clampAccountThreads(settings.accountPerHash);
+  const teamWorkers = snapGroupWorkers(settings.workers);
+  const teamCallsCount = Math.max(1, Math.round(teamWorkers / 9));
+
+  const obfsDescription =
+    effectiveObfs === "video"
+      ? t("obfsDescVideo")
+      : effectiveObfs === "unified"
+        ? t("obfsDescUnified")
+        : t("obfsDescAudio");
 
   const handleToggleTunnel = async () => {
     if (busyToggle) return;
@@ -137,6 +193,35 @@ export function ConnectPage({
       setQuotaErr(err instanceof Error ? err.message : String(err));
     } finally {
       setQuotaLoading(false);
+    }
+  };
+
+  const handleOpenHashesModal = () => {
+    if (!activeProfile) return;
+    setHashesText((activeProfile.hashes ?? []).join("\n"));
+    setHashesOpen(true);
+  };
+
+  const handleSaveHashes = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!activeProfile || savingHashes) return;
+    setSavingHashes(true);
+    try {
+      const parsed = hashesText
+        .split(/[\r\n,;\s]+/)
+        .map((s) => s.trim())
+        .filter(Boolean);
+      await api.profiles.SaveProfile({
+        ...activeProfile,
+        hashes: parsed,
+      });
+      await onRefreshProfiles?.();
+      setHashesOpen(false);
+      onToast(t("hashesSavedToast"));
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : String(err));
+    } finally {
+      setSavingHashes(false);
     }
   };
 
@@ -261,27 +346,184 @@ export function ConnectPage({
               </div>
             </div>
 
-            <div className="grid-2">
-              <fieldset className="radio-group" disabled={isBusy}>
-                <legend>{t("tunnelModeLegend")}</legend>
-                {[
-                  { val: "vpn", label: t("tunnelModeVpn") },
-                  { val: "rawtun", label: t("tunnelModeRaw") },
-                  { val: "socks", label: t("tunnelModeSocks") },
-                ].map((m) => (
-                  <label key={m.val} className="radio-chip">
-                    <input
-                      type="radio"
-                      name="quick-mode"
-                      value={m.val}
-                      checked={settings.mode === m.val}
-                      onChange={() => onUpdateSettings({ ...settings, mode: m.val })}
-                    />
-                    {m.label}
-                  </label>
-                ))}
-              </fieldset>
+            {activeProfile && (
+              <div className="connect-server-strip">
+                <span className="mono" style={{ fontSize: 12.5, color: "var(--text-muted)" }}>
+                  {activeProfile.serverAddr}
+                </span>
+                <div className="row-actions">
+                  {hasAnyOverride && (
+                    <span className="badge accent" title={t("profileOverrideHint")}>
+                      <IconLock size={12} /> {t("profileOverrideBadge")}
+                    </span>
+                  )}
+                  {needsHashes && (
+                    <button
+                      type="button"
+                      className={`btn btn-sm ${missingHashes ? "btn-primary" : ""}`}
+                      disabled={isBusy}
+                      onClick={handleOpenHashesModal}
+                    >
+                      <IconHash size={14} />
+                      {t("editHashesBtn")} ({profileHashesCount})
+                    </button>
+                  )}
+                </div>
+              </div>
+            )}
 
+            {hasAnyOverride && (
+              <span className="field-hint">{t("profileOverrideHint")}</span>
+            )}
+
+            <div className="grid-2">
+              <div className="field">
+                <fieldset className="radio-group" disabled={isBusy || modeLocked}>
+                  <legend>
+                    {t("tunnelModeLegend")}
+                    {modeLocked ? ` · ${t("profileOverrideBadge")}` : ""}
+                  </legend>
+                  {[
+                    { val: "vpn", label: t("tunnelModeVpn") },
+                    { val: "rawtun", label: t("tunnelModeRaw") },
+                    { val: "socks", label: t("tunnelModeSocks") },
+                  ].map((m) => (
+                    <label key={m.val} className="radio-chip">
+                      <input
+                        type="radio"
+                        name="quick-mode"
+                        value={m.val}
+                        checked={effectiveMode === m.val}
+                        onChange={() => onUpdateSettings({ ...settings, mode: m.val })}
+                      />
+                      {m.label}
+                    </label>
+                  ))}
+                </fieldset>
+              </div>
+
+              <div className="field">
+                <fieldset className="radio-group" disabled={isBusy || obfsLocked}>
+                  <legend>
+                    {t("obfsShort")}
+                    {obfsLocked ? ` · ${t("profileOverrideBadge")}` : ""}
+                  </legend>
+                  {[
+                    { val: "audio", label: t("obfsAudioShort") },
+                    { val: "video", label: t("obfsVideoShort") },
+                    { val: "unified", label: t("obfsUnifiedShort") },
+                  ].map((o) => (
+                    <label key={o.val} className="radio-chip">
+                      <input
+                        type="radio"
+                        name="quick-obfs"
+                        value={o.val}
+                        checked={effectiveObfs === o.val}
+                        onChange={() =>
+                          onUpdateSettings({ ...settings, obfsMode: o.val })
+                        }
+                      />
+                      {o.label}
+                    </label>
+                  ))}
+                </fieldset>
+                <span className="field-hint">{obfsDescription}</span>
+              </div>
+            </div>
+
+            {/* Adaptive Power / Threads Stepped Slider */}
+            <div className="connect-panel-box">
+              {authMode === "account" ? (
+                <>
+                  <div className="slider-header">
+                    <label htmlFor="connect-account-threads" style={{ fontWeight: 600 }}>
+                      {t("threadsPerCallLabel")}
+                    </label>
+                    <span className="slider-value-pill">{accountPerCall} / 9</span>
+                  </div>
+                  <input
+                    id="connect-account-threads"
+                    type="range"
+                    className="stepped-range"
+                    min={1}
+                    max={9}
+                    step={1}
+                    disabled={isBusy}
+                    value={accountPerCall}
+                    onChange={(e) => {
+                      void onUpdateSettings({
+                        ...settings,
+                        accountPerHash: clampAccountThreads(Number(e.target.value)),
+                      });
+                    }}
+                  />
+                  <div className="slider-ticks" aria-hidden="true">
+                    {ACCOUNT_SLIDER_TICKS.map((tick) => (
+                      <span
+                        key={tick}
+                        className={tick === accountPerCall ? "slider-tick-active" : undefined}
+                      >
+                        {tick}
+                      </span>
+                    ))}
+                  </div>
+                  <span
+                    className="field-hint"
+                    style={accountPerCall === 9 ? { color: "var(--warn)" } : undefined}
+                  >
+                    {accountPerCall === 9
+                      ? t("accountThreadsMaxWarn")
+                      : t("accountThreadsHint")}
+                    {profileHashesCount > 1
+                      ? ` (${t("accountMultiHashNote")} ${accountPerCall * profileHashesCount})`
+                      : ""}
+                  </span>
+                </>
+              ) : (
+                <>
+                  <div className="slider-header">
+                    <label htmlFor="connect-team-workers" style={{ fontWeight: 600 }}>
+                      {t("powerLabel")}
+                    </label>
+                    <span className="slider-value-pill">{teamWorkers}</span>
+                  </div>
+                  <input
+                    id="connect-team-workers"
+                    type="range"
+                    className="stepped-range"
+                    min={9}
+                    max={54}
+                    step={9}
+                    disabled={isBusy}
+                    value={teamWorkers}
+                    onChange={(e) => {
+                      void onUpdateSettings({
+                        ...settings,
+                        workers: snapGroupWorkers(Number(e.target.value)),
+                      });
+                    }}
+                  />
+                  <div className="slider-ticks" aria-hidden="true">
+                    {TEAM_SLIDER_TICKS.map((tick) => (
+                      <span
+                        key={tick}
+                        className={tick === teamWorkers ? "slider-tick-active" : undefined}
+                      >
+                        {tick}
+                      </span>
+                    ))}
+                  </div>
+                  <span className="field-hint">
+                    {authMode === "teams"
+                      ? `${t("teamsCallsHintPrefix")} ${teamCallsCount}. ${t("teamsCallsRecHint")}`
+                      : `${t("linksGroupsHintPrefix")} ${teamCallsCount}. ${t("linksGroupsRecHint")}`}
+                  </span>
+                </>
+              )}
+            </div>
+
+            {/* VK Auth Method + Mode-specific status / warnings */}
+            <div className="connect-panel-box">
               <fieldset className="radio-group" disabled={isBusy}>
                 <legend>{t("vkAuthLegend")}</legend>
                 {[
@@ -295,25 +537,105 @@ export function ConnectPage({
                       name="quick-vkauth"
                       value={a.val}
                       checked={settings.vkAuthMode === a.val}
-                      onChange={() => onUpdateSettings({ ...settings, vkAuthMode: a.val })}
+                      onChange={() =>
+                        onUpdateSettings({ ...settings, vkAuthMode: a.val })
+                      }
                     />
                     {a.label}
                   </label>
                 ))}
               </fieldset>
+
+              {authMode === "teams" && (
+                <span className="field-hint">{t("vkTeamsModeDesc")}</span>
+              )}
+
+              {authMode === "anonymous" && (
+                <span className="field-hint">{t("vkLinksModeDesc")}</span>
+              )}
+
+              {authMode === "account" && (
+                <div className="form-stack" style={{ gap: 8 }}>
+                  <div className="alert warn" role="note" style={{ margin: 0, padding: "8px 12px" }}>
+                    <div style={{ display: "flex", alignItems: "flex-start", gap: 8 }}>
+                      <IconAlertTriangle size={16} style={{ flexShrink: 0, marginTop: 2 }} />
+                      <span style={{ fontSize: 12.5 }}>{t("vkAccountBurnerWarn")}</span>
+                    </div>
+                  </div>
+                  <div
+                    className="row-actions"
+                    style={{ justifyContent: "space-between", alignItems: "center" }}
+                  >
+                    <div className="row-actions">
+                      <span className={`badge ${vkAuth.loggedIn ? "ok" : "warn"}`}>
+                        {vkAuth.loggedIn ? t("vkSignedIn") : t("vkNotSignedIn")}
+                      </span>
+                      <span className="field-hint">
+                        {vkAuth.loggedIn && vkAuth.lastLoginAt > 0
+                          ? `${t("vkAuthSincePrefix")} ${formatTimestamp(vkAuth.lastLoginAt, lang)}`
+                          : !vkAuth.loggedIn
+                            ? t("vkNeedsAuthDesc")
+                            : ""}
+                      </span>
+                    </div>
+                    <div className="row-actions">
+                      <button
+                        type="button"
+                        className={`btn btn-sm ${vkAuth.loggedIn ? "" : "btn-primary"}`}
+                        disabled={isBusy}
+                        onClick={() => api.auth.OpenVKLogin()}
+                      >
+                        <IconLogin size={14} /> {t("vkSignIn")}
+                      </button>
+                      {vkAuth.loggedIn && (
+                        <button
+                          type="button"
+                          className="btn btn-sm btn-danger"
+                          disabled={isBusy}
+                          onClick={async () => {
+                            await api.auth.ClearVKSessionData();
+                            onToast(t("vkClearedToast"));
+                          }}
+                        >
+                          <IconLogout size={14} /> {t("vkClearSession")}
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {missingHashes && (
+                <div className="alert warn" role="alert" style={{ margin: 0, padding: "8px 12px" }}>
+                  <span>{t("noHashesWarning")}</span>
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    disabled={isBusy}
+                    onClick={handleOpenHashesModal}
+                  >
+                    <IconHash size={14} /> {t("editHashesBtn")}
+                  </button>
+                </div>
+              )}
             </div>
 
             <div className="row-actions">
               <label className="checkbox-row">
                 <input
                   type="checkbox"
-                  disabled={isBusy || settings.mode === "rawtun"}
-                  checked={settings.noDtls || settings.mode === "rawtun"}
+                  disabled={isBusy || noDtlsLocked}
+                  checked={effectiveNoDtls}
                   onChange={(e) =>
                     onUpdateSettings({ ...settings, noDtls: e.target.checked })
                   }
                 />
-                <span>{t("directNoDtlsLabel")}</span>
+                <span>
+                  {t("directNoDtlsLabel")}
+                  {activeProfile?.noDtlsOverride
+                    ? ` (${t("profileOverrideBadge")})`
+                    : ""}
+                </span>
               </label>
               <label className="checkbox-row">
                 <input
@@ -374,7 +696,7 @@ export function ConnectPage({
           >
             <IconShieldCheck size={15} />
             <span>
-              {t("obfsShort")}: <b>{settings.obfsMode.toUpperCase()}</b> · {t("dnsShort")}:{" "}
+              {t("obfsShort")}: <b>{effectiveObfs.toUpperCase()}</b> · {t("dnsShort")}:{" "}
               <b>{settings.goDns}</b> · {t("routesShort")}:{" "}
               <b>
                 {settings.bypassMode === "all"
@@ -384,7 +706,7 @@ export function ConnectPage({
                     : t("routeWhitelistShort")}
               </b>
             </span>
-            {settings.mode === "socks" && (
+            {effectiveMode === "socks" && (
               <span className="badge accent">
                 <IconBolt size={12} /> SOCKS5 {settings.socksAddr}
               </span>
@@ -445,6 +767,43 @@ export function ConnectPage({
             </div>
           </div>
         ) : null}
+      </ModalDialog>
+
+      <ModalDialog
+        open={hashesOpen}
+        onClose={() => setHashesOpen(false)}
+        closeLabel={t("closeBtn")}
+        title={`${t("editHashesTitle")} · ${activeProfile?.name ?? ""}`}
+      >
+        <form className="form-stack" onSubmit={handleSaveHashes}>
+          <div className="field">
+            <label htmlFor="connect-hashes-textarea">{t("editHashesBtn")}</label>
+            <textarea
+              id="connect-hashes-textarea"
+              className="textarea mono"
+              rows={5}
+              value={hashesText}
+              onChange={(e) => setHashesText(e.target.value)}
+            />
+            <span className="field-hint">{t("editHashesHint")}</span>
+          </div>
+          <div className="row-actions" style={{ justifyContent: "flex-end" }}>
+            <button
+              type="button"
+              className="btn"
+              onClick={() => setHashesOpen(false)}
+            >
+              {t("cancelBtn")}
+            </button>
+            <button
+              type="submit"
+              className="btn btn-primary"
+              disabled={savingHashes}
+            >
+              <IconCheck size={15} /> {savingHashes ? t("savingLabel") : t("saveBtn")}
+            </button>
+          </div>
+        </form>
       </ModalDialog>
     </div>
   );

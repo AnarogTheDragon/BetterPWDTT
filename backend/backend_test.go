@@ -324,7 +324,7 @@ func TestSettingsDefaultEnglishAndValidation(t *testing.T) {
 			t.Fatalf("case %d: expected validation error, got nil", i)
 		}
 	}
-	if cur := svc.GetSettings(); cur.Workers != 1 || cur.SocksAddr != "127.0.0.1:1080" {
+	if cur := svc.GetSettings(); cur.Workers != 18 || cur.AccountPerHash != 8 || cur.SocksAddr != "127.0.0.1:1080" {
 		t.Fatalf("failed validation mutated stored settings: %+v", cur)
 	}
 }
@@ -370,7 +370,7 @@ func TestSettingsCorruptRecoveryAndBackup(t *testing.T) {
 	if err := ValidateSettings(safe); err != nil {
 		t.Fatalf("recovered defaults still failed validation: %v", err)
 	}
-	if safe.Language != "en" || safe.Workers != 1 || safe.SocksAddr != "127.0.0.1:1080" || safe.SocksAuth {
+	if safe.Language != "en" || safe.Workers != 18 || safe.AccountPerHash != 8 || safe.SocksAddr != "127.0.0.1:1080" || safe.SocksAuth {
 		t.Fatalf("unexpected sanitized settings: %+v", safe)
 	}
 }
@@ -733,5 +733,51 @@ func TestVerboseLogsAndAutoScrollPersistence(t *testing.T) {
 	}
 	if reset.VerboseLogs || !reset.LogsAutoScroll || core.IsVerboseLogging() {
 		t.Fatalf("unexpected state after ResetSettings: %+v coreVerbose=%v", reset, core.IsVerboseLogging())
+	}
+}
+
+func TestResolveEffectiveProfileConfig(t *testing.T) {
+	baseSt := DefaultSettings()
+	if baseSt.Workers != 18 || baseSt.AccountPerHash != 8 {
+		t.Fatalf("expected qWDTT defaults workers=18 accountPerHash=8, got workers=%d accountPerHash=%d", baseSt.Workers, baseSt.AccountPerHash)
+	}
+
+	// Profile overrides (mode, obfs, noDTLS) must enforce server instructions while keeping user threads
+	st := baseSt
+	st.Workers = 27
+	st.Mode = "vpn"
+	st.ObfsMode = "audio"
+	st.NoDTLS = false
+	prof := Profile{
+		ModeOverride:   "rawtun",
+		ObfsOverride:   "video",
+		NoDTLSOverride: "true",
+		Workers:        16,
+		Hashes:         []string{"h1"},
+	}
+	mode, obfs, noDTLS, workers := resolveEffectiveProfileConfig(st, prof)
+	if mode != "rawtun" || obfs != "video" || !noDTLS || workers != 27 {
+		t.Fatalf("unexpected resolved config: mode=%s obfs=%s noDTLS=%v workers=%d", mode, obfs, noDTLS, workers)
+	}
+
+	// Account mode respects AccountPerHash (capped at 9 per call) across 1 or more hashes
+	st.VkAuthMode = "account"
+	st.AccountPerHash = 8
+	_, _, _, accWorkers1 := resolveEffectiveProfileConfig(st, prof)
+	if accWorkers1 != 8 {
+		t.Fatalf("expected 8 workers for 1 call in account mode, got %d", accWorkers1)
+	}
+
+	st.AccountPerHash = 14
+	_, _, _, accWorkersCap := resolveEffectiveProfileConfig(st, prof)
+	if accWorkersCap != 9 {
+		t.Fatalf("expected max 9 workers per call in account mode, got %d", accWorkersCap)
+	}
+
+	prof.Hashes = []string{"h1", "h2"}
+	st.AccountPerHash = 8
+	_, _, _, accWorkers2 := resolveEffectiveProfileConfig(st, prof)
+	if accWorkers2 != 16 {
+		t.Fatalf("expected 16 workers across 2 hashes in account mode, got %d", accWorkers2)
 	}
 }

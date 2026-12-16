@@ -172,24 +172,7 @@ func (s *TunnelService) Connect(profileID string) error {
 	_ = s.Disconnect()
 	_ = s.settings.SetActiveSelection(p.ID, p.GroupID)
 
-	mode := st.Mode
-	if p.ModeOverride != "" {
-		mode = p.ModeOverride
-	}
-	obfs := st.ObfsMode
-	if p.ObfsOverride != "" {
-		obfs = p.ObfsOverride
-	}
-	noDTLS := st.NoDTLS
-	if p.NoDTLSOverride == "true" {
-		noDTLS = true
-	} else if p.NoDTLSOverride == "false" {
-		noDTLS = false
-	}
-	workers := p.Workers
-	if st.Workers > 1 {
-		workers = st.Workers
-	}
+	mode, obfs, noDTLS, workers := resolveEffectiveProfileConfig(st, p)
 
 	peerAddr := p.ServerAddr
 	switch {
@@ -543,4 +526,45 @@ func (s *TunnelService) Reconnect() error {
 	}
 	_ = s.Disconnect()
 	return s.Connect(pid)
+}
+
+func resolveEffectiveProfileConfig(st Settings, p Profile) (mode, obfs string, noDTLS bool, workers int) {
+	mode = st.Mode
+	if p.ModeOverride != "" {
+		mode = p.ModeOverride
+	}
+	obfs = st.ObfsMode
+	if p.ObfsOverride != "" {
+		obfs = p.ObfsOverride
+	}
+	noDTLS = st.NoDTLS
+	switch p.NoDTLSOverride {
+	case "true":
+		noDTLS = true
+	case "false":
+		noDTLS = false
+	}
+	if strings.EqualFold(strings.TrimSpace(st.VkAuthMode), "account") {
+		perCall := st.AccountPerHash
+		if perCall <= 0 {
+			perCall = 8
+		}
+		if perCall > 9 {
+			perCall = 9
+		}
+		hashCount := len(p.Hashes)
+		if hashCount < 1 {
+			hashCount = 1
+		}
+		workers = perCall * hashCount
+	} else {
+		workers = st.Workers
+		if workers <= 0 {
+			workers = p.Workers
+		}
+		if workers <= 0 {
+			workers = 18
+		}
+	}
+	return mode, obfs, noDTLS, workers
 }
