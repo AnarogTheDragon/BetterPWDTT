@@ -51,6 +51,10 @@ Invoke-VerifyStep -Name "backend-tests" -WorkDir $RootDir -Command {
     go test -v ./backend/...
 }
 
+Invoke-VerifyStep -Name "app-tests" -WorkDir $RootDir -Command {
+    go test -v .
+}
+
 if ($Core) {
     Invoke-VerifyStep -Name "core-tests" -WorkDir $RootDir -Command {
         go test ./core/...

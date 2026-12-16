@@ -76,6 +76,20 @@ func main() {
 
 	var quitting atomic.Bool
 	var mainWin *application.WebviewWindow
+	showMainWindow := func() {
+		if mainWin == nil {
+			return
+		}
+		if mainWin.IsMinimised() {
+			mainWin.UnMinimise()
+		}
+		mainWin.Show()
+		// Briefly raise topmost so Windows foreground-lock rules never bury a
+		// window restored from the system tray behind other open windows.
+		mainWin.SetAlwaysOnTop(true)
+		mainWin.SetAlwaysOnTop(false)
+		mainWin.Focus()
+	}
 
 	initialSettings := settingsSvc.GetSettings()
 
@@ -104,10 +118,7 @@ func main() {
 				if link := extractDeepLinkArg(data.Args); link != "" {
 					profilesSvc.QueueDeepLink(link)
 				}
-				if mainWin != nil {
-					mainWin.Show()
-					mainWin.Focus()
-				}
+				showMainWindow()
 			},
 		},
 		RawMessageHandler: func(w application.Window, message string, originInfo *application.OriginInfo) {
@@ -120,13 +131,6 @@ func main() {
 	})
 
 	backend.AttachApp(app)
-
-	showMainWindow := func() {
-		if mainWin != nil {
-			mainWin.Show()
-			mainWin.Focus()
-		}
-	}
 
 	mainWin = app.Window.NewWithOptions(application.WebviewWindowOptions{
 		Name:             "main",
@@ -143,85 +147,25 @@ func main() {
 		},
 	})
 
-	mainWin.OnWindowEvent(events.Windows.WindowClosing, func(e *application.WindowEvent) {
-		if !quitting.Load() && settingsSvc.GetSettings().MinimizeToTray {
-			e.Cancel()
-			mainWin.Hide()
-			return
+	// Use RegisterHook on Common.WindowClosing so e.Cancel() runs synchronously
+	// BEFORE Wails' built-in WindowClosing destructor listener runs and destroys mainWin.
+	attachWindowClosingHook(mainWin, func() bool {
+		return !quitting.Load() && settingsSvc.GetSettings().MinimizeToTray
+	}, func() {
+		if quitting.CompareAndSwap(false, true) {
+			go func() {
+				_ = tunnelSvc.Disconnect()
+				app.Quit()
+			}()
 		}
-		quitting.Store(true)
-		_ = tunnelSvc.Disconnect()
-		app.Quit()
 	})
-
-	trayText := func(lang, key string) string {
-		if lang == "ru" {
-			switch key {
-			case "open":
-				return "Открыть BetterPWDTT"
-			case "connect":
-				return "Подключить"
-			case "disconnect":
-				return "Отключить"
-			case "cancel":
-				return "Отменить подключение"
-			case "exit":
-				return "Выход"
-			case "tt_off":
-				return "BetterPWDTT — Отключено"
-			case "tt_on":
-				return "BetterPWDTT — Подключено"
-			case "tt_conn":
-				return "BetterPWDTT — Подключение"
-			}
-		}
-		switch key {
-		case "open":
-			return "Open BetterPWDTT"
-		case "connect":
-			return "Connect"
-		case "disconnect":
-			return "Disconnect"
-		case "cancel":
-			return "Cancel Connection"
-		case "exit":
-			return "Exit"
-		case "tt_off":
-			return "BetterPWDTT — Disconnected"
-		case "tt_on":
-			return "BetterPWDTT — Connected"
-		case "tt_conn":
-			return "BetterPWDTT — Connecting"
-		}
-		return ""
-	}
 
 	tray := app.SystemTray.New()
 	tray.SetIcon(trayIconICO)
 	tray.SetLabel("BetterPWDTT")
 	tray.SetTooltip(trayText(initialSettings.Language, "tt_off"))
 
-	trayMenu := app.NewMenu()
-	openItem := trayMenu.Add(trayText(initialSettings.Language, "open"))
-	openItem.OnClick(func(_ *application.Context) {
-		showMainWindow()
-	})
-	trayMenu.AddSeparator()
-	connectItem := trayMenu.Add(trayText(initialSettings.Language, "connect"))
-	connectItem.OnClick(func(_ *application.Context) {
-		go func() {
-			st := tunnelSvc.GetStatus()
-			if st.State == "connected" || st.State == "connecting" {
-				_ = tunnelSvc.Disconnect()
-			} else {
-				pid := settingsSvc.GetSettings().ActiveProfileID
-				_ = tunnelSvc.Connect(pid)
-			}
-		}()
-	})
-	trayMenu.AddSeparator()
-	exitItem := trayMenu.Add(trayText(initialSettings.Language, "exit"))
-	exitItem.OnClick(func(_ *application.Context) {
+	trayMenu, openItem, exitItem := buildTrayMenu(app.NewMenu, initialSettings.Language, showMainWindow, func() {
 		quitting.Store(true)
 		_ = tunnelSvc.Disconnect()
 		app.Quit()
@@ -235,13 +179,10 @@ func main() {
 		exitItem.SetLabel(trayText(lang, "exit"))
 		switch st.State {
 		case "connected":
-			connectItem.SetLabel(trayText(lang, "disconnect"))
 			tray.SetTooltip(trayText(lang, "tt_on") + " (" + st.ProfileName + ")")
 		case "connecting":
-			connectItem.SetLabel(trayText(lang, "cancel"))
 			tray.SetTooltip(trayText(lang, "tt_conn") + " (" + st.ProfileName + ")...")
 		default:
-			connectItem.SetLabel(trayText(lang, "connect"))
 			tray.SetTooltip(trayText(lang, "tt_off"))
 		}
 		trayMenu.Update()
@@ -270,4 +211,65 @@ func main() {
 	if err := app.Run(); err != nil {
 		log.Fatal(err)
 	}
+}
+
+type closeHookTarget interface {
+	RegisterHook(events.WindowEventType, func(*application.WindowEvent)) func()
+	Hide() application.Window
+}
+
+// attachWindowClosingHook cancels window destruction synchronously when MinimizeToTray is active.
+func attachWindowClosingHook(win closeHookTarget, shouldMinimizeToTray func() bool, onQuit func()) func() {
+	return win.RegisterHook(events.Common.WindowClosing, func(e *application.WindowEvent) {
+		if shouldMinimizeToTray() {
+			e.Cancel()
+			win.Hide()
+			return
+		}
+		onQuit()
+	})
+}
+
+func buildTrayMenu(newMenu func() *application.Menu, lang string, onOpen, onExit func()) (*application.Menu, *application.MenuItem, *application.MenuItem) {
+	menu := newMenu()
+	openItem := menu.Add(trayText(lang, "open"))
+	openItem.OnClick(func(_ *application.Context) {
+		onOpen()
+	})
+	menu.AddSeparator()
+	exitItem := menu.Add(trayText(lang, "exit"))
+	exitItem.OnClick(func(_ *application.Context) {
+		onExit()
+	})
+	return menu, openItem, exitItem
+}
+
+func trayText(lang, key string) string {
+	if lang == "ru" {
+		switch key {
+		case "open":
+			return "Открыть BetterPWDTT"
+		case "exit":
+			return "Выход"
+		case "tt_off":
+			return "BetterPWDTT — Отключено"
+		case "tt_on":
+			return "BetterPWDTT — Подключено"
+		case "tt_conn":
+			return "BetterPWDTT — Подключение"
+		}
+	}
+	switch key {
+	case "open":
+		return "Open BetterPWDTT"
+	case "exit":
+		return "Exit"
+	case "tt_off":
+		return "BetterPWDTT — Disconnected"
+	case "tt_on":
+		return "BetterPWDTT — Connected"
+	case "tt_conn":
+		return "BetterPWDTT — Connecting"
+	}
+	return ""
 }

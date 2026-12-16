@@ -1,14 +1,18 @@
-import { render, screen, fireEvent } from "@testing-library/react";
+import { render, screen, fireEvent, waitFor } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import App from "./App";
-import { formatBytes, formatDuration, detectFlagCode } from "./lib/format";
+import { formatBytes, formatDuration, formatGiB, detectFlagCode } from "./lib/format";
 import { ModalDialog } from "./components/ModalDialog";
+import { ProfilesPage } from "./pages/ProfilesPage";
+import { api } from "./lib/api";
 
 describe("BetterPWDTT formatting helpers", () => {
-  it("formats bytes and durations cleanly in English default and Russian", () => {
+  it("formats bytes, GiB quotas, and durations cleanly in English default and Russian", () => {
     expect(formatBytes(0)).toBe("0 B");
     expect(formatBytes(2048)).toBe("2.0 KB");
     expect(formatBytes(2048, "ru")).toBe("2.0 КБ");
+    expect(formatGiB(264344179322, "en")).toBe("246.19 GB");
+    expect(formatGiB(2313833653916, "ru")).toBe("2154.93 ГБ");
     expect(formatDuration(1000, 4661)).toBe("01:01:01");
   });
 
@@ -79,5 +83,146 @@ describe("App English default, explanations & settings validation", () => {
     fireEvent.blur(socksInput);
     expect(socksInput).toHaveAttribute("aria-invalid", "true");
     expect(screen.getByText(/Enter a valid host:port address/i)).toBeInTheDocument();
+  });
+
+  it("renders subscription expiry, traffic bar, and per-profile device quota with unbind button", async () => {
+    const spy = vi
+      .spyOn(api.profiles, "FetchProfileStatuses")
+      .mockResolvedValue({
+        "p-de": {
+          active: true,
+          maxDevices: 13,
+          boundDevices: 10,
+          activeDevices: 1,
+          ownDeviceId: "win-abc",
+          isCurrentBound: true,
+          expiresAt: 1816191955,
+        },
+      });
+
+    render(
+      <ProfilesPage
+        lang="en"
+        settings={{
+          theme: "dark",
+          language: "en",
+          minimizeToTray: true,
+          startMinimized: false,
+          autoStart: false,
+          autoConnect: false,
+          activeProfileId: "p-de",
+          activeGroupId: "sub-1",
+          mode: "vpn",
+          noDtls: false,
+          obfsMode: "audio",
+          turnTransport: "udp",
+          turnHosts: "",
+          turnPort: "",
+          vkAuthMode: "teams",
+          vkAnonPath: "vkcalls",
+          captchaMode: "auto",
+          workers: 1,
+          accountPerHash: 2,
+          goDns: "yandex",
+          dnsFallback: [],
+          customDns: "",
+          socksAddr: "127.0.0.1:1080",
+          socksAuth: false,
+          socksUser: "",
+          socksPass: "",
+          setSystemProxy: false,
+          diagAuto: true,
+          defaultDirectPort: 56003,
+          defaultRawPort: 56004,
+          bypassMode: "all",
+          bypassRules: "",
+          updateCheckEnabled: false,
+          updateRepo: "AnarogTheDragon/BetterPWDTT",
+          lastUpdateCheckAt: 0,
+        }}
+        profiles={[
+          {
+            id: "p-de",
+            name: "Germany",
+            groupId: "sub-1",
+            serverAddr: "rtc-de.tehdom.info:56000",
+            password: "pw",
+            hashes: ["h1"],
+            workers: 16,
+            rawPort: 0,
+            directPort: 0,
+            diagKey: "",
+            adminPort: 56002,
+            adminPin: "",
+            modeOverride: "",
+            obfsOverride: "",
+            noDtlsOverride: "",
+            subscriptionId: "s-1",
+            sortOrder: 0,
+            lastLatencyMs: 32,
+            createdAt: 1,
+            updatedAt: 1,
+          },
+        ]}
+        groups={[
+          {
+            id: "sub-1",
+            name: "DarkBit VPN",
+            subscriptionId: "s-1",
+            subscriptionUrl: "https://sub.example.com/sub.json",
+            collapsed: false,
+            sortOrder: 0,
+          },
+        ]}
+        subscriptions={[
+          {
+            id: "s-1",
+            name: "DarkBit VPN",
+            url: "https://sub.example.com/sub.json",
+            groupId: "sub-1",
+            updatedAt: 1765847040,
+            profileCount: 1,
+            lastError: "",
+            description: "",
+            uploadBytes: 0,
+            downloadBytes: 264344179322,
+            totalBytes: 2313833653916,
+            expireAt: 1816191955,
+            updateIntervalHours: 1,
+          },
+        ]}
+        tunnel={{
+          state: "disconnected",
+          profileId: "",
+          profileName: "",
+          serverAddr: "",
+          mode: "vpn",
+          vkAuthMode: "teams",
+          activeWorkers: 0,
+          bytesUp: 0,
+          bytesDown: 0,
+          upBps: 0,
+          downBps: 0,
+          connectedSince: 0,
+        }}
+        onRefresh={async () => {}}
+        onToast={() => {}}
+        importOpen={false}
+        setImportOpen={() => {}}
+        initialImportText=""
+      />,
+    );
+
+    expect(screen.getAllByText("DarkBit VPN").length).toBeGreaterThanOrEqual(1);
+    expect(screen.getByText(/Valid until/i)).toBeInTheDocument();
+    expect(screen.getByText(/Traffic: 246\.19 GB of 2154\.93 GB/i)).toBeInTheDocument();
+
+    await waitFor(() => {
+      expect(screen.getByText(/Devices: 10 of 13/i)).toBeInTheDocument();
+    });
+    expect(
+      screen.getByRole("button", { name: /Unbind this PC from server slot/i }),
+    ).toBeInTheDocument();
+    spy.mockRestore();
   });
 });

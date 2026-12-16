@@ -358,7 +358,7 @@ export interface ShareLinksResult {
 }
 
 /**
- * Subscription stores a remote profile feed URL.
+ * Subscription stores a remote profile feed URL and parsed usage/expiry metadata.
  */
 export interface Subscription {
     "id": string;
@@ -368,6 +368,12 @@ export interface Subscription {
     "updatedAt": number;
     "profileCount": number;
     "lastError": string;
+    "description"?: string;
+    "uploadBytes"?: number;
+    "downloadBytes"?: number;
+    "totalBytes"?: number;
+    "expireAt"?: number;
+    "updateIntervalHours"?: number;
 }
 
 /**

@@ -1,15 +1,17 @@
-import { useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   IconActivity,
   IconArrowDown,
   IconArrowUp,
   IconCheck,
   IconClipboardPlus,
+  IconDevices,
   IconEdit,
   IconEye,
   IconEyeOff,
   IconFolderPlus,
   IconLink,
+  IconLinkOff,
   IconPlus,
   IconQrcode,
   IconRefresh,
@@ -20,12 +22,13 @@ import {
   api,
   Profile,
   ProfileGroup,
+  ProfileSelfStatus,
   Settings,
   ShareLinksResult,
   Subscription,
   TunnelStatus,
 } from "../lib/api";
-import { formatTimestamp } from "../lib/format";
+import { formatDateOnly, formatGiB, formatTimestamp } from "../lib/format";
 import { Lang, useT } from "../lib/i18n";
 import { ModalDialog } from "../components/ModalDialog";
 import { QrPreviewModal } from "../components/QrPreviewModal";
@@ -106,6 +109,49 @@ export function ProfilesPage({
   // Share / QR Modal
   const [shareLinks, setShareLinks] = useState<ShareLinksResult | null>(null);
   const [shareTitle, setShareTitle] = useState("");
+
+  // Per-server device quota & self-service unbind state
+  const [deviceStatuses, setDeviceStatuses] = useState<
+    Record<string, ProfileSelfStatus | undefined>
+  >({});
+  const [checkingDevices, setCheckingDevices] = useState(false);
+  const [unbindingId, setUnbindingId] = useState<string | null>(null);
+
+  const profileIdsKey = profiles.map((p) => p.id).join("|");
+
+  const refreshDeviceStatuses = useCallback(async (ids: string[]) => {
+    if (ids.length === 0) {
+      setDeviceStatuses({});
+      return;
+    }
+    setCheckingDevices(true);
+    try {
+      const map = await api.profiles.FetchProfileStatuses(ids);
+      setDeviceStatuses(map ?? {});
+    } catch {
+      // Offline / non-status endpoints fail silently
+    } finally {
+      setCheckingDevices(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    const ids = profileIdsKey ? profileIdsKey.split("|") : [];
+    void refreshDeviceStatuses(ids);
+  }, [profileIdsKey, refreshDeviceStatuses]);
+
+  const handleUnbindProfile = async (profileId: string) => {
+    setUnbindingId(profileId);
+    try {
+      const updated = await api.profiles.UnbindProfileSelfDevice(profileId);
+      setDeviceStatuses((prev) => ({ ...prev, [profileId]: updated }));
+      onToast(t("quotaUnboundToast"));
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : String(err));
+    } finally {
+      setUnbindingId(null);
+    }
+  };
 
   const displayGroupName = (g: ProfileGroup) =>
     g.id === "default" ? t("defaultGroupName") : g.name;
@@ -272,6 +318,15 @@ export function ProfilesPage({
             <IconActivity size={16} />
             {pingingAll ? t("pingingLabel") : t("pingAllBtn")}
           </button>
+          <button
+            type="button"
+            className="btn"
+            disabled={checkingDevices || profiles.length === 0}
+            onClick={() => refreshDeviceStatuses(profiles.map((p) => p.id))}
+          >
+            <IconDevices size={16} />
+            {checkingDevices ? t("checkingLabel") : t("refreshDevicesBtn")}
+          </button>
           <button type="button" className="btn btn-primary" onClick={() => openEditModal()}>
             <IconPlus size={16} /> {t("newProfileBtn")}
           </button>
@@ -331,59 +386,116 @@ export function ProfilesPage({
               {t("subscriptionsTitle")} ({subscriptions.length})
             </span>
           </div>
-          <div className="row-actions" style={{ justifyContent: "space-between" }}>
-            {subscriptions.map((sub) => (
-              <div
-                key={sub.id}
-                className="stat-tile"
-                style={{
-                  flex: "1 1 280px",
-                  display: "flex",
-                  justifyContent: "space-between",
-                  alignItems: "center",
-                  gap: 10,
-                }}
-              >
-                <div style={{ minInlineSize: 0 }}>
-                  <div style={{ fontWeight: 600 }}>{sub.name}</div>
+          <div className="form-stack">
+            {subscriptions.map((sub) => {
+              const usedBytes = (sub.uploadBytes || 0) + (sub.downloadBytes || 0);
+              const totalBytes = sub.totalBytes || 0;
+              const expireAt = sub.expireAt || 0;
+              const pct =
+                totalBytes > 0
+                  ? Math.min(100, Math.round((usedBytes / totalBytes) * 1000) / 10)
+                  : 0;
+              const fillColor =
+                pct >= 95
+                  ? "var(--err)"
+                  : pct >= 80
+                    ? "var(--warn)"
+                    : "var(--accent)";
+              const quotaText =
+                totalBytes > 0
+                  ? `${formatGiB(usedBytes, lang)} ${t("subOfLabel")} ${formatGiB(totalBytes, lang)}`
+                  : usedBytes > 0
+                    ? formatGiB(usedBytes, lang)
+                    : "";
+              const expireLine = [
+                expireAt > 0
+                  ? `${t("subExpiresPrefix")} ${formatDateOnly(expireAt, lang)}`
+                  : "",
+                quotaText,
+              ]
+                .filter(Boolean)
+                .join(" · ");
+
+              return (
+                <div key={sub.id} className="stat-tile" style={{ display: "grid", gap: 8 }}>
+                  <div
+                    style={{
+                      display: "flex",
+                      justifyContent: "space-between",
+                      alignItems: "flex-start",
+                      gap: 10,
+                    }}
+                  >
+                    <div style={{ minInlineSize: 0 }}>
+                      <div style={{ fontWeight: 600, fontSize: 15 }}>{sub.name}</div>
+                      {(expireLine || sub.description) && (
+                        <div className="field-hint" style={{ marginBlockStart: 2 }}>
+                          {expireLine || sub.description}
+                        </div>
+                      )}
+                    </div>
+                    <div className="row-actions">
+                      <button
+                        type="button"
+                        className="btn btn-icon"
+                        title={t("refreshSubTooltip")}
+                        onClick={async () => {
+                          try {
+                            const r = await api.profiles.RefreshSubscription(sub.id);
+                            await onRefresh();
+                            void refreshDeviceStatuses(
+                              (r.profiles ?? []).map((p) => p.id),
+                            );
+                            onToast(`+${r.added} / ${r.updated}`);
+                          } catch (err) {
+                            onToast(err instanceof Error ? err.message : String(err));
+                          }
+                        }}
+                      >
+                        <IconRefresh size={15} />
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn-icon btn-danger"
+                        title={t("deleteSubTooltip")}
+                        onClick={async () => {
+                          await api.profiles.DeleteSubscription(sub.id);
+                          await onRefresh();
+                        }}
+                      >
+                        <IconTrash size={15} />
+                      </button>
+                    </div>
+                  </div>
+
+                  {totalBytes > 0 && (
+                    <div>
+                      <div className="field-hint">
+                        {t("subTrafficLabel")} {formatGiB(usedBytes, lang)}{" "}
+                        {t("subOfLabel")} {formatGiB(totalBytes, lang)} ({pct}%)
+                      </div>
+                      <div className="progress-track" style={{ marginBlockStart: 6 }}>
+                        <div
+                          className="progress-fill"
+                          style={{
+                            inlineSize: `${pct}%`,
+                            background: fillColor,
+                          }}
+                        />
+                      </div>
+                    </div>
+                  )}
+
                   <div
                     className="field-hint mono"
                     style={{ overflow: "hidden", textOverflow: "ellipsis" }}
                   >
-                    {sub.url} · {sub.profileCount} · {formatTimestamp(sub.updatedAt, lang)}
+                    {t("subUpdatedPrefix")} {formatTimestamp(sub.updatedAt, lang)} ·{" "}
+                    {sub.profileCount} {t("subProfilesSuffix")} · {sub.url}
                   </div>
                 </div>
-                <div className="row-actions">
-                  <button
-                    type="button"
-                    className="btn btn-icon"
-                    title={t("refreshSubTooltip")}
-                    onClick={async () => {
-                      try {
-                        const r = await api.profiles.RefreshSubscription(sub.id);
-                        await onRefresh();
-                        onToast(`+${r.added} / ${r.updated}`);
-                      } catch (err) {
-                        onToast(err instanceof Error ? err.message : String(err));
-                      }
-                    }}
-                  >
-                    <IconRefresh size={15} />
-                  </button>
-                  <button
-                    type="button"
-                    className="btn btn-icon btn-danger"
-                    title={t("deleteSubTooltip")}
-                    onClick={async () => {
-                      await api.profiles.DeleteSubscription(sub.id);
-                      await onRefresh();
-                    }}
-                  >
-                    <IconTrash size={15} />
-                  </button>
-                </div>
-              </div>
-            ))}
+              );
+            })}
           </div>
         </div>
       )}
@@ -408,6 +520,7 @@ export function ProfilesPage({
                   const isActive = p.id === settings.activeProfileId;
                   const isConnectedProfile =
                     tunnel.state === "connected" && tunnel.profileId === p.id;
+                  const devStatus = deviceStatuses[p.id];
                   return (
                     <tr key={p.id}>
                       <th>
@@ -430,8 +543,46 @@ export function ProfilesPage({
                           </div>
                         </div>
                       </th>
-                      <td data-label={t("colServer")} className="mono">
-                        {p.serverAddr}
+                      <td data-label={t("colServer")}>
+                        <div className="mono">{p.serverAddr}</div>
+                        {devStatus?.active && devStatus.maxDevices > 0 && (
+                          <div
+                            className="row-actions"
+                            style={{ marginBlockStart: 5, gap: 6, flexWrap: "wrap" }}
+                          >
+                            <span
+                              className={`badge ${
+                                devStatus.boundDevices >= devStatus.maxDevices
+                                  ? "warn"
+                                  : devStatus.isCurrentBound
+                                    ? "ok"
+                                    : ""
+                              }`}
+                              title={
+                                devStatus.isCurrentBound
+                                  ? t("devicesThisPcBound")
+                                  : undefined
+                              }
+                            >
+                              <IconDevices size={13} />
+                              {t("devicesCountLabel")} {devStatus.boundDevices}{" "}
+                              {t("devicesOfLabel")} {devStatus.maxDevices}
+                            </span>
+                            {devStatus.isCurrentBound && (
+                              <button
+                                type="button"
+                                className="btn btn-icon btn-danger"
+                                style={{ blockSize: 24, inlineSize: 24, padding: 0 }}
+                                disabled={unbindingId === p.id}
+                                title={t("unbindDeviceTooltip")}
+                                aria-label={t("unbindDeviceTooltip")}
+                                onClick={() => handleUnbindProfile(p.id)}
+                              >
+                                <IconLinkOff size={13} />
+                              </button>
+                            )}
+                          </div>
+                        )}
                       </td>
                       <td data-label={t("colPortsWorkers")}>
                         <span className="badge">

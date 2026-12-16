@@ -49,6 +49,13 @@ export function FetchProfileSelfStatus(profileID: string): $CancellablePromise<$
     return $Call.ByID(865164757, profileID);
 }
 
+/**
+ * FetchProfileStatuses queries device quota/binding status concurrently for multiple profiles.
+ */
+export function FetchProfileStatuses(profileIDs: string[] | null): $CancellablePromise<{ [_ in string]?: $models.ProfileSelfStatus } | null> {
+    return $Call.ByID(1087488139, profileIDs);
+}
+
 export function GetProfile(id: string): $CancellablePromise<[$models.Profile, boolean]> {
     return $Call.ByID(3374621077, id);
 }

@@ -38,6 +38,22 @@ export function formatTimestamp(unixSec: number, lang: Lang = "en"): string {
   }
 }
 
+export function formatDateOnly(unixSec: number, lang: Lang = "en"): string {
+  if (!unixSec || unixSec <= 0) return "—";
+  try {
+    return new Date(unixSec * 1000).toLocaleDateString(lang === "ru" ? "ru-RU" : "en-US");
+  } catch {
+    return "—";
+  }
+}
+
+export function formatGiB(bytes: number, lang: Lang = "en"): string {
+  const unit = lang === "ru" ? "ГБ" : "GB";
+  if (!Number.isFinite(bytes) || bytes <= 0) return `0.00 ${unit}`;
+  const gib = bytes / (1024 * 1024 * 1024);
+  return `${gib.toFixed(2)} ${unit}`;
+}
+
 export function detectFlagCode(name: string): string {
   const s = (name || "").toLowerCase();
   const map: Array<[string, string[]]> = [

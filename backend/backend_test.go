@@ -495,3 +495,104 @@ func TestDeviceIDImmutableAcrossResetCorruptionAndErrors(t *testing.T) {
 	}
 	assertUnchanged("after O_EXCL race")
 }
+
+func TestSubscriptionMetadataHashesAndBatchDeviceStatus(t *testing.T) {
+	setupTempAppData(t)
+
+	// Mock profile self-status API server (returning 10 of 13 devices bound)
+	profileSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/profile/challenge":
+			_ = json.NewEncoder(w).Encode(map[string]string{"nonce": "n-123"})
+		case "/api/profile/status":
+			_ = r.ParseForm()
+			if r.FormValue("proof") == "" || r.FormValue("device_id") == "" {
+				http.Error(w, `{"error":"Unauthorized"}`, http.StatusUnauthorized)
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"max_devices":      13,
+				"bound_devices":    10,
+				"active_devices":   2,
+				"is_current_bound": true,
+				"expires_at":       1816191955,
+			})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer profileSrv.Close()
+	profURL, _ := url.Parse(profileSrv.URL)
+
+	// 1. Mock DarkBit/qWDTT JSON + Subscription-Userinfo headers feed
+	subSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Profile-Title", "base64:RGFya2JpdCBWUE4=")
+		w.Header().Set("Profile-Update-Interval", "1")
+		w.Header().Set("Subscription-Userinfo", "upload=0; download=264344179322; total=2313833653916; expire=1816191955")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"subscriptionName": "DarkBit VPN",
+			"description":      "Sub until 21.07.2027",
+			"trafficLimitMb":   2206643.7,
+			"trafficUsedMb":    252098.3,
+			"profiles": []map[string]any{
+				{
+					"name":           "Germany",
+					"peer":           profURL.Host,
+					"password":       "subPass1",
+					"hashes":         "vkhash111,vkhash222",
+					"workersPerHash": 16,
+					"diagKey":        "dk99",
+				},
+			},
+		})
+	}))
+	defer subSrv.Close()
+
+	settings := NewSettingsService()
+	profiles := NewProfilesService(settings)
+
+	impRes, err := profiles.ImportSubscription(subSrv.URL+"/feed.json", "")
+	if err != nil || impRes.Added != 1 {
+		t.Fatalf("ImportSubscription failed: res=%+v err=%v", impRes, err)
+	}
+	subs := profiles.ListSubscriptions()
+	if len(subs) != 1 {
+		t.Fatalf("expected 1 subscription, got %d", len(subs))
+	}
+	sub := subs[0]
+	if sub.Name != "DarkBit VPN" || sub.DownloadBytes != 264344179322 || sub.TotalBytes != 2313833653916 || sub.ExpireAt != 1816191955 || sub.UpdateIntervalHours != 1 {
+		t.Fatalf("unexpected subscription metadata: %+v", sub)
+	}
+	if len(impRes.Profiles[0].Hashes) != 2 || impRes.Profiles[0].Hashes[0] != "vkhash111" || impRes.Profiles[0].Workers != 16 {
+		t.Fatalf("expected JSON 'hashes' field & workersPerHash parsed, got %+v", impRes.Profiles[0])
+	}
+
+	// Verify concurrent batch device status lookup returns 10 of 13
+	statuses := profiles.FetchProfileStatuses([]string{impRes.Profiles[0].ID})
+	gotSt, ok := statuses[impRes.Profiles[0].ID]
+	if !ok || !gotSt.Active || gotSt.BoundDevices != 10 || gotSt.MaxDevices != 13 || !gotSt.IsCurrentBound {
+		t.Fatalf("unexpected batch profile device status: ok=%v st=%+v", ok, gotSt)
+	}
+
+	// 2. Fallback to Profile-Title header + JSON trafficUsedMb/trafficLimitMb when Subscription-Userinfo absent
+	subFallback := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Profile-Title", "base64:RGFya2JpdCBWUE4=")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"trafficLimitMb": 2048.0,
+			"trafficUsedMb":  512.0,
+			"profiles": []map[string]any{
+				{"name": "NL", "peer": "198.51.100.2:56000", "password": "pw2", "hashes": []string{"hA", "hB"}},
+			},
+		})
+	}))
+	defer subFallback.Close()
+
+	imp2, err := profiles.ImportSubscription(subFallback.URL+"/alt.json", "")
+	if err != nil || len(imp2.Profiles) != 1 || len(imp2.Profiles[0].Hashes) != 2 {
+		t.Fatalf("fallback import failed: res=%+v err=%v", imp2, err)
+	}
+	subs2 := profiles.ListSubscriptions()
+	if subs2[1].Name != "Darkbit VPN" || subs2[1].DownloadBytes != 512*1024*1024 || subs2[1].TotalBytes != 2048*1024*1024 {
+		t.Fatalf("expected Profile-Title decode & MB fallback bytes, got %+v", subs2[1])
+	}
+}

@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net"
 	"net/http"
 	"net/url"
@@ -60,15 +61,21 @@ type ProfileGroup struct {
 	SortOrder       int    `json:"sortOrder"`
 }
 
-// Subscription stores a remote profile feed URL.
+// Subscription stores a remote profile feed URL and parsed usage/expiry metadata.
 type Subscription struct {
-	ID           string `json:"id"`
-	Name         string `json:"name"`
-	URL          string `json:"url"`
-	GroupID      string `json:"groupId"`
-	UpdatedAt    int64  `json:"updatedAt"`
-	ProfileCount int    `json:"profileCount"`
-	LastError    string `json:"lastError"`
+	ID                  string `json:"id"`
+	Name                string `json:"name"`
+	URL                 string `json:"url"`
+	GroupID             string `json:"groupId"`
+	UpdatedAt           int64  `json:"updatedAt"`
+	ProfileCount        int    `json:"profileCount"`
+	LastError           string `json:"lastError"`
+	Description         string `json:"description,omitempty"`
+	UploadBytes         int64  `json:"uploadBytes,omitempty"`
+	DownloadBytes       int64  `json:"downloadBytes,omitempty"`
+	TotalBytes          int64  `json:"totalBytes,omitempty"`
+	ExpireAt            int64  `json:"expireAt,omitempty"`
+	UpdateIntervalHours int    `json:"updateIntervalHours,omitempty"`
 }
 
 // ImportResult summarizes URI, JSON, or subscription import results.
@@ -98,15 +105,16 @@ type profilesDiskState struct {
 }
 
 type qwdttConfFile struct {
-	Name           string `json:"name"`
-	Peer           string `json:"peer"`
-	VkHashes       string `json:"vkHashes"`
-	WorkersPerHash int    `json:"workersPerHash"`
-	ListenPort     int    `json:"listenPort"`
-	Password       string `json:"password"`
-	DiagKey        string `json:"diagKey,omitempty"`
-	RawPort        int    `json:"rawPort,omitempty"`
-	DirectPort     int    `json:"directPort,omitempty"`
+	Name           string          `json:"name"`
+	Peer           string          `json:"peer"`
+	VkHashes       string          `json:"vkHashes"`
+	Hashes         json.RawMessage `json:"hashes,omitempty"`
+	WorkersPerHash int             `json:"workersPerHash"`
+	ListenPort     int             `json:"listenPort"`
+	Password       string          `json:"password"`
+	DiagKey        string          `json:"diagKey,omitempty"`
+	RawPort        int             `json:"rawPort,omitempty"`
+	DirectPort     int             `json:"directPort,omitempty"`
 }
 
 // ProfilesService manages profiles, groups, subscriptions, imports/exports, and profile self-service.
@@ -594,6 +602,24 @@ func decodeFlexibleBase64(s string) ([]byte, error) {
 	return base64.URLEncoding.DecodeString(cleaned)
 }
 
+func extractConfHashes(raw json.RawMessage, legacy string) []string {
+	if len(raw) > 0 {
+		var asString string
+		if err := json.Unmarshal(raw, &asString); err == nil {
+			if parsed := core.ParseHashes(asString); len(parsed) > 0 {
+				return parsed
+			}
+		}
+		var asSlice []string
+		if err := json.Unmarshal(raw, &asSlice); err == nil && len(asSlice) > 0 {
+			if parsed := core.ParseHashes(strings.Join(asSlice, ",")); len(parsed) > 0 {
+				return parsed
+			}
+		}
+	}
+	return core.ParseHashes(legacy)
+}
+
 func profileFromConfFile(c qwdttConfFile, groupID string) (Profile, bool) {
 	if strings.TrimSpace(c.Peer) == "" || strings.TrimSpace(c.Password) == "" {
 		return Profile{}, false
@@ -607,7 +633,7 @@ func profileFromConfFile(c qwdttConfFile, groupID string) (Profile, bool) {
 		GroupID:    groupID,
 		ServerAddr: c.Peer,
 		Password:   c.Password,
-		Hashes:     core.ParseHashes(c.VkHashes),
+		Hashes:     extractConfHashes(c.Hashes, c.VkHashes),
 		Workers:    workers,
 		RawPort:    c.RawPort,
 		DirectPort: c.DirectPort,
@@ -731,6 +757,96 @@ func (s *ProfilesService) upsertImportedProfiles(parsed []Profile, groupID, subI
 	return res
 }
 
+type subscriptionJSONMeta struct {
+	SubscriptionName string `json:"subscriptionName"`
+	Title            string `json:"title"`
+	Description      string `json:"description"`
+	TrafficUsedMb    float64 `json:"trafficUsedMb"`
+	TrafficLimitMb   float64 `json:"trafficLimitMb"`
+}
+
+func parseSubscriptionJSONMeta(body []byte) subscriptionJSONMeta {
+	trimmed := strings.TrimSpace(string(body))
+	if !strings.HasPrefix(trimmed, "{") {
+		if decoded, err := decodeFlexibleBase64(trimmed); err == nil {
+			dec := strings.TrimSpace(string(decoded))
+			if strings.HasPrefix(dec, "{") {
+				trimmed = dec
+			}
+		}
+	}
+	if !strings.HasPrefix(trimmed, "{") {
+		return subscriptionJSONMeta{}
+	}
+	var meta subscriptionJSONMeta
+	_ = json.Unmarshal([]byte(trimmed), &meta)
+	return meta
+}
+
+func parseProfileTitleHeader(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return ""
+	}
+	if len(s) > 7 && strings.EqualFold(s[:7], "base64:") {
+		if b, err := decodeFlexibleBase64(s[7:]); err == nil {
+			if decoded := strings.TrimSpace(string(b)); decoded != "" {
+				return decoded
+			}
+		}
+	}
+	if strings.Contains(s, "%") {
+		if unescaped, err := url.QueryUnescape(s); err == nil && strings.TrimSpace(unescaped) != "" {
+			return strings.TrimSpace(unescaped)
+		}
+	}
+	return s
+}
+
+func parseProfileUpdateInterval(raw string) int {
+	n, err := strconv.Atoi(strings.TrimSpace(raw))
+	if err != nil || n <= 0 || n > 8760 {
+		return 0
+	}
+	return n
+}
+
+func parseSubscriptionUserinfoHeader(raw string) (upload, download, total, expire int64) {
+	fields := strings.FieldsFunc(raw, func(r rune) bool {
+		return r == ';' || r == ',' || r == ' ' || r == '\t'
+	})
+	for _, field := range fields {
+		eq := strings.IndexByte(field, '=')
+		if eq <= 0 {
+			continue
+		}
+		k := strings.ToLower(strings.TrimSpace(field[:eq]))
+		vStr := strings.TrimSpace(field[eq+1:])
+		v, err := strconv.ParseInt(vStr, 10, 64)
+		if err != nil {
+			if fv, fErr := strconv.ParseFloat(vStr, 64); fErr == nil && fv >= 0 {
+				v = int64(math.Round(fv))
+			} else {
+				continue
+			}
+		}
+		if v < 0 {
+			v = 0
+		}
+		switch k {
+		case "upload":
+			upload = v
+		case "download":
+			download = v
+		case "total":
+			total = v
+		case "expire":
+			expire = v
+		}
+	}
+	return upload, download, total, expire
+}
+
 func (s *ProfilesService) ImportSubscription(subURL string, groupName string) (ImportResult, error) {
 	subURL = strings.TrimSpace(subURL)
 	if subURL == "" {
@@ -764,11 +880,38 @@ func (s *ProfilesService) ImportSubscription(subURL string, groupName string) (I
 
 	subID := newID()
 	groupID := "sub-" + subID
-	if strings.TrimSpace(groupName) == "" {
-		if u, err := url.Parse(subURL); err == nil && u.Host != "" {
-			groupName = u.Host
-		} else {
-			groupName = "Подписка"
+
+	jsonMeta := parseSubscriptionJSONMeta(bodyBytes)
+	headerTitle := parseProfileTitleHeader(resp.Header.Get("Profile-Title"))
+	uploadBytes, downloadBytes, totalBytes, expireAt := parseSubscriptionUserinfoHeader(resp.Header.Get("Subscription-Userinfo"))
+	updateInterval := parseProfileUpdateInterval(resp.Header.Get("Profile-Update-Interval"))
+
+	if uploadBytes+downloadBytes == 0 && jsonMeta.TrafficUsedMb > 0 {
+		downloadBytes = int64(math.Round(jsonMeta.TrafficUsedMb * 1024 * 1024))
+	}
+	if totalBytes == 0 && jsonMeta.TrafficLimitMb > 0 {
+		totalBytes = int64(math.Round(jsonMeta.TrafficLimitMb * 1024 * 1024))
+	}
+
+	parsedURL, _ := url.Parse(subURL)
+	urlHost := ""
+	if parsedURL != nil {
+		urlHost = parsedURL.Host
+	}
+
+	resolvedName := strings.TrimSpace(groupName)
+	if resolvedName == "" {
+		switch {
+		case strings.TrimSpace(jsonMeta.SubscriptionName) != "":
+			resolvedName = strings.TrimSpace(jsonMeta.SubscriptionName)
+		case strings.TrimSpace(jsonMeta.Title) != "":
+			resolvedName = strings.TrimSpace(jsonMeta.Title)
+		case headerTitle != "":
+			resolvedName = headerTitle
+		case urlHost != "":
+			resolvedName = urlHost
+		default:
+			resolvedName = "Subscription"
 		}
 	}
 
@@ -788,28 +931,37 @@ func (s *ProfilesService) ImportSubscription(subURL string, groupName string) (I
 		}
 	}
 	groupExists := false
-	for _, g := range s.state.Groups {
-		if g.ID == groupID {
+	for i := range s.state.Groups {
+		if s.state.Groups[i].ID == groupID {
 			groupExists = true
+			if s.state.Groups[i].Name == "" || s.state.Groups[i].Name == urlHost {
+				s.state.Groups[i].Name = resolvedName
+			}
 			break
 		}
 	}
 	if !groupExists {
 		s.state.Groups = append(s.state.Groups, ProfileGroup{
 			ID:              groupID,
-			Name:            groupName,
+			Name:            resolvedName,
 			SubscriptionID:  subID,
 			SubscriptionURL: subURL,
 			SortOrder:       len(s.state.Groups),
 		})
 	}
 	subRecord := Subscription{
-		ID:           subID,
-		Name:         groupName,
-		URL:          subURL,
-		GroupID:      groupID,
-		UpdatedAt:    time.Now().Unix(),
-		ProfileCount: len(parsed),
+		ID:                  subID,
+		Name:                resolvedName,
+		URL:                 subURL,
+		GroupID:             groupID,
+		UpdatedAt:           time.Now().Unix(),
+		ProfileCount:        len(parsed),
+		Description:         strings.TrimSpace(jsonMeta.Description),
+		UploadBytes:         uploadBytes,
+		DownloadBytes:       downloadBytes,
+		TotalBytes:          totalBytes,
+		ExpireAt:            expireAt,
+		UpdateIntervalHours: updateInterval,
 	}
 	subUpdated := false
 	for i := range s.state.Subscriptions {
@@ -846,7 +998,11 @@ func (s *ProfilesService) RefreshSubscription(subID string) (ImportResult, error
 	if !found {
 		return ImportResult{}, errors.New("subscription not found")
 	}
-	return s.ImportSubscription(target.URL, target.Name)
+	nameArg := target.Name
+	if u, err := url.Parse(target.URL); err == nil && (nameArg == u.Host || nameArg == "Подписка" || nameArg == "Subscription") {
+		nameArg = ""
+	}
+	return s.ImportSubscription(target.URL, nameArg)
 }
 
 func BuildQwdttURI(p Profile) string {
@@ -934,15 +1090,75 @@ func (s *ProfilesService) ExportProfileConfJSON(id string) (string, error) {
 
 // FetchProfileSelfStatus queries /api/profile/challenge + /api/profile/status on the profile server.
 func (s *ProfilesService) FetchProfileSelfStatus(profileID string) (ProfileSelfStatus, error) {
-	return s.profileSelfAPICall(profileID, "status")
+	return s.profileSelfAPICallWithTimeout(profileID, "status", 10*time.Second)
+}
+
+// FetchProfileStatuses queries device quota/binding status concurrently for multiple profiles.
+func (s *ProfilesService) FetchProfileStatuses(profileIDs []string) map[string]ProfileSelfStatus {
+	out := make(map[string]ProfileSelfStatus)
+	all := s.ListProfiles()
+	if len(all) == 0 {
+		return out
+	}
+
+	want := make(map[string]bool, len(profileIDs))
+	for _, id := range profileIDs {
+		if id != "" {
+			want[id] = true
+		}
+	}
+
+	type credKey struct {
+		addr string
+		pass string
+	}
+	grouped := make(map[credKey][]string)
+	var keys []credKey
+	for _, p := range all {
+		if len(want) > 0 && !want[p.ID] {
+			continue
+		}
+		k := credKey{addr: strings.TrimSpace(p.ServerAddr), pass: p.Password}
+		if k.addr == "" || k.pass == "" {
+			continue
+		}
+		if _, exists := grouped[k]; !exists {
+			keys = append(keys, k)
+		}
+		grouped[k] = append(grouped[k], p.ID)
+	}
+
+	var mu sync.Mutex
+	sem := make(chan struct{}, 6)
+	var wg sync.WaitGroup
+	for _, k := range keys {
+		ids := grouped[k]
+		wg.Add(1)
+		go func(repID string, sharedIDs []string) {
+			defer wg.Done()
+			sem <- struct{}{}
+			defer func() { <-sem }()
+			st, err := s.profileSelfAPICallWithTimeout(repID, "status", 4*time.Second)
+			if err != nil || !st.Active {
+				return
+			}
+			mu.Lock()
+			for _, id := range sharedIDs {
+				out[id] = st
+			}
+			mu.Unlock()
+		}(ids[0], ids)
+	}
+	wg.Wait()
+	return out
 }
 
 // UnbindProfileSelfDevice releases the current device slot via /api/profile/unbind and refreshes status.
 func (s *ProfilesService) UnbindProfileSelfDevice(profileID string) (ProfileSelfStatus, error) {
-	if _, err := s.profileSelfAPICall(profileID, "unbind"); err != nil {
+	if _, err := s.profileSelfAPICallWithTimeout(profileID, "unbind", 10*time.Second); err != nil {
 		return ProfileSelfStatus{}, err
 	}
-	return s.profileSelfAPICall(profileID, "status")
+	return s.profileSelfAPICallWithTimeout(profileID, "status", 10*time.Second)
 }
 
 func profileKeyID(password string) string {
@@ -956,7 +1172,7 @@ func profileHMACProof(password, action, deviceID, nonce string) string {
 	return hex.EncodeToString(mac.Sum(nil))
 }
 
-func (s *ProfilesService) profileSelfAPICall(profileID, action string) (ProfileSelfStatus, error) {
+func (s *ProfilesService) profileSelfAPICallWithTimeout(profileID, action string, timeout time.Duration) (ProfileSelfStatus, error) {
 	p, ok := s.GetProfile(profileID)
 	if !ok {
 		return ProfileSelfStatus{}, errors.New("profile not found")
@@ -972,10 +1188,13 @@ func (s *ProfilesService) profileSelfAPICall(profileID, action string) (ProfileS
 	ownDevice := GetOrCreateDeviceID()
 	keyID := profileKeyID(p.Password)
 	baseURL := fmt.Sprintf("http://%s", net.JoinHostPort(host, portStr))
-	client := &http.Client{Timeout: 10 * time.Second}
+	if timeout <= 0 {
+		timeout = 10 * time.Second
+	}
+	client := &http.Client{Timeout: timeout}
 
 	// Step 1: obtain challenge nonce (server/profile_api.go listens on HTTP *listen port)
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 	chalReq, err := http.NewRequestWithContext(ctx, http.MethodPost, baseURL+"/api/profile/challenge", nil)
 	if err != nil {
