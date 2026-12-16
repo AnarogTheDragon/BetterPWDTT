@@ -20,6 +20,7 @@ import {
   Settings,
   Subscription,
   TunnelStatus,
+  UpdateCheckResult,
   VKAuthState,
 } from "./lib/api";
 import { Lang, useT } from "./lib/i18n";
@@ -74,7 +75,7 @@ const fallbackSettings: Settings = {
   bypassMode: "all",
   bypassRules: "",
   updateCheckEnabled: false,
-  updateRepo: "",
+  updateRepo: "AnarogTheDragon/BetterPWDTT",
   lastUpdateCheckAt: 0,
 };
 
@@ -114,6 +115,7 @@ export function App() {
   const [vkAuth, setVkAuth] = useState<VKAuthState>(fallbackVkAuth);
   const [logs, setLogs] = useState<LogEntry[]>([]);
   const [recoveryWarning, setRecoveryWarning] = useState("");
+  const [updateResult, setUpdateResult] = useState<UpdateCheckResult | null>(null);
 
   const [importOpen, setImportOpen] = useState(false);
   const [initialImportText, setInitialImportText] = useState("");
@@ -180,6 +182,20 @@ export function App() {
         if (logHist) setLogs(logHist);
         if (recWarn) setRecoveryWarning(recWarn);
         await Promise.all([loadProfilesAndSubs(), loadServers()]);
+        if (st?.updateCheckEnabled) {
+          api.settings
+            .CheckForUpdatesIfEnabled()
+            .then((res) => {
+              if (!active || !res) return;
+              setUpdateResult(res);
+              if (res.available) {
+                const prefix =
+                  st.language === "ru" ? "Доступна новая версия" : "New version available";
+                pushToast(`${prefix}: v${res.latestVersion}`);
+              }
+            })
+            .catch(() => {});
+        }
         if (pendingDeepLink) {
           setInitialImportText(pendingDeepLink);
           setImportOpen(true);
@@ -192,7 +208,7 @@ export function App() {
     return () => {
       active = false;
     };
-  }, [loadProfilesAndSubs, loadServers]);
+  }, [loadProfilesAndSubs, loadServers, pushToast]);
 
   // Live backend event subscriptions
   useEffect(() => {
@@ -408,6 +424,8 @@ export function App() {
             settings={settings}
             appInfo={appInfo}
             vkAuth={vkAuth}
+            updateResult={updateResult}
+            onUpdateResult={setUpdateResult}
             onUpdateSettings={handleUpdateSettings}
             onResetSettings={handleResetSettings}
             onRefreshAppInfo={refreshAppInfo}

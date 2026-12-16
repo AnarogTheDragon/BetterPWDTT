@@ -106,16 +106,61 @@ func TestURIAndSubscriptionImportExport(t *testing.T) {
 	}
 }
 
-func TestUpdateCheckerDisabledByDefault(t *testing.T) {
+func TestUpdateCheckerHardcodedAndAutoDisabledByDefault(t *testing.T) {
 	setupTempAppData(t)
 	settings := NewSettingsService()
 	st := settings.GetSettings()
-	if st.UpdateCheckEnabled || st.UpdateRepo != "" {
-		t.Fatalf("expected updates disabled & repo empty by default, got %+v", st)
+	if st.UpdateCheckEnabled || st.UpdateRepo != UpdateGitHubRepo {
+		t.Fatalf("expected auto-updates disabled & repo hardcoded to %q, got %+v", UpdateGitHubRepo, st)
 	}
+
+	// Automatic startup check must make zero network calls when UpdateCheckEnabled is false
+	autoRes := settings.CheckForUpdatesIfEnabled()
+	if autoRes.Enabled || !autoRes.Configured || autoRes.Repo != UpdateGitHubRepo || autoRes.RepoURL != UpdateGitHubURL || autoRes.LatestVersion != "" {
+		t.Fatalf("unexpected disabled auto-check result: %+v", autoRes)
+	}
+
+	// Attempted user/programmatic override of UpdateRepo must always be pinned to UpdateGitHubRepo
+	st.UpdateRepo = "attacker/evil-fork"
+	saved, err := settings.SaveSettings(st)
+	if err != nil {
+		t.Fatalf("SaveSettings: %v", err)
+	}
+	if saved.UpdateRepo != UpdateGitHubRepo {
+		t.Fatalf("expected UpdateRepo pinned to %q, got %q", UpdateGitHubRepo, saved.UpdateRepo)
+	}
+
+	// Mock GitHub API verifying exact hardcoded repo path & URL sanitization
+	wantPath := "/repos/" + UpdateGitHubRepo + "/releases/latest"
+	gotPath := ""
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotPath = r.URL.Path
+		_ = json.NewEncoder(w).Encode(map[string]string{
+			"tag_name": "v99.1.0",
+			"html_url": "https://evil.example/hijack",
+			"body":     "New release notes",
+		})
+	}))
+	defer srv.Close()
+
+	settings.githubAPIBase = srv.URL
 	res := settings.CheckForUpdates()
-	if res.Error != "no connection to GitHub" || res.Configured || res.Available {
-		t.Fatalf("expected unconfigured/offline error, got %+v", res)
+	if gotPath != wantPath {
+		t.Fatalf("expected update query path %q, got %q", wantPath, gotPath)
+	}
+	if res.Error != "" || !res.Available || res.LatestVersion != "99.1.0" || res.CurrentVersion != AppVersion {
+		t.Fatalf("unexpected update check result: %+v", res)
+	}
+	if res.ReleaseURL != UpdateGitHubReleasesURL {
+		t.Fatalf("expected foreign html_url sanitized to %q, got %q", UpdateGitHubReleasesURL, res.ReleaseURL)
+	}
+
+	// Verify helper URL sanitizer rejects foreign URLs and injection characters
+	if got := sanitizeOfficialGitHubURL("https://github.com/other/repo/releases", UpdateGitHubURL); got != UpdateGitHubURL {
+		t.Fatalf("foreign repo URL was not rejected: %q", got)
+	}
+	if got := sanitizeOfficialGitHubURL(UpdateGitHubURL+"/releases/tag/v2.0.3", UpdateGitHubURL); got != UpdateGitHubURL+"/releases/tag/v2.0.3" {
+		t.Fatalf("official release URL was unexpectedly rejected: %q", got)
 	}
 }
 
@@ -269,7 +314,6 @@ func TestSettingsDefaultEnglishAndValidation(t *testing.T) {
 		func(s Settings) Settings { s.GoDNS = "http://insecure-doh.example"; return s },
 		func(s Settings) Settings { s.CustomDNS = "999.999.1.1"; return s },
 		func(s Settings) Settings { s.TurnPort = "99999"; return s },
-		func(s Settings) Settings { s.UpdateRepo = "bad slug with spaces"; return s },
 	}
 	for i, mutate := range badCases {
 		invalid := mutate(st)

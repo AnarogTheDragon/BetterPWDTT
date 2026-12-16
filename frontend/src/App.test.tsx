@@ -59,6 +59,12 @@ describe("App English default, explanations & settings validation", () => {
     fireEvent.click(screen.getByRole("button", { name: "Settings" }));
 
     expect(screen.getByText(/^Disabled by default$/i)).toBeInTheDocument();
+    expect(screen.getByText("AnarogTheDragon/BetterPWDTT")).toBeInTheDocument();
+    expect(screen.queryByPlaceholderText(/not configured/i)).toBeNull();
+    expect(screen.getByText(/Current version:/i)).toBeInTheDocument();
+    expect(screen.getByText(/Latest version on GitHub:/i)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /Check Now/i })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /Open GitHub Page/i })).toBeInTheDocument();
     expect(screen.getByText(/Parallel TURN streams/i)).toBeInTheDocument();
     expect(screen.getByText(/Disguises VPN packets as WebRTC/i)).toBeInTheDocument();
 

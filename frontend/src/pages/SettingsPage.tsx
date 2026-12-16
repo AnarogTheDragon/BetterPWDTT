@@ -2,8 +2,10 @@ import { useEffect, useState } from "react";
 import {
   IconAlertCircle,
   IconCheck,
+  IconExternalLink,
   IconFolderOpen,
   IconLink,
+  IconLock,
   IconLogin,
   IconLogout,
   IconRefresh,
@@ -24,6 +26,8 @@ interface SettingsPageProps {
   settings: Settings;
   appInfo: AppInfo | null;
   vkAuth: VKAuthState;
+  updateResult: UpdateCheckResult | null;
+  onUpdateResult: (res: UpdateCheckResult | null) => void;
   onUpdateSettings: (next: Settings) => Promise<void>;
   onResetSettings: () => Promise<void>;
   onRefreshAppInfo: () => Promise<void>;
@@ -40,11 +44,12 @@ type FieldErrors = Partial<
     | "socksAuth"
     | "goDns"
     | "customDns"
-    | "turnPort"
-    | "updateRepo",
+    | "turnPort",
     string
   >
 >;
+
+const OFFICIAL_GITHUB_REPO = "AnarogTheDragon/BetterPWDTT";
 
 const ALLOWED_DNS_PRESETS = new Set([
   "yandex",
@@ -56,7 +61,6 @@ const ALLOWED_DNS_PRESETS = new Set([
 ]);
 
 const IPV4_RE = /^(?:(?:25[0-5]|2[0-4]\d|1?\d?\d)\.){3}(?:25[0-5]|2[0-4]\d|1?\d?\d)$/;
-const GITHUB_SLUG_RE = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
 
 function isValidHostPortStr(raw: string): boolean {
   const s = raw.trim();
@@ -88,6 +92,8 @@ export function SettingsPage({
   settings,
   appInfo,
   vkAuth,
+  updateResult,
+  onUpdateResult,
   onUpdateSettings,
   onResetSettings,
   onRefreshAppInfo,
@@ -100,7 +106,6 @@ export function SettingsPage({
   );
   const [errors, setErrors] = useState<FieldErrors>({});
   const [saving, setSaving] = useState(false);
-  const [updateResult, setUpdateResult] = useState<UpdateCheckResult | null>(null);
   const [checkingUpdate, setCheckingUpdate] = useState(false);
 
   useEffect(() => {
@@ -164,10 +169,6 @@ export function SettingsPage({
         errs.turnPort = t("errTurnPort");
       }
     }
-    const cleanRepo = candidate.updateRepo.trim().replace(/^\/+|\/+$/g, "");
-    if (cleanRepo && !GITHUB_SLUG_RE.test(cleanRepo)) {
-      errs.updateRepo = t("errUpdateRepo");
-    }
     return errs;
   };
 
@@ -205,7 +206,6 @@ export function SettingsPage({
         goDns: "set-godns",
         customDns: "set-custom-dns",
         turnPort: "set-turn-port",
-        updateRepo: "set-gh-repo",
       };
       document.getElementById(fieldIdMap[firstErrKey])?.focus();
       return;
@@ -227,13 +227,24 @@ export function SettingsPage({
     setCheckingUpdate(true);
     try {
       const res = await api.settings.CheckForUpdates();
-      setUpdateResult(res);
+      onUpdateResult(res);
     } catch (err) {
       onToast(err instanceof Error ? err.message : String(err));
     } finally {
       setCheckingUpdate(false);
     }
   };
+
+  const handleOpenGitHub = async (targetUrl = "") => {
+    try {
+      await api.settings.OpenGitHubPage(targetUrl);
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  const currentVersion = appInfo?.version || updateResult?.currentVersion || "";
+  const hardcodedRepo = appInfo?.githubRepo || updateResult?.repo || OFFICIAL_GITHUB_REPO;
 
   return (
     <form onSubmit={handleSave} noValidate>
@@ -898,20 +909,37 @@ export function SettingsPage({
         )}
       </div>
 
-      {/* GitHub Update Checker (Disabled by default) */}
+      {/* GitHub Update Checker (Official repo hardcoded; auto-check disabled by default) */}
       <div className="card form-stack">
         <div className="card-title">
           <span>{t("secUpdatesTitle")}</span>
-          <span className="badge">
-            {draft.updateCheckEnabled && draft.updateRepo
+          <span className={`badge ${draft.updateCheckEnabled ? "ok" : ""}`}>
+            {draft.updateCheckEnabled
               ? t("updatesEnabledBadge")
               : t("updatesDisabledBadge")}
           </span>
         </div>
 
         <div className="grid-2">
-          <div className="field" style={{ justifyContent: "center" }}>
-            <label className="checkbox-row">
+          <div className="field">
+            <label>{t("updateRepoLabel")}</label>
+            <div
+              className="input mono"
+              aria-readonly="true"
+              style={{
+                display: "flex",
+                alignItems: "center",
+                gap: "8px",
+                userSelect: "text",
+                opacity: 0.92,
+              }}
+            >
+              <IconLock size={15} aria-hidden="true" />
+              <span>{hardcodedRepo}</span>
+            </div>
+            <span className="field-hint">{t("updateRepoLockedHint")}</span>
+
+            <label className="checkbox-row" style={{ marginTop: "8px" }}>
               <input
                 type="checkbox"
                 checked={draft.updateCheckEnabled}
@@ -924,23 +952,29 @@ export function SettingsPage({
             <span className="field-hint">{t("updateEnableHint")}</span>
           </div>
 
-          <div className="field">
-            <label htmlFor="set-gh-repo">{t("updateRepoLabel")}</label>
-            <div className="input-with-toggle">
-              <input
-                id="set-gh-repo"
-                className="input mono"
-                spellCheck={false}
-                placeholder={t("updateRepoPlaceholder")}
-                aria-invalid={errors.updateRepo ? "true" : "false"}
-                aria-describedby={errors.updateRepo ? "err-gh-repo" : undefined}
-                value={draft.updateRepo}
-                onChange={(e) => {
-                  clearFieldError("updateRepo");
-                  setDraft({ ...draft, updateRepo: e.target.value });
-                }}
-                onBlur={() => validateSingleField("updateRepo")}
-              />
+          <div className="field" style={{ justifyContent: "space-between" }}>
+            <div className="card-subtitle" style={{ display: "grid", gap: "6px" }}>
+              <div>
+                <span>{t("currentVersionLabel")} </span>
+                <strong className="mono">
+                  {currentVersion ? `v${currentVersion}` : "—"}
+                </strong>
+              </div>
+              <div>
+                <span>{t("latestVersionLabel")} </span>
+                <strong className="mono">
+                  {checkingUpdate
+                    ? t("checkingLabel")
+                    : updateResult?.error
+                      ? t("updateNoConn")
+                      : updateResult?.latestVersion
+                        ? `v${updateResult.latestVersion}`
+                        : t("updateNotChecked")}
+                </strong>
+              </div>
+            </div>
+
+            <div className="row-actions" style={{ marginTop: "10px" }}>
               <button
                 type="button"
                 className="btn"
@@ -950,13 +984,15 @@ export function SettingsPage({
                 <IconRefresh size={16} />
                 {checkingUpdate ? t("checkingLabel") : t("updateCheckBtn")}
               </button>
+              <button
+                type="button"
+                className="btn"
+                onClick={() => handleOpenGitHub("")}
+              >
+                <IconExternalLink size={16} />
+                {t("openGitHubBtn")}
+              </button>
             </div>
-            {errors.updateRepo && (
-              <span id="err-gh-repo" className="error-msg">
-                <IconAlertCircle size={14} aria-hidden="true" />
-                {errors.updateRepo}
-              </span>
-            )}
           </div>
         </div>
 
@@ -964,12 +1000,34 @@ export function SettingsPage({
           <div
             className={`alert ${updateResult.error ? "warn" : updateResult.available ? "ok" : ""}`}
           >
-            <div>
-              {updateResult.error
-                ? `${t("updateNoConn")} (${updateResult.error})`
-                : updateResult.available
-                  ? `${t("updateAvailablePrefix")} ${updateResult.latestVersion}: ${updateResult.releaseUrl}`
-                  : `${t("updateUpToDate")} (${updateResult.currentVersion})`}
+            <div
+              style={{
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "space-between",
+                gap: "12px",
+                flexWrap: "wrap",
+              }}
+            >
+              <span>
+                {updateResult.error
+                  ? t("updateNoConn")
+                  : updateResult.available
+                    ? `${t("updateAvailablePrefix")}: v${updateResult.latestVersion} (${t("currentVersionLabel")} v${updateResult.currentVersion})`
+                    : `${t("updateUpToDate")} (v${updateResult.currentVersion})`}
+              </span>
+              {updateResult.available && (
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  onClick={() =>
+                    handleOpenGitHub(updateResult.releaseUrl || "releases")
+                  }
+                >
+                  <IconExternalLink size={14} />
+                  {t("openReleaseBtn")}
+                </button>
+              )}
             </div>
           </div>
         )}

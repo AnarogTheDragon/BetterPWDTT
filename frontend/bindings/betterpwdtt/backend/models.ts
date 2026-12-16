@@ -31,6 +31,8 @@ export interface AppInfo {
     "deviceId": string;
     "uriRegistered": boolean;
     "autoStart": boolean;
+    "githubRepo": string;
+    "githubUrl": string;
 }
 
 /**
@@ -338,7 +340,8 @@ export interface Settings {
     "bypassRules": string;
 
     /**
-     * Update checker: disabled by default per user instruction; returns "no connection to GitHub" when unconfigured/disabled.
+     * Update checker: target repository is hardcoded to UpdateGitHubRepo and cannot be altered via config/UI.
+     * Auto-checks at startup are disabled by default; manual "Check Now" always queries UpdateGitHubRepo.
      */
     "updateCheckEnabled": boolean;
     "updateRepo": string;
@@ -397,6 +400,8 @@ export interface UpdateCheckResult {
     "available": boolean;
     "configured": boolean;
     "enabled": boolean;
+    "repo": string;
+    "repoUrl": string;
     "currentVersion": string;
     "latestVersion": string;
     "releaseUrl": string;

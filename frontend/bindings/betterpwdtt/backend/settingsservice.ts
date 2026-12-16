@@ -15,11 +15,18 @@ import { Call as $Call, CancellablePromise as $CancellablePromise } from "@wails
 import * as $models from "./models.js";
 
 /**
- * CheckForUpdates checks GitHub Releases only if explicitly enabled and a repo slug is configured.
- * By default (disabled / empty repo), it makes no remote call and reports "no connection to GitHub".
+ * CheckForUpdates queries GitHub Releases for the hardcoded repository UpdateGitHubRepo.
+ * User config / external edits to settings.json cannot change which repository is queried.
  */
 export function CheckForUpdates(): $CancellablePromise<$models.UpdateCheckResult> {
     return $Call.ByID(2534003386);
+}
+
+/**
+ * CheckForUpdatesIfEnabled runs an update check only when automatic checks are enabled in settings.
+ */
+export function CheckForUpdatesIfEnabled(): $CancellablePromise<$models.UpdateCheckResult> {
+    return $Call.ByID(3690554246);
 }
 
 /**
@@ -53,6 +60,13 @@ export function MarkStartupHealthy(): $CancellablePromise<void> {
 
 export function OpenConfigFolder(): $CancellablePromise<void> {
     return $Call.ByID(2943230457);
+}
+
+/**
+ * OpenGitHubPage opens the hardcoded BetterPWDTT GitHub repository or releases page in the default browser.
+ */
+export function OpenGitHubPage(targetURL: string): $CancellablePromise<void> {
+    return $Call.ByID(293254187, targetURL);
 }
 
 export function RegisterURIHandlers(): $CancellablePromise<void> {

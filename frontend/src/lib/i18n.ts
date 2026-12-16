@@ -412,13 +412,19 @@ const en = {
   secUpdatesTitle: "GitHub Releases Checker",
   updatesEnabledBadge: "Enabled",
   updatesDisabledBadge: "Disabled by default",
-  updateEnableLabel: "Enable GitHub release checks",
+  updateEnableLabel: "Check for updates automatically on startup",
   updateEnableHint:
-    "Disabled by default. Until a valid GitHub repository slug (owner/repo) is configured, checking reports 'No connection to GitHub'.",
-  updateRepoLabel: "GitHub Repository (owner/repo)",
-  updateRepoPlaceholder: "not configured",
+    "Disabled by default so BetterPWDTT never contacts GitHub automatically. Clicking Check Now always queries the built-in official repository.",
+  updateRepoLabel: "Official GitHub Repository",
+  updateRepoLockedHint:
+    "Hardcoded to the official BetterPWDTT repository and protected against external or accidental edits.",
+  currentVersionLabel: "Current version:",
+  latestVersionLabel: "Latest version on GitHub:",
+  updateNotChecked: "Not checked yet",
   updateCheckBtn: "Check Now",
-  checkingLabel: "...",
+  openGitHubBtn: "Open GitHub Page",
+  openReleaseBtn: "Open Release",
+  checkingLabel: "Checking...",
   updateNoConn: "No connection to GitHub",
   updateAvailablePrefix: "New version available",
   updateUpToDate: "You are on the latest version",
@@ -434,7 +440,6 @@ const en = {
   errGoDns: "Use a valid preset (yandex, cloudflare, google, adguard, quad9, system), IP, or https:// DoH URL.",
   errCustomDns: "Custom DNS must contain comma-separated IPv4 addresses (e.g. 1.1.1.1, 8.8.8.8).",
   errTurnPort: "TURN port must be empty or between 1 and 65535.",
-  errUpdateRepo: "Enter a valid GitHub slug in owner/repo format (e.g. user/BetterPWDTT).",
 } as const;
 
 const ru: Record<keyof typeof en, string> = {
@@ -837,13 +842,19 @@ const ru: Record<keyof typeof en, string> = {
   secUpdatesTitle: "Проверка релизов GitHub",
   updatesEnabledBadge: "Включено",
   updatesDisabledBadge: "Отключено по умолчанию",
-  updateEnableLabel: "Включить проверку обновлений на GitHub",
+  updateEnableLabel: "Проверять обновления на GitHub при запуске",
   updateEnableHint:
-    "По умолчанию отключено. Пока репозиторий (owner/repo) не задан, проверка возвращает отсутствие соединения.",
-  updateRepoLabel: "Репозиторий GitHub (owner/repo)",
-  updateRepoPlaceholder: "не задано",
+    "По умолчанию отключено: программа не обращается к GitHub автоматически. Кнопка ручной проверки всегда использует встроенный официальный репозиторий.",
+  updateRepoLabel: "Официальный репозиторий GitHub",
+  updateRepoLockedHint:
+    "Жёстко задано в программе и защищено от случайных или внешних изменений конфигурации.",
+  currentVersionLabel: "Текущая версия:",
+  latestVersionLabel: "Последняя версия на GitHub:",
+  updateNotChecked: "Ещё не проверялось",
   updateCheckBtn: "Проверить",
-  checkingLabel: "...",
+  openGitHubBtn: "Открыть страницу GitHub",
+  openReleaseBtn: "Открыть релиз",
+  checkingLabel: "Проверка...",
   updateNoConn: "Нет соединения с GitHub",
   updateAvailablePrefix: "Доступна новая версия",
   updateUpToDate: "Установлена актуальная версия",
@@ -858,7 +869,6 @@ const ru: Record<keyof typeof en, string> = {
   errGoDns: "Укажите пресет (yandex, cloudflare, google, adguard, quad9, system), IP или https:// URL.",
   errCustomDns: "Укажите IPv4-адреса через запятую (например, 1.1.1.1, 8.8.8.8).",
   errTurnPort: "Порт TURN должен быть пустым или в диапазоне 1..65535.",
-  errUpdateRepo: "Укажите репозиторий GitHub в формате owner/repo.",
 };
 
 const messages: Record<Lang, Record<keyof typeof en, string>> = {

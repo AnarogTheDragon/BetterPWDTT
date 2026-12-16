@@ -22,9 +22,12 @@ import (
 )
 
 const (
-	settingsSchemaVersion = 2
-	maxSettingsFileBytes  = 256 << 10 // 256 KB safety limit against corrupted/bloated files
-	maxBypassRuleBytes    = 64 << 10
+	settingsSchemaVersion   = 2
+	maxSettingsFileBytes    = 256 << 10 // 256 KB safety limit against corrupted/bloated files
+	maxBypassRuleBytes      = 64 << 10
+	UpdateGitHubRepo        = "AnarogTheDragon/BetterPWDTT"
+	UpdateGitHubURL         = "https://github.com/" + UpdateGitHubRepo
+	UpdateGitHubReleasesURL = UpdateGitHubURL + "/releases"
 )
 
 // Settings holds persistent user preferences and global tunnel defaults.
@@ -69,7 +72,8 @@ type Settings struct {
 	BypassMode  string `json:"bypassMode"`  // "all" | "exclude" | "whitelist"
 	BypassRules string `json:"bypassRules"` // newline-separated rules
 
-	// Update checker: disabled by default per user instruction; returns "no connection to GitHub" when unconfigured/disabled.
+	// Update checker: target repository is hardcoded to UpdateGitHubRepo and cannot be altered via config/UI.
+	// Auto-checks at startup are disabled by default; manual "Check Now" always queries UpdateGitHubRepo.
 	UpdateCheckEnabled bool   `json:"updateCheckEnabled"`
 	UpdateRepo         string `json:"updateRepo"`
 	LastUpdateCheckAt  int64  `json:"lastUpdateCheckAt"`
@@ -83,6 +87,8 @@ type AppInfo struct {
 	DeviceID      string `json:"deviceId"`
 	URIRegistered bool   `json:"uriRegistered"`
 	AutoStart     bool   `json:"autoStart"`
+	GitHubRepo    string `json:"githubRepo"`
+	GitHubURL     string `json:"githubUrl"`
 }
 
 // UpdateCheckResult represents the result of checking GitHub releases.
@@ -90,6 +96,8 @@ type UpdateCheckResult struct {
 	Available      bool   `json:"available"`
 	Configured     bool   `json:"configured"`
 	Enabled        bool   `json:"enabled"`
+	Repo           string `json:"repo"`
+	RepoURL        string `json:"repoUrl"`
 	CurrentVersion string `json:"currentVersion"`
 	LatestVersion  string `json:"latestVersion"`
 	ReleaseURL     string `json:"releaseUrl"`
@@ -104,6 +112,7 @@ type SettingsService struct {
 	settings        Settings
 	loaded          bool
 	recoveryWarning string
+	githubAPIBase   string
 }
 
 func NewSettingsService() *SettingsService {
@@ -138,7 +147,7 @@ func DefaultSettings() Settings {
 		BypassMode:         "all",
 		BypassRules:        "",
 		UpdateCheckEnabled: false,
-		UpdateRepo:         "",
+		UpdateRepo:         UpdateGitHubRepo,
 	}
 }
 
@@ -364,10 +373,6 @@ func ValidateSettings(s Settings) error {
 	if len(s.BypassRules) > maxBypassRuleBytes || containsControlChars(s.BypassRules) {
 		return errors.New("bypass rules contain invalid control characters or exceed 64 KB")
 	}
-	repo := strings.TrimSpace(strings.Trim(s.UpdateRepo, "/"))
-	if repo != "" && !isValidGitHubRepoSlug(repo) {
-		return fmt.Errorf("invalid GitHub repository slug %q (expected owner/repo)", s.UpdateRepo)
-	}
 	if s.LastUpdateCheckAt < 0 {
 		return errors.New("invalid negative update timestamp")
 	}
@@ -541,12 +546,11 @@ func sanitizeSettings(s Settings) (Settings, []string) {
 		fixes = append(fixes, "bypassRules")
 	}
 
-	s.UpdateRepo = strings.TrimSpace(strings.Trim(s.UpdateRepo, "/"))
-	if s.UpdateRepo != "" && !isValidGitHubRepoSlug(s.UpdateRepo) {
-		s.UpdateRepo = ""
-		s.UpdateCheckEnabled = false
+	trimmedRepo := strings.TrimSpace(strings.Trim(s.UpdateRepo, "/"))
+	if trimmedRepo != "" && trimmedRepo != UpdateGitHubRepo {
 		fixes = append(fixes, "updateRepo")
 	}
+	s.UpdateRepo = UpdateGitHubRepo
 	if s.LastUpdateCheckAt < 0 {
 		s.LastUpdateCheckAt = 0
 		fixes = append(fixes, "lastUpdateCheckAt")
@@ -844,7 +848,16 @@ func (s *SettingsService) GetAppInfo() AppInfo {
 		DeviceID:      GetOrCreateDeviceID(),
 		URIRegistered: AreURIHandlersRegistered(),
 		AutoStart:     IsAutoStartEnabled(),
+		GitHubRepo:    UpdateGitHubRepo,
+		GitHubURL:     UpdateGitHubURL,
 	}
+}
+
+func (s *SettingsService) apiBase() string {
+	if s != nil && s.githubAPIBase != "" {
+		return strings.TrimRight(s.githubAPIBase, "/")
+	}
+	return "https://api.github.com"
 }
 
 func (s *SettingsService) RegisterURIHandlers() error {
@@ -862,30 +875,27 @@ func (s *SettingsService) SetAutoStart(enabled bool) error {
 	return s.persistLocked()
 }
 
-// CheckForUpdates checks GitHub Releases only if explicitly enabled and a repo slug is configured.
-// By default (disabled / empty repo), it makes no remote call and reports "no connection to GitHub".
+// CheckForUpdates queries GitHub Releases for the hardcoded repository UpdateGitHubRepo.
+// User config / external edits to settings.json cannot change which repository is queried.
 func (s *SettingsService) CheckForUpdates() UpdateCheckResult {
 	s.mu.Lock()
 	s.ensureLoadedLocked()
 	enabled := s.settings.UpdateCheckEnabled
-	repo := strings.TrimSpace(strings.Trim(s.settings.UpdateRepo, "/"))
 	s.mu.Unlock()
 
 	now := time.Now().Unix()
 	res := UpdateCheckResult{
 		Enabled:        enabled,
-		Configured:     enabled && isValidGitHubRepoSlug(repo),
+		Configured:     true,
+		Repo:           UpdateGitHubRepo,
+		RepoURL:        UpdateGitHubURL,
 		CurrentVersion: AppVersion,
 		CheckedAt:      now,
-	}
-	if !enabled || !isValidGitHubRepoSlug(repo) {
-		res.Error = "no connection to GitHub"
-		return res
 	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
 	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://api.github.com/repos/"+repo+"/releases/latest", nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, s.apiBase()+"/repos/"+UpdateGitHubRepo+"/releases/latest", nil)
 	if err != nil {
 		res.Error = "no connection to GitHub"
 		return res
@@ -917,7 +927,7 @@ func (s *SettingsService) CheckForUpdates() UpdateCheckResult {
 	}
 
 	res.LatestVersion = strings.TrimPrefix(strings.TrimSpace(release.TagName), "v")
-	res.ReleaseURL = release.HTMLURL
+	res.ReleaseURL = sanitizeOfficialGitHubURL(release.HTMLURL, UpdateGitHubReleasesURL)
 	res.Notes = release.Body
 	res.Available = isNewerSemver(res.LatestVersion, AppVersion)
 
@@ -929,10 +939,55 @@ func (s *SettingsService) CheckForUpdates() UpdateCheckResult {
 	return res
 }
 
-var githubSlugRe = regexp.MustCompile(`^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$`)
+// CheckForUpdatesIfEnabled runs an update check only when automatic checks are enabled in settings.
+func (s *SettingsService) CheckForUpdatesIfEnabled() UpdateCheckResult {
+	s.mu.Lock()
+	s.ensureLoadedLocked()
+	enabled := s.settings.UpdateCheckEnabled
+	s.mu.Unlock()
+	if !enabled {
+		return UpdateCheckResult{
+			Enabled:        false,
+			Configured:     true,
+			Repo:           UpdateGitHubRepo,
+			RepoURL:        UpdateGitHubURL,
+			CurrentVersion: AppVersion,
+			CheckedAt:      time.Now().Unix(),
+		}
+	}
+	return s.CheckForUpdates()
+}
 
-func isValidGitHubRepoSlug(slug string) bool {
-	return githubSlugRe.MatchString(slug)
+// OpenGitHubPage opens the hardcoded BetterPWDTT GitHub repository or releases page in the default browser.
+func (s *SettingsService) OpenGitHubPage(targetURL string) error {
+	trimmed := strings.TrimSpace(targetURL)
+	fallback := UpdateGitHubURL
+	if trimmed == "releases" {
+		fallback = UpdateGitHubReleasesURL
+	}
+	dest := sanitizeOfficialGitHubURL(trimmed, fallback)
+	if a := getApp(); a != nil && a.Browser != nil {
+		if err := a.Browser.OpenURL(dest); err == nil {
+			return nil
+		}
+	}
+	return exec.Command("rundll32.exe", "url.dll,FileProtocolHandler", dest).Start()
+}
+
+func sanitizeOfficialGitHubURL(raw, fallback string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" || strings.ContainsAny(s, " \t\r\n\"'<>") {
+		return fallback
+	}
+	u, err := url.Parse(s)
+	if err != nil || !strings.EqualFold(u.Scheme, "https") || !strings.EqualFold(u.Host, "github.com") {
+		return fallback
+	}
+	expectedPrefix := "/" + UpdateGitHubRepo
+	if u.Path != expectedPrefix && !strings.HasPrefix(u.Path, expectedPrefix+"/") {
+		return fallback
+	}
+	return u.String()
 }
 
 func isNewerSemver(latest, current string) bool {
