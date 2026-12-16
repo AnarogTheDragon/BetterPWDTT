@@ -87,7 +87,7 @@ export function DiagnosticsPage({
   const handleRunDiag = async () => {
     const pid = diagProfileId || settings.activeProfileId || profiles[0]?.id;
     if (!pid) {
-      onToast("Выберите профиль для диагностики");
+      onToast(t("diagPickProfileToast"));
       return;
     }
     setSteps({});
@@ -141,13 +141,11 @@ export function DiagnosticsPage({
       <div className="page-header">
         <div>
           <h1 className="page-title">{t("navDiagnostics")}</h1>
-          <p className="page-subtitle">
-            Пошаговая проверка канала qWDTT, проверка VK хешей звонков и Go DoH / DNS резолвера
-          </p>
+          <p className="page-subtitle">{t("diagSubtitle")}</p>
         </div>
       </div>
 
-      <div className="tablist" role="tablist" aria-label="Инструменты диагностики">
+      <div className="tablist" role="tablist" aria-label={t("diagTablistAria")}>
         <button
           type="button"
           role="tab"
@@ -184,7 +182,7 @@ export function DiagnosticsPage({
         <div className="card">
           <div className="row-actions" style={{ justifyContent: "space-between" }}>
             <div className="field" style={{ flex: "1 1 260px" }}>
-              <label htmlFor="diag-prof">Целевой профиль</label>
+              <label htmlFor="diag-prof">{t("diagProfileLabel")}</label>
               <select
                 id="diag-prof"
                 className="select"
@@ -212,7 +210,7 @@ export function DiagnosticsPage({
                 </button>
               ) : (
                 <button type="button" className="btn btn-primary" onClick={handleRunDiag}>
-                  <IconPlayerPlay size={16} /> Запустить NetDiag
+                  <IconPlayerPlay size={16} /> {t("diagStartBtn")}
                 </button>
               )}
             </div>
@@ -241,24 +239,22 @@ export function DiagnosticsPage({
 
         <div className="card">
           {stepList.length === 0 ? (
-            <p style={{ margin: 0, color: "var(--text-muted)" }}>
-              Нажмите «Запустить NetDiag» для проверки DNS, VK TURN, DTLS/Direct/Raw портов и аутентификации сервера.
-            </p>
+            <p style={{ margin: 0, color: "var(--text-muted)" }}>{t("diagEmptyHint")}</p>
           ) : (
             <div className="table-wrapper">
               <table className="data-table">
                 <thead>
                   <tr>
-                    <th>Шаг</th>
-                    <th>Статус</th>
-                    <th>Детали</th>
+                    <th>{t("colStep")}</th>
+                    <th>{t("colStatus")}</th>
+                    <th>{t("colDetails")}</th>
                   </tr>
                 </thead>
                 <tbody>
                   {stepList.map((st) => (
                     <tr key={st.step}>
                       <th>{st.title || st.step}</th>
-                      <td data-label="Статус">
+                      <td data-label={t("colStatus")}>
                         <span
                           className={`badge ${
                             st.state === "ok"
@@ -271,7 +267,7 @@ export function DiagnosticsPage({
                           {st.state}
                         </span>
                       </td>
-                      <td data-label="Детали">{st.text}</td>
+                      <td data-label={t("colDetails")}>{st.text}</td>
                     </tr>
                   ))}
                 </tbody>
@@ -284,7 +280,7 @@ export function DiagnosticsPage({
       <div role="tabpanel" aria-labelledby="tab-hashes" hidden={tab !== "hashes"}>
         <form className="card form-stack" onSubmit={handleCheckHashes}>
           <div className="field">
-            <label htmlFor="hash-input">VK ссылки или хеши (по одному в строке или через запятую)</label>
+            <label htmlFor="hash-input">{t("hashesInputLabel")}</label>
             <textarea
               id="hash-input"
               className="textarea"
@@ -297,7 +293,7 @@ export function DiagnosticsPage({
           <div className="row-actions">
             <button type="submit" className="btn btn-primary" disabled={checkingHashes}>
               <IconCheck size={16} />
-              {checkingHashes ? "Проверка..." : "Проверить хеши"}
+              {checkingHashes ? t("checkingHashesLabel") : t("hashesBtn")}
             </button>
           </div>
         </form>
@@ -309,17 +305,19 @@ export function DiagnosticsPage({
                 <thead>
                   <tr>
                     <th>#</th>
-                    <th>Хеш</th>
-                    <th>Статус</th>
-                    <th>Сообщение</th>
+                    <th>{t("colHash")}</th>
+                    <th>{t("colStatus")}</th>
+                    <th>{t("colMessage")}</th>
                   </tr>
                 </thead>
                 <tbody>
                   {hashResults.map((r) => (
                     <tr key={r.index}>
                       <th>{r.index + 1}</th>
-                      <td data-label="Хеш" className="mono">{r.hash}</td>
-                      <td data-label="Статус">
+                      <td data-label={t("colHash")} className="mono">
+                        {r.hash}
+                      </td>
+                      <td data-label={t("colStatus")}>
                         <span
                           className={`badge ${
                             r.status === "ok"
@@ -332,7 +330,7 @@ export function DiagnosticsPage({
                           {r.status}
                         </span>
                       </td>
-                      <td data-label="Сообщение">{r.message}</td>
+                      <td data-label={t("colMessage")}>{r.message}</td>
                     </tr>
                   ))}
                 </tbody>
@@ -345,7 +343,7 @@ export function DiagnosticsPage({
       <div role="tabpanel" aria-labelledby="tab-dns" hidden={tab !== "dns"}>
         <form className="card form-stack" onSubmit={handleProbeDNS}>
           <div className="field">
-            <label htmlFor="dns-preset">DNS / DoH пресет или URL (тест резолва login.vk.ru)</label>
+            <label htmlFor="dns-preset">{t("dnsPresetLabel")}</label>
             <div className="input-with-toggle">
               <input
                 id="dns-preset"
@@ -365,7 +363,7 @@ export function DiagnosticsPage({
               </datalist>
               <button type="submit" className="btn btn-primary" disabled={probingDns}>
                 <IconWorldSearch size={16} />
-                {probingDns ? "Проверка..." : "Тест DNS"}
+                {probingDns ? t("probingDnsLabel") : t("probeDnsBtn")}
               </button>
             </div>
           </div>
@@ -374,12 +372,12 @@ export function DiagnosticsPage({
               <div>
                 <strong>
                   <IconBug size={15} /> {dnsResult.goDns} → {dnsResult.target} (
-                  {dnsResult.durationMs} мс)
+                  {dnsResult.durationMs} ms)
                 </strong>
                 <div className="mono" style={{ marginTop: 4 }}>
                   {dnsResult.error
                     ? dnsResult.error
-                    : (dnsResult.addrs ?? []).join(", ") || "Нет записей"}
+                    : (dnsResult.addrs ?? []).join(", ") || t("noDnsRecords")}
                 </div>
               </div>
             </div>

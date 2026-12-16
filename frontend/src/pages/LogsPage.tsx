@@ -44,9 +44,9 @@ export function LogsPage({ lang, logs, onClearLogs, onToast }: LogsPageProps) {
     const text = visibleLogs.map((l) => `[${l.time}] [${l.level}] ${l.message}`).join("\n");
     try {
       await navigator.clipboard.writeText(text);
-      onToast("Логи скопированы");
+      onToast(t("copyLogsDone"));
     } catch {
-      onToast("Буфер обмена недоступен");
+      onToast(t("clipboardUnavailable"));
     }
   };
 
@@ -54,7 +54,7 @@ export function LogsPage({ lang, logs, onClearLogs, onToast }: LogsPageProps) {
     try {
       const lines = logs.slice(-250).map((l) => `[${l.time}] [${l.level}] ${l.message}`);
       const path = await api.settings.SaveBugReport(lines);
-      onToast(`Отчёт сохранён: ${path}`);
+      onToast(`${t("bugReportSaved")} ${path}`);
     } catch (err) {
       onToast(err instanceof Error ? err.message : String(err));
     }
@@ -65,17 +65,19 @@ export function LogsPage({ lang, logs, onClearLogs, onToast }: LogsPageProps) {
       <div className="page-header">
         <div>
           <h1 className="page-title">{t("navLogs")}</h1>
-          <p className="page-subtitle">Журнал ядра и туннеля ({visibleLogs.length} записей)</p>
+          <p className="page-subtitle">
+            {t("logsSubtitlePrefix")} ({visibleLogs.length} {t("logsSubtitleCount")})
+          </p>
         </div>
         <div className="row-actions">
           <button type="button" className="btn" onClick={handleCopy}>
-            <IconCopy size={16} /> Копировать
+            <IconCopy size={16} /> {t("copyBtn")}
           </button>
           <button type="button" className="btn" onClick={handleSaveBugReport}>
-            <IconFileDownload size={16} /> Баг-репорт (без секретов)
+            <IconFileDownload size={16} /> {t("bugReportBtn")}
           </button>
           <button type="button" className="btn btn-danger" onClick={onClearLogs}>
-            <IconTrash size={16} /> Очистить
+            <IconTrash size={16} /> {t("clearBtn")}
           </button>
         </div>
       </div>
@@ -108,7 +110,7 @@ export function LogsPage({ lang, logs, onClearLogs, onToast }: LogsPageProps) {
                 checked={autoScroll}
                 onChange={(e) => setAutoScroll(e.target.checked)}
               />
-              <span>Автопрокрутка</span>
+              <span>{t("autoScrollLabel")}</span>
             </label>
           </div>
 
@@ -118,8 +120,8 @@ export function LogsPage({ lang, logs, onClearLogs, onToast }: LogsPageProps) {
               <input
                 type="search"
                 className="input"
-                aria-label="Фильтр логов"
-                placeholder="Фильтр по тексту..."
+                aria-label={t("logsFilterAria")}
+                placeholder={t("logsFilterPlaceholder")}
                 value={filterText}
                 onChange={(e) => setFilterText(e.target.value)}
               />
@@ -129,7 +131,7 @@ export function LogsPage({ lang, logs, onClearLogs, onToast }: LogsPageProps) {
 
         <div ref={boxRef} className="log-console" role="log" aria-live="off">
           {visibleLogs.length === 0 ? (
-            <div style={{ color: "var(--text-subtle)" }}>Логи отсутствуют.</div>
+            <div style={{ color: "var(--text-subtle)" }}>{t("logsEmpty")}</div>
           ) : (
             visibleLogs.map((entry, idx) => (
               <div key={`${entry.time}-${idx}`} className="log-line">

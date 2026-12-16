@@ -163,7 +163,7 @@ func (s *ProfilesService) ensureLoadedLocked() {
 	if len(s.state.Groups) == 0 {
 		s.state.Groups = []ProfileGroup{{
 			ID:        "default",
-			Name:      "Основные",
+			Name:      "Default",
 			SortOrder: 0,
 		}}
 	}

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import {
   IconActivity,
+  IconAlertTriangle,
   IconBolt,
   IconListDetails,
   IconRoute,
@@ -41,7 +42,7 @@ type PageKey =
 
 const fallbackSettings: Settings = {
   theme: "dark",
-  language: "ru",
+  language: "en",
   minimizeToTray: true,
   startMinimized: false,
   autoStart: false,
@@ -112,12 +113,13 @@ export function App() {
   const [tunnel, setTunnel] = useState<TunnelStatus>(fallbackTunnel);
   const [vkAuth, setVkAuth] = useState<VKAuthState>(fallbackVkAuth);
   const [logs, setLogs] = useState<LogEntry[]>([]);
+  const [recoveryWarning, setRecoveryWarning] = useState("");
 
   const [importOpen, setImportOpen] = useState(false);
   const [initialImportText, setInitialImportText] = useState("");
   const [toasts, setToasts] = useState<Array<{ id: number; text: string }>>([]);
 
-  const lang: Lang = settings.language === "en" ? "en" : "ru";
+  const lang: Lang = settings.language === "ru" ? "ru" : "en";
   const t = useT(lang);
 
   const pushToast = useCallback((text: string) => {
@@ -161,13 +163,14 @@ export function App() {
     let active = true;
     (async () => {
       try {
-        const [st, info, tun, vk, logHist, pendingDeepLink] = await Promise.all([
+        const [st, info, tun, vk, logHist, pendingDeepLink, recWarn] = await Promise.all([
           api.settings.GetSettings(),
           api.settings.GetAppInfo(),
           api.tunnel.GetStatus(),
           api.auth.GetVKAuthState(),
           api.tunnel.GetLogs(),
           api.profiles.ConsumePendingDeepLink(),
+          api.settings.ConsumeRecoveryWarning(),
         ]);
         if (!active) return;
         if (st) setSettings(st);
@@ -175,6 +178,7 @@ export function App() {
         if (tun) setTunnel(tun);
         if (vk) setVkAuth(vk);
         if (logHist) setLogs(logHist);
+        if (recWarn) setRecoveryWarning(recWarn);
         await Promise.all([loadProfilesAndSubs(), loadServers()]);
         if (pendingDeepLink) {
           setInitialImportText(pendingDeepLink);
@@ -206,10 +210,7 @@ export function App() {
       }),
       onEvent<boolean>("tunnel:logs_cleared", () => setLogs([])),
       onEvent<{ message?: string }>("vk:anon_disabled", (ev) => {
-        pushToast(
-          ev?.message ||
-            "VK отключил анонимный вход — переключитесь на VK Teams или Аккаунт VK.",
-        );
+        pushToast(ev?.message || t("vkAnonDisabledMsg"));
       }),
       onEvent<string>("app:deeplink", (uri) => {
         if (!uri) return;
@@ -221,7 +222,7 @@ export function App() {
     return () => {
       offs.forEach((off) => off());
     };
-  }, [pushToast]);
+  }, [pushToast, t]);
 
   // Global paste shortcut for qwdtt:// / wdtt:// outside text inputs
   useEffect(() => {
@@ -252,6 +253,11 @@ export function App() {
     setSettings(saved);
   };
 
+  const handleResetSettings = async () => {
+    const reset = await api.settings.ResetSettings();
+    setSettings(reset);
+  };
+
   const navItems: Array<{ key: PageKey; label: string; icon: React.ReactNode }> = [
     { key: "connect", label: t("navConnect"), icon: <IconBolt size={18} /> },
     { key: "profiles", label: t("navProfiles"), icon: <IconListDetails size={18} /> },
@@ -264,7 +270,7 @@ export function App() {
 
   return (
     <div className="app-shell">
-      <aside className="sidebar" aria-label="Боковое меню">
+      <aside className="sidebar" aria-label={t("sidebarAria")}>
         <div className="brand">
           <div className="brand-mark" aria-hidden="true">
             BP
@@ -275,7 +281,7 @@ export function App() {
           </div>
         </div>
 
-        <nav className="nav-list" aria-label="Разделы">
+        <nav className="nav-list" aria-label={t("sectionsAria")}>
           {navItems.map((item) => (
             <button
               key={item.key}
@@ -308,6 +314,24 @@ export function App() {
       </aside>
 
       <main className="main-area">
+        {recoveryWarning && (
+          <div className="alert warn" role="alert">
+            <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+              <IconAlertTriangle size={18} style={{ flexShrink: 0 }} />
+              <span>
+                <strong>{t("recoveryBannerPrefix")}</strong> {recoveryWarning}
+              </span>
+            </div>
+            <button
+              type="button"
+              className="btn"
+              onClick={() => setRecoveryWarning("")}
+            >
+              {t("dismissBtn")}
+            </button>
+          </div>
+        )}
+
         {page === "connect" && (
           <ConnectPage
             lang={lang}
@@ -385,6 +409,7 @@ export function App() {
             appInfo={appInfo}
             vkAuth={vkAuth}
             onUpdateSettings={handleUpdateSettings}
+            onResetSettings={handleResetSettings}
             onRefreshAppInfo={refreshAppInfo}
             onToast={pushToast}
           />

@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync/atomic"
+	"time"
 
 	"betterpwdtt/backend"
 	"betterpwdtt/core"
@@ -153,17 +154,60 @@ func main() {
 		app.Quit()
 	})
 
+	trayText := func(lang, key string) string {
+		if lang == "ru" {
+			switch key {
+			case "open":
+				return "Открыть BetterPWDTT"
+			case "connect":
+				return "Подключить"
+			case "disconnect":
+				return "Отключить"
+			case "cancel":
+				return "Отменить подключение"
+			case "exit":
+				return "Выход"
+			case "tt_off":
+				return "BetterPWDTT — Отключено"
+			case "tt_on":
+				return "BetterPWDTT — Подключено"
+			case "tt_conn":
+				return "BetterPWDTT — Подключение"
+			}
+		}
+		switch key {
+		case "open":
+			return "Open BetterPWDTT"
+		case "connect":
+			return "Connect"
+		case "disconnect":
+			return "Disconnect"
+		case "cancel":
+			return "Cancel Connection"
+		case "exit":
+			return "Exit"
+		case "tt_off":
+			return "BetterPWDTT — Disconnected"
+		case "tt_on":
+			return "BetterPWDTT — Connected"
+		case "tt_conn":
+			return "BetterPWDTT — Connecting"
+		}
+		return ""
+	}
+
 	tray := app.SystemTray.New()
 	tray.SetIcon(trayIconICO)
 	tray.SetLabel("BetterPWDTT")
-	tray.SetTooltip("BetterPWDTT — Отключено")
+	tray.SetTooltip(trayText(initialSettings.Language, "tt_off"))
 
 	trayMenu := app.NewMenu()
-	trayMenu.Add("Открыть BetterPWDTT").OnClick(func(_ *application.Context) {
+	openItem := trayMenu.Add(trayText(initialSettings.Language, "open"))
+	openItem.OnClick(func(_ *application.Context) {
 		showMainWindow()
 	})
 	trayMenu.AddSeparator()
-	connectItem := trayMenu.Add("Подключить")
+	connectItem := trayMenu.Add(trayText(initialSettings.Language, "connect"))
 	connectItem.OnClick(func(_ *application.Context) {
 		go func() {
 			st := tunnelSvc.GetStatus()
@@ -176,7 +220,8 @@ func main() {
 		}()
 	})
 	trayMenu.AddSeparator()
-	trayMenu.Add("Выход").OnClick(func(_ *application.Context) {
+	exitItem := trayMenu.Add(trayText(initialSettings.Language, "exit"))
+	exitItem.OnClick(func(_ *application.Context) {
 		quitting.Store(true)
 		_ = tunnelSvc.Disconnect()
 		app.Quit()
@@ -185,23 +230,41 @@ func main() {
 	tray.OnClick(showMainWindow)
 	tray.OnDoubleClick(showMainWindow)
 
+	syncTrayLabels := func(st backend.TunnelStatus, lang string) {
+		openItem.SetLabel(trayText(lang, "open"))
+		exitItem.SetLabel(trayText(lang, "exit"))
+		switch st.State {
+		case "connected":
+			connectItem.SetLabel(trayText(lang, "disconnect"))
+			tray.SetTooltip(trayText(lang, "tt_on") + " (" + st.ProfileName + ")")
+		case "connecting":
+			connectItem.SetLabel(trayText(lang, "cancel"))
+			tray.SetTooltip(trayText(lang, "tt_conn") + " (" + st.ProfileName + ")...")
+		default:
+			connectItem.SetLabel(trayText(lang, "connect"))
+			tray.SetTooltip(trayText(lang, "tt_off"))
+		}
+		trayMenu.Update()
+	}
+
 	app.Event.On("tunnel:state", func(ev *application.CustomEvent) {
 		st, ok := ev.Data.(backend.TunnelStatus)
 		if !ok {
 			return
 		}
-		switch st.State {
-		case "connected":
-			connectItem.SetLabel("Отключить")
-			tray.SetTooltip("BetterPWDTT — Подключено (" + st.ProfileName + ")")
-		case "connecting":
-			connectItem.SetLabel("Отменить подключение")
-			tray.SetTooltip("BetterPWDTT — Подключение (" + st.ProfileName + ")...")
-		default:
-			connectItem.SetLabel("Подключить")
-			tray.SetTooltip("BetterPWDTT — Отключено")
+		syncTrayLabels(st, settingsSvc.GetSettings().Language)
+	})
+
+	app.Event.On("settings:changed", func(ev *application.CustomEvent) {
+		s, ok := ev.Data.(backend.Settings)
+		if !ok {
+			return
 		}
-		trayMenu.Update()
+		syncTrayLabels(tunnelSvc.GetStatus(), s.Language)
+	})
+
+	time.AfterFunc(3*time.Second, func() {
+		settingsSvc.MarkStartupHealthy()
 	})
 
 	if err := app.Run(); err != nil {

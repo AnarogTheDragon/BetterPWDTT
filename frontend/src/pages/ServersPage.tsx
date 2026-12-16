@@ -134,7 +134,7 @@ export function ServersPage({ lang, servers, onRefresh, onToast }: ServersPagePr
       await api.servers.SaveServer(draft);
       setEditOpen(false);
       await onRefresh();
-      onToast("Сервер сохранён");
+      onToast(t("serverSavedToast"));
     } catch (err) {
       onToast(err instanceof Error ? err.message : String(err));
     }
@@ -145,12 +145,12 @@ export function ServersPage({ lang, servers, onRefresh, onToast }: ServersPagePr
     setDeployState({
       serverId: srv.id,
       progress: 0.01,
-      step: "Подготовка деплоя...",
+      step: t("deployPrepStep"),
       status: "running",
     });
     try {
       await api.servers.DeployServer(srv.id);
-      onToast(`Деплой на ${srv.name} завершён`);
+      onToast(`${t("deployOneDone")}: ${srv.name}`);
     } catch (err) {
       onToast(err instanceof Error ? err.message : String(err));
     }
@@ -161,7 +161,7 @@ export function ServersPage({ lang, servers, onRefresh, onToast }: ServersPagePr
     setDeployLogs([]);
     try {
       await api.servers.DeployMultipleServers(selectedIds);
-      onToast("Мульти-деплой завершён");
+      onToast(t("deployMultiDone"));
     } catch (err) {
       onToast(err instanceof Error ? err.message : String(err));
     }
@@ -199,7 +199,7 @@ export function ServersPage({ lang, servers, onRefresh, onToast }: ServersPagePr
     try {
       await api.servers.UninstallServer(srv.id);
       await onRefresh();
-      onToast(`WDTT удалён с ${srv.name}`);
+      onToast(`${t("uninstallDone")}: ${srv.name}`);
     } catch (err) {
       onToast(err instanceof Error ? err.message : String(err));
     }
@@ -240,7 +240,7 @@ export function ServersPage({ lang, servers, onRefresh, onToast }: ServersPagePr
       );
       setNewLabel("");
       await loadAdminPasswords(adminServer);
-      onToast("Пароль доступа создан");
+      onToast(t("adminPassCreatedToast"));
     } catch (err) {
       setAdminErr(err instanceof Error ? err.message : String(err));
       setAdminLoading(false);
@@ -252,9 +252,7 @@ export function ServersPage({ lang, servers, onRefresh, onToast }: ServersPagePr
       <div className="page-header">
         <div>
           <h1 className="page-title">{t("navServers")}</h1>
-          <p className="page-subtitle">
-            SSH/SFTP установка qWDTT wdtt-server на VPS и защищённая TLS-pinned админ-панель
-          </p>
+          <p className="page-subtitle">{t("serversSubtitle")}</p>
         </div>
         <div className="row-actions">
           {selectedIds.length > 0 && (
@@ -264,11 +262,11 @@ export function ServersPage({ lang, servers, onRefresh, onToast }: ServersPagePr
               disabled={deployState?.status === "running"}
               onClick={handleMultiDeploy}
             >
-              <IconCloudUpload size={16} /> Деплой на выбранные ({selectedIds.length})
+              <IconCloudUpload size={16} /> {t("deploySelectedBtn")} ({selectedIds.length})
             </button>
           )}
           <button type="button" className="btn btn-primary" onClick={() => openServerModal()}>
-            <IconPlus size={16} /> Добавить VPS
+            <IconPlus size={16} /> {t("addVpsBtn")}
           </button>
         </div>
       </div>
@@ -277,7 +275,7 @@ export function ServersPage({ lang, servers, onRefresh, onToast }: ServersPagePr
         <div className="card">
           <div className="card-title">
             <span>
-              Деплой ·{" "}
+              {t("deployTitlePrefix")} ·{" "}
               {servers.find((x) => x.id === deployState.serverId)?.name ?? deployState.serverId}
             </span>
             <div className="row-actions">
@@ -298,15 +296,17 @@ export function ServersPage({ lang, servers, onRefresh, onToast }: ServersPagePr
                   className="btn btn-danger"
                   onClick={() => api.servers.CancelDeploy()}
                 >
-                  Отменить
+                  {t("cancelBtn")}
                 </button>
               )}
             </div>
           </div>
-          <div className="progress-track" aria-label="Прогресс деплоя">
+          <div className="progress-track" aria-label={t("deployProgressAria")}>
             <div
               className="progress-fill"
-              style={{ inlineSize: `${Math.round(Math.min(1, Math.max(0, deployState.progress)) * 100)}%` }}
+              style={{
+                inlineSize: `${Math.round(Math.min(1, Math.max(0, deployState.progress)) * 100)}%`,
+              }}
             />
           </div>
           {deployState.error && (
@@ -327,20 +327,18 @@ export function ServersPage({ lang, servers, onRefresh, onToast }: ServersPagePr
 
       <div className="card">
         {servers.length === 0 ? (
-          <p style={{ margin: 0, color: "var(--text-muted)" }}>
-            Добавьте свой VPS для автоматической установки qWDTT сервера (Ubuntu, Debian, CentOS, AlmaLinux, Rocky, Fedora; amd64 / arm64) или управления существующим.
-          </p>
+          <p style={{ margin: 0, color: "var(--text-muted)" }}>{t("serversEmpty")}</p>
         ) : (
           <div className="table-wrapper">
             <table className="data-table">
               <thead>
                 <tr>
                   <th style={{ inlineSize: 34 }}></th>
-                  <th>Сервер</th>
-                  <th>SSH / Порты</th>
-                  <th>Админ API / Pin</th>
-                  <th>Статус</th>
-                  <th>Действия</th>
+                  <th>{t("colServer")}</th>
+                  <th>{t("colSshPorts")}</th>
+                  <th>{t("colAdminPin")}</th>
+                  <th>{t("colStatus")}</th>
+                  <th>{t("colActions")}</th>
                 </tr>
               </thead>
               <tbody>
@@ -349,7 +347,7 @@ export function ServersPage({ lang, servers, onRefresh, onToast }: ServersPagePr
                     <td>
                       <input
                         type="checkbox"
-                        aria-label={`Выбрать ${srv.name}`}
+                        aria-label={`${t("selectServerAria")} ${srv.name}`}
                         checked={selectedIds.includes(srv.id)}
                         onChange={() => toggleSelect(srv.id)}
                       />
@@ -363,17 +361,19 @@ export function ServersPage({ lang, servers, onRefresh, onToast }: ServersPagePr
                         </div>
                       </div>
                     </th>
-                    <td data-label="SSH / Порты" className="mono">
+                    <td data-label={t("colSshPorts")} className="mono">
                       {srv.sshLogin}@{srv.ip}:{srv.sshPort} · DTLS {srv.dtlsPort} / WG{" "}
                       {srv.wgPort}
                     </td>
-                    <td data-label="Админ API">
+                    <td data-label={t("colAdminPin")}>
                       <span className={`badge ${srv.adminCertPin ? "ok" : ""}`}>
                         <IconShieldCheck size={13} />
-                        {srv.adminCertPin ? `TLS Pinned :${srv.adminPort}` : "Не настроен"}
+                        {srv.adminCertPin
+                          ? `${t("pinActivePrefix")} :${srv.adminPort}`
+                          : t("pinNotConfigured")}
                       </span>
                     </td>
-                    <td data-label="Статус">
+                    <td data-label={t("colStatus")}>
                       <span
                         className={`badge ${
                           srv.lastDeployStatus === "active"
@@ -383,10 +383,10 @@ export function ServersPage({ lang, servers, onRefresh, onToast }: ServersPagePr
                               : ""
                         }`}
                       >
-                        {srv.lastDeployStatus || "не проверен"}
+                        {srv.lastDeployStatus || t("statusUnchecked")}
                       </span>
                     </td>
-                    <td data-label="Действия">
+                    <td data-label={t("colActions")}>
                       <div className="row-actions">
                         <button
                           type="button"
@@ -394,19 +394,19 @@ export function ServersPage({ lang, servers, onRefresh, onToast }: ServersPagePr
                           disabled={deployState?.status === "running"}
                           onClick={() => handleDeployOne(srv)}
                         >
-                          <IconCloudUpload size={15} /> Деплой
+                          <IconCloudUpload size={15} /> {t("deployBtn")}
                         </button>
                         <button
                           type="button"
                           className="btn"
                           onClick={() => openAdminModal(srv)}
                         >
-                          <IconKey size={15} /> Админ-панель
+                          <IconKey size={15} /> {t("adminPanelBtn")}
                         </button>
                         <button
                           type="button"
                           className="btn btn-icon"
-                          title="Проверить по SSH"
+                          title={t("checkSshTooltip")}
                           onClick={() => handleCheckSSH(srv)}
                         >
                           <IconServerCog size={15} />
@@ -414,7 +414,7 @@ export function ServersPage({ lang, servers, onRefresh, onToast }: ServersPagePr
                         <button
                           type="button"
                           className="btn btn-icon"
-                          title="Редактировать"
+                          title={t("editBtn")}
                           onClick={() => openServerModal(srv)}
                         >
                           <IconEdit size={15} />
@@ -422,7 +422,7 @@ export function ServersPage({ lang, servers, onRefresh, onToast }: ServersPagePr
                         <button
                           type="button"
                           className="btn btn-icon btn-danger"
-                          title="Удалить WDTT с VPS"
+                          title={t("uninstallTooltip")}
                           onClick={() => handleUninstall(srv)}
                         >
                           <IconRefresh size={15} />
@@ -430,7 +430,7 @@ export function ServersPage({ lang, servers, onRefresh, onToast }: ServersPagePr
                         <button
                           type="button"
                           className="btn btn-icon btn-danger"
-                          title="Удалить из списка"
+                          title={t("deleteFromListTooltip")}
                           onClick={async () => {
                             await api.servers.DeleteServer(srv.id);
                             await onRefresh();
@@ -453,12 +453,13 @@ export function ServersPage({ lang, servers, onRefresh, onToast }: ServersPagePr
         open={editOpen}
         onClose={() => setEditOpen(false)}
         wide
-        title={draft.id ? `Настройки VPS · ${draft.name}` : "Новый VPS сервер"}
+        closeLabel={t("closeBtn")}
+        title={draft.id ? `${t("vpsEditTitle")} · ${draft.name}` : t("vpsNewTitle")}
       >
         <form className="form-stack" onSubmit={handleSaveServer}>
           <div className="grid-2">
             <div className="field">
-              <label htmlFor="srv-name">Название</label>
+              <label htmlFor="srv-name">{t("vpsNameLabel")}</label>
               <input
                 id="srv-name"
                 className="input"
@@ -468,7 +469,7 @@ export function ServersPage({ lang, servers, onRefresh, onToast }: ServersPagePr
               />
             </div>
             <div className="field">
-              <label htmlFor="srv-ip">IP адрес или домен VPS</label>
+              <label htmlFor="srv-ip">{t("vpsIpLabel")}</label>
               <input
                 id="srv-ip"
                 className="input mono"
@@ -483,7 +484,7 @@ export function ServersPage({ lang, servers, onRefresh, onToast }: ServersPagePr
 
           <div className="grid-3">
             <div className="field">
-              <label htmlFor="srv-ssh-login">SSH логин</label>
+              <label htmlFor="srv-ssh-login">{t("vpsSshLoginLabel")}</label>
               <input
                 id="srv-ssh-login"
                 className="input mono"
@@ -492,7 +493,7 @@ export function ServersPage({ lang, servers, onRefresh, onToast }: ServersPagePr
               />
             </div>
             <div className="field">
-              <label htmlFor="srv-ssh-port">SSH порт</label>
+              <label htmlFor="srv-ssh-port">{t("vpsSshPortLabel")}</label>
               <input
                 id="srv-ssh-port"
                 className="input mono"
@@ -507,7 +508,7 @@ export function ServersPage({ lang, servers, onRefresh, onToast }: ServersPagePr
                   checked={draft.sshUseKey}
                   onChange={(e) => setDraft({ ...draft, sshUseKey: e.target.checked })}
                 />
-                <span>Использовать SSH ключ</span>
+                <span>{t("vpsSshUseKeyLabel")}</span>
               </label>
             </div>
           </div>
@@ -515,7 +516,7 @@ export function ServersPage({ lang, servers, onRefresh, onToast }: ServersPagePr
           {draft.sshUseKey ? (
             <div className="grid-2">
               <div className="field">
-                <label htmlFor="srv-ssh-key">Приватный SSH ключ (OpenSSH/PEM)</label>
+                <label htmlFor="srv-ssh-key">{t("vpsSshKeyLabel")}</label>
                 <textarea
                   id="srv-ssh-key"
                   className="textarea"
@@ -527,7 +528,7 @@ export function ServersPage({ lang, servers, onRefresh, onToast }: ServersPagePr
                 />
               </div>
               <div className="field">
-                <label htmlFor="srv-key-pass">Passphrase ключа / sudo пароль</label>
+                <label htmlFor="srv-key-pass">{t("vpsSshKeyPassLabel")}</label>
                 <input
                   id="srv-key-pass"
                   type="password"
@@ -541,7 +542,7 @@ export function ServersPage({ lang, servers, onRefresh, onToast }: ServersPagePr
             </div>
           ) : (
             <div className="field">
-              <label htmlFor="srv-ssh-pass">SSH пароль (и для sudo при не-root логине)</label>
+              <label htmlFor="srv-ssh-pass">{t("vpsSshPassLabel")}</label>
               <div className="input-with-toggle">
                 <input
                   id="srv-ssh-pass"
@@ -554,6 +555,7 @@ export function ServersPage({ lang, servers, onRefresh, onToast }: ServersPagePr
                   type="button"
                   className="btn btn-icon"
                   aria-pressed={showSshPass}
+                  aria-label={t("showPassAria")}
                   onClick={() => setShowSshPass(!showSshPass)}
                 >
                   {showSshPass ? <IconEyeOff size={16} /> : <IconEye size={16} />}
@@ -564,7 +566,7 @@ export function ServersPage({ lang, servers, onRefresh, onToast }: ServersPagePr
 
           <div className="grid-2">
             <div className="field">
-              <label htmlFor="srv-main-pass">Главный пароль туннеля (оставьте пустым для авто)</label>
+              <label htmlFor="srv-main-pass">{t("vpsMainPassLabel")}</label>
               <div className="input-with-toggle">
                 <input
                   id="srv-main-pass"
@@ -579,6 +581,7 @@ export function ServersPage({ lang, servers, onRefresh, onToast }: ServersPagePr
                   type="button"
                   className="btn btn-icon"
                   aria-pressed={showAdminPass}
+                  aria-label={t("showPassAria")}
                   onClick={() => setShowAdminPass(!showAdminPass)}
                 >
                   {showAdminPass ? <IconEyeOff size={16} /> : <IconEye size={16} />}
@@ -586,7 +589,7 @@ export function ServersPage({ lang, servers, onRefresh, onToast }: ServersPagePr
               </div>
             </div>
             <div className="field">
-              <label htmlFor="srv-bot-tok">Telegram Bot Token (необязательно)</label>
+              <label htmlFor="srv-bot-tok">{t("vpsBotTokLabel")}</label>
               <input
                 id="srv-bot-tok"
                 className="input mono"
@@ -599,7 +602,7 @@ export function ServersPage({ lang, servers, onRefresh, onToast }: ServersPagePr
 
           <div className="grid-3">
             <div className="field">
-              <label htmlFor="srv-dtls">DTLS порт</label>
+              <label htmlFor="srv-dtls">{t("vpsDtlsPortLabel")}</label>
               <input
                 id="srv-dtls"
                 type="number"
@@ -611,7 +614,7 @@ export function ServersPage({ lang, servers, onRefresh, onToast }: ServersPagePr
               />
             </div>
             <div className="field">
-              <label htmlFor="srv-wg">WireGuard порт</label>
+              <label htmlFor="srv-wg">{t("vpsWgPortLabel")}</label>
               <input
                 id="srv-wg"
                 type="number"
@@ -623,7 +626,7 @@ export function ServersPage({ lang, servers, onRefresh, onToast }: ServersPagePr
               />
             </div>
             <div className="field">
-              <label htmlFor="srv-admin-port">Admin HTTPS порт</label>
+              <label htmlFor="srv-admin-port">{t("vpsAdminPortLabel")}</label>
               <input
                 id="srv-admin-port"
                 type="number"
@@ -638,7 +641,7 @@ export function ServersPage({ lang, servers, onRefresh, onToast }: ServersPagePr
 
           <div className="grid-3">
             <div className="field">
-              <label htmlFor="srv-direct">Direct No-DTLS порт (0 = авто)</label>
+              <label htmlFor="srv-direct">{t("vpsDirectPortLabel")}</label>
               <input
                 id="srv-direct"
                 type="number"
@@ -650,7 +653,7 @@ export function ServersPage({ lang, servers, onRefresh, onToast }: ServersPagePr
               />
             </div>
             <div className="field">
-              <label htmlFor="srv-raw">Raw-IP порт (0 = авто)</label>
+              <label htmlFor="srv-raw">{t("vpsRawPortLabel")}</label>
               <input
                 id="srv-raw"
                 type="number"
@@ -662,7 +665,7 @@ export function ServersPage({ lang, servers, onRefresh, onToast }: ServersPagePr
               />
             </div>
             <div className="field">
-              <label htmlFor="srv-dns1">DNS на VPS</label>
+              <label htmlFor="srv-dns1">{t("vpsDnsLabel")}</label>
               <input
                 id="srv-dns1"
                 className="input mono"
@@ -683,10 +686,10 @@ export function ServersPage({ lang, servers, onRefresh, onToast }: ServersPagePr
                 onClick={async () => {
                   await api.servers.ResetHostKeyFingerprint(draft.id);
                   setDraft({ ...draft, knownHostKeyFp: "" });
-                  onToast("Отпечаток SSH хоста сброшен");
+                  onToast(t("hostKeyResetToast"));
                 }}
               >
-                Сбросить отпечаток SSH
+                {t("vpsResetHostKeyBtn")}
               </button>
             </div>
           )}
@@ -706,39 +709,49 @@ export function ServersPage({ lang, servers, onRefresh, onToast }: ServersPagePr
       <ModalDialog
         open={healthOpen}
         onClose={() => setHealthOpen(false)}
-        title={`Состояние VPS · ${healthServer?.name ?? ""}`}
+        closeLabel={t("closeBtn")}
+        title={`${t("healthModalTitle")} · ${healthServer?.name ?? ""}`}
       >
         {healthLoading ? (
-          <p>Проверка по SSH...</p>
+          <p>{t("healthChecking")}</p>
         ) : healthData ? (
           <div className="form-stack">
             {healthData.error && <div className="alert err">{healthData.error}</div>}
             <div className="grid-2">
               <div className="stat-tile">
-                <div className="stat-label">Сервис wdtt</div>
+                <div className="stat-label">{t("healthServiceLabel")}</div>
                 <div className="stat-value">
-                  {healthData.serviceActive ? "АКТИВЕН" : healthData.serviceStatus || "НЕ АКТИВЕН"}
+                  {healthData.serviceActive
+                    ? t("healthActive")
+                    : healthData.serviceStatus || t("healthInactive")}
                 </div>
               </div>
               <div className="stat-tile">
-                <div className="stat-label">Архитектура / TUN</div>
+                <div className="stat-label">{t("healthArchTunLabel")}</div>
                 <div className="stat-value">
-                  {healthData.arch || "—"} · {healthData.tunInterfaceUp ? "wdtt0 UP" : "wdtt0 DOWN"}
+                  {healthData.arch || "—"} ·{" "}
+                  {healthData.tunInterfaceUp ? "wdtt0 UP" : "wdtt0 DOWN"}
                 </div>
               </div>
             </div>
             <div className="field">
-              <label>Слушающие порты wdtt-server</label>
+              <label htmlFor="health-ports">{t("healthPortsLabel")}</label>
               <input
+                id="health-ports"
                 className="input mono"
                 readOnly
-                value={healthData.listeningSummary || "нет данных"}
+                value={healthData.listeningSummary || t("healthNoData")}
               />
             </div>
             {healthData.adminPin && (
               <div className="field">
-                <label>TLS-пин админ-панели</label>
-                <input className="input mono" readOnly value={healthData.adminPin} />
+                <label htmlFor="health-pin">{t("healthPinLabel")}</label>
+                <input
+                  id="health-pin"
+                  className="input mono"
+                  readOnly
+                  value={healthData.adminPin}
+                />
               </div>
             )}
           </div>
@@ -750,18 +763,19 @@ export function ServersPage({ lang, servers, onRefresh, onToast }: ServersPagePr
         open={adminOpen}
         onClose={() => setAdminOpen(false)}
         wide
-        title={`Админ-панель VPS · ${adminServer?.name ?? ""}`}
+        closeLabel={t("closeBtn")}
+        title={`${t("adminModalTitle")} · ${adminServer?.name ?? ""}`}
       >
         <div className="form-stack">
           {adminErr && <div className="alert err">{adminErr}</div>}
 
           <form className="card" style={{ padding: 12 }} onSubmit={handleCreatePassword}>
             <div className="card-title">
-              <span>Выдать новый пароль доступа</span>
+              <span>{t("adminCreateTitle")}</span>
               <button
                 type="button"
                 className="btn btn-icon"
-                title="Обновить список"
+                title={t("adminRefreshTooltip")}
                 disabled={adminLoading || !adminServer}
                 onClick={() => adminServer && void loadAdminPasswords(adminServer)}
               >
@@ -770,17 +784,17 @@ export function ServersPage({ lang, servers, onRefresh, onToast }: ServersPagePr
             </div>
             <div className="grid-3">
               <div className="field">
-                <label htmlFor="adm-lbl">Метка / Имя</label>
+                <label htmlFor="adm-lbl">{t("adminLabelField")}</label>
                 <input
                   id="adm-lbl"
                   className="input"
-                  placeholder="Иван / Телефон"
+                  placeholder={t("adminLabelPlaceholder")}
                   value={newLabel}
                   onChange={(e) => setNewLabel(e.target.value)}
                 />
               </div>
               <div className="field">
-                <label htmlFor="adm-days">Срок (дней)</label>
+                <label htmlFor="adm-days">{t("adminDaysField")}</label>
                 <input
                   id="adm-days"
                   type="number"
@@ -792,7 +806,7 @@ export function ServersPage({ lang, servers, onRefresh, onToast }: ServersPagePr
                 />
               </div>
               <div className="field">
-                <label htmlFor="adm-dev">Макс. устройств</label>
+                <label htmlFor="adm-dev">{t("adminMaxDevField")}</label>
                 <input
                   id="adm-dev"
                   type="number"
@@ -806,7 +820,7 @@ export function ServersPage({ lang, servers, onRefresh, onToast }: ServersPagePr
             </div>
             <div className="grid-2" style={{ marginTop: 10 }}>
               <div className="field">
-                <label htmlFor="adm-hash">VK хеши для клиента (опционально)</label>
+                <label htmlFor="adm-hash">{t("adminHashField")}</label>
                 <input
                   id="adm-hash"
                   className="input mono"
@@ -817,24 +831,24 @@ export function ServersPage({ lang, servers, onRefresh, onToast }: ServersPagePr
               </div>
               <div className="field" style={{ justifyContent: "flex-end" }}>
                 <button type="submit" className="btn btn-primary" disabled={adminLoading}>
-                  <IconUserPlus size={15} /> Создать пароль
+                  <IconUserPlus size={15} /> {t("adminCreateBtn")}
                 </button>
               </div>
             </div>
           </form>
 
           {adminLoading && passwords.length === 0 ? (
-            <p>Загрузка доступов...</p>
+            <p>{t("adminLoading")}</p>
           ) : (
             <div className="table-wrapper">
               <table className="data-table">
                 <thead>
                   <tr>
-                    <th>Пользователь</th>
-                    <th>Устройства</th>
-                    <th>Трафик</th>
-                    <th>Истекает</th>
-                    <th>Действия</th>
+                    <th>{t("colUser")}</th>
+                    <th>{t("colDevices")}</th>
+                    <th>{t("colTraffic")}</th>
+                    <th>{t("colExpires")}</th>
+                    <th>{t("colActions")}</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -842,31 +856,40 @@ export function ServersPage({ lang, servers, onRefresh, onToast }: ServersPagePr
                     <tr key={rec.password}>
                       <th>
                         <div style={{ fontWeight: 600 }}>
-                          {rec.label || "Доступ"}{" "}
+                          {rec.label || t("accessDefaultLabel")}{" "}
                           <span className={`badge ${rec.isDeactivated ? "err" : "ok"}`}>
-                            {rec.isDeactivated ? "Отключён" : "Активен"}
+                            {rec.isDeactivated ? t("badgeDisabled") : t("badgeActive")}
                           </span>
                         </div>
                         <div className="field-hint mono">{rec.password}</div>
                       </th>
-                      <td data-label="Устройства">
+                      <td data-label={t("colDevices")}>
                         {(rec.deviceIds ?? []).length} / {rec.maxDevices}{" "}
-                        <span className="field-hint">(онлайн: {rec.activeDevices})</span>
+                        <span className="field-hint">
+                          ({t("onlineCountPrefix")} {rec.activeDevices})
+                        </span>
                       </td>
-                      <td data-label="Трафик">
-                        ↓ {formatBytes(rec.downBytes)} · ↑ {formatBytes(rec.upBytes)}
+                      <td data-label={t("colTraffic")}>
+                        ↓ {formatBytes(rec.downBytes, lang)} · ↑ {formatBytes(rec.upBytes, lang)}
                       </td>
-                      <td data-label="Истекает">{formatTimestamp(rec.expiresAt)}</td>
-                      <td data-label="Действия">
+                      <td data-label={t("colExpires")}>
+                        {formatTimestamp(rec.expiresAt, lang)}
+                      </td>
+                      <td data-label={t("colActions")}>
                         <div className="row-actions">
                           <button
                             type="button"
                             className="btn btn-icon"
-                            title="Добавить как локальный профиль"
+                            title={t("addLocalProfileTooltip")}
                             onClick={async () => {
                               if (!adminServer) return;
-                              await api.servers.ImportAdminPasswordAsProfile(adminServer.id, rec);
-                              onToast(`Добавлен профиль: ${rec.label || rec.password}`);
+                              await api.servers.ImportAdminPasswordAsProfile(
+                                adminServer.id,
+                                rec,
+                              );
+                              onToast(
+                                `${t("addedProfileToast")}: ${rec.label || rec.password}`,
+                              );
                             }}
                           >
                             <IconCheck size={15} />
@@ -874,11 +897,16 @@ export function ServersPage({ lang, servers, onRefresh, onToast }: ServersPagePr
                           <button
                             type="button"
                             className="btn btn-icon"
-                            title="Ссылки / QR"
+                            title={t("shareQrTooltip")}
                             onClick={async () => {
                               if (!adminServer) return;
-                              const res = await api.servers.AdminBuildShareLinks(adminServer.id, rec);
-                              setShareTitle(`Доступ · ${rec.label || rec.password}`);
+                              const res = await api.servers.AdminBuildShareLinks(
+                                adminServer.id,
+                                rec,
+                              );
+                              setShareTitle(
+                                `${t("accessDefaultLabel")} · ${rec.label || rec.password}`,
+                              );
                               setShareLinks(res);
                             }}
                           >
@@ -890,36 +918,51 @@ export function ServersPage({ lang, servers, onRefresh, onToast }: ServersPagePr
                             onClick={async () => {
                               if (!adminServer) return;
                               if (rec.isDeactivated) {
-                                await api.servers.AdminActivatePassword(adminServer.id, rec.password);
+                                await api.servers.AdminActivatePassword(
+                                  adminServer.id,
+                                  rec.password,
+                                );
                               } else {
-                                await api.servers.AdminDeactivatePassword(adminServer.id, rec.password);
+                                await api.servers.AdminDeactivatePassword(
+                                  adminServer.id,
+                                  rec.password,
+                                );
                               }
                               await loadAdminPasswords(adminServer);
                             }}
                           >
-                            {rec.isDeactivated ? "Вкл." : "Выкл."}
+                            {rec.isDeactivated
+                              ? t("enableShortBtn")
+                              : t("disableShortBtn")}
                           </button>
                           {(rec.deviceIds ?? []).length > 0 && (
                             <button
                               type="button"
                               className="btn"
-                              title="Открепить все устройства"
+                              title={t("unbindAllTooltip")}
                               onClick={async () => {
                                 if (!adminServer) return;
-                                await api.servers.AdminUnbindDevice(adminServer.id, rec.password, "");
+                                await api.servers.AdminUnbindDevice(
+                                  adminServer.id,
+                                  rec.password,
+                                  "",
+                                );
                                 await loadAdminPasswords(adminServer);
                               }}
                             >
-                              Сброс устр.
+                              {t("unbindAllDevicesBtn")}
                             </button>
                           )}
                           <button
                             type="button"
                             className="btn btn-icon btn-danger"
-                            title="Удалить пароль"
+                            title={t("deletePassTooltip")}
                             onClick={async () => {
                               if (!adminServer) return;
-                              await api.servers.AdminDeletePassword(adminServer.id, rec.password);
+                              await api.servers.AdminDeletePassword(
+                                adminServer.id,
+                                rec.password,
+                              );
                               await loadAdminPasswords(adminServer);
                             }}
                           >
@@ -941,6 +984,7 @@ export function ServersPage({ lang, servers, onRefresh, onToast }: ServersPagePr
         onClose={() => setShareLinks(null)}
         title={shareTitle}
         links={shareLinks}
+        lang={lang}
       />
     </div>
   );

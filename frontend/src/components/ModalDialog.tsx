@@ -19,7 +19,7 @@ export function ModalDialog({
   onClose,
   title,
   wide = false,
-  closeLabel = "Закрыть",
+  closeLabel = "Close",
   children,
 }: ModalDialogProps) {
   const ref = useRef<HTMLDialogElement>(null);

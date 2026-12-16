@@ -146,6 +146,20 @@ func (s *AuthService) GetVKAuthState() VKAuthState {
 	}
 }
 
+func (s *AuthService) isRussian() bool {
+	if s.settings == nil {
+		return false
+	}
+	return s.settings.GetSettings().Language == "ru"
+}
+
+func (s *AuthService) pickTitle(en, ru string) string {
+	if s.isRussian() {
+		return ru
+	}
+	return en
+}
+
 // OpenVKLogin opens an interactive WebView2 window bound to app cookies so the user can sign into VK.
 func (s *AuthService) OpenVKLogin() error {
 	a := getApp()
@@ -165,7 +179,7 @@ func (s *AuthService) OpenVKLogin() error {
 
 	w := a.Window.NewWithOptions(application.WebviewWindowOptions{
 		Name:   "vk_login",
-		Title:  "Вход в аккаунт VK — BetterPWDTT",
+		Title:  s.pickTitle("VK Account Sign-In — BetterPWDTT", "Вход в аккаунт VK — BetterPWDTT"),
 		Width:  480,
 		Height: 700,
 		URL:    "https://id.vk.ru/",
@@ -270,7 +284,10 @@ func (s *AuthService) CancelPendingChallenges() {
 
 func (s *AuthService) HandleVkAnonDisabled() {
 	emitEvent("vk:anon_disabled", map[string]string{
-		"message": "VK отключил анонимный вход для звонков — переключитесь на VK Teams или аккаунт VK.",
+		"message": s.pickTitle(
+			"VK disabled anonymous call join — switch to VK Teams or VK Account auth.",
+			"VK отключил анонимный вход для звонков — переключитесь на VK Teams или аккаунт VK.",
+		),
 	})
 }
 
@@ -302,7 +319,7 @@ func (s *AuthService) HandleCaptchaChallenge(mode, redirectURI, _ string) {
 	showImmediately := mode == "manual" || mode == "selected"
 	w := a.Window.NewWithOptions(application.WebviewWindowOptions{
 		Name:   "vk_captcha",
-		Title:  "Проверка безопасности VK — BetterPWDTT",
+		Title:  s.pickTitle("VK Security Verification — BetterPWDTT", "Проверка безопасности VK — BetterPWDTT"),
 		Width:  440,
 		Height: 540,
 		Hidden: !showImmediately,
@@ -412,7 +429,7 @@ func (s *AuthService) HandleAccountAuthRequired(link string) {
 
 	w := a.Window.NewWithOptions(application.WebviewWindowOptions{
 		Name:   "vk_join",
-		Title:  "Подключение к звонку VK — BetterPWDTT",
+		Title:  s.pickTitle("Join VK Call — BetterPWDTT", "Подключение к звонку VK — BetterPWDTT"),
 		Width:  540,
 		Height: 720,
 		Hidden: true,

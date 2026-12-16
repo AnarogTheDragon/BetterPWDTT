@@ -1,6 +1,9 @@
-export function formatBytes(bytes: number): string {
-  if (!Number.isFinite(bytes) || bytes <= 0) return "0 Б";
-  const units = ["Б", "КБ", "МБ", "ГБ", "ТБ"];
+import type { Lang } from "./i18n";
+
+export function formatBytes(bytes: number, lang: Lang = "en"): string {
+  const units =
+    lang === "ru" ? ["Б", "КБ", "МБ", "ГБ", "ТБ"] : ["B", "KB", "MB", "GB", "TB"];
+  if (!Number.isFinite(bytes) || bytes <= 0) return `0 ${units[0]}`;
   let val = bytes;
   let idx = 0;
   while (val >= 1024 && idx < units.length - 1) {
@@ -10,9 +13,11 @@ export function formatBytes(bytes: number): string {
   return `${val >= 100 || idx === 0 ? val.toFixed(0) : val.toFixed(1)} ${units[idx]}`;
 }
 
-export function formatSpeed(bps: number): string {
-  if (!Number.isFinite(bps) || bps <= 0) return "0 КБ/с";
-  return `${formatBytes(bps)}/с`;
+export function formatSpeed(bps: number, lang: Lang = "en"): string {
+  const perSec = lang === "ru" ? "/с" : "/s";
+  const kbUnit = lang === "ru" ? "КБ" : "KB";
+  if (!Number.isFinite(bps) || bps <= 0) return `0 ${kbUnit}${perSec}`;
+  return `${formatBytes(bps, lang)}${perSec}`;
 }
 
 export function formatDuration(sinceUnixSec: number, nowSec: number): string {
@@ -24,10 +29,10 @@ export function formatDuration(sinceUnixSec: number, nowSec: number): string {
   return [h, m, s].map((v) => String(v).padStart(2, "0")).join(":");
 }
 
-export function formatTimestamp(unixSec: number): string {
+export function formatTimestamp(unixSec: number, lang: Lang = "en"): string {
   if (!unixSec || unixSec <= 0) return "—";
   try {
-    return new Date(unixSec * 1000).toLocaleString();
+    return new Date(unixSec * 1000).toLocaleString(lang === "ru" ? "ru-RU" : "en-US");
   } catch {
     return "—";
   }

@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { IconCheck, IconRoute, IconTestPipe } from "@tabler/icons-react";
 import { api, BypassBuildResult, Settings } from "../lib/api";
 import { Lang, useT } from "../lib/i18n";
@@ -22,6 +22,11 @@ export function BypassPage({
   const [preview, setPreview] = useState<BypassBuildResult | null>(null);
   const [testing, setTesting] = useState(false);
 
+  useEffect(() => {
+    setBypassMode(settings.bypassMode);
+    setBypassRules(settings.bypassRules);
+  }, [settings.bypassMode, settings.bypassRules]);
+
   const handleTest = async () => {
     setTesting(true);
     try {
@@ -38,7 +43,7 @@ export function BypassPage({
     e.preventDefault();
     try {
       await onUpdateSettings({ ...settings, bypassMode, bypassRules });
-      onToast("Правила маршрутизации сохранены");
+      onToast(t("bypassSavedToast"));
     } catch (err) {
       onToast(err instanceof Error ? err.message : String(err));
     }
@@ -49,19 +54,17 @@ export function BypassPage({
       <div className="page-header">
         <div>
           <h1 className="page-title">{t("navBypass")}</h1>
-          <p className="page-subtitle">
-            Раздельное туннелирование по IP, CIDR, IPv4-шаблонам и доменам (без .exe перехвата)
-          </p>
+          <p className="page-subtitle">{t("bypassSubtitle")}</p>
         </div>
       </div>
 
       <form className="card form-stack" onSubmit={handleSave}>
         <fieldset className="radio-group">
-          <legend>Режим маршрутизации трафика</legend>
+          <legend>{t("bypassModeLegend")}</legend>
           {[
-            { val: "all", label: "Весь трафик через VPN" },
-            { val: "exclude", label: "Обходить указанные адреса (Bypass / Напрямую)" },
-            { val: "whitelist", label: "Пускать через VPN только указанные (Whitelist)" },
+            { val: "all", label: t("bypassModeAll") },
+            { val: "exclude", label: t("bypassModeExclude") },
+            { val: "whitelist", label: t("bypassModeWhitelist") },
           ].map((opt) => (
             <label key={opt.val} className="radio-chip">
               <input
@@ -77,30 +80,28 @@ export function BypassPage({
         </fieldset>
 
         <div className="field">
-          <label htmlFor="bypass-rules-box">
-            Правила (по одному на строке; # для комментариев; макс. 100 правил / 400 IPv4 маршрутов)
-          </label>
+          <label htmlFor="bypass-rules-box">{t("bypassRulesLabel")}</label>
           <textarea
             id="bypass-rules-box"
             className="textarea"
             style={{ minBlockSize: 210 }}
             spellCheck={false}
-            placeholder={"# Локальные сети и сервисы\n192.168.*.*\n77.88.0.0/18\ngosuslugi.ru\n*.yandex.ru"}
+            placeholder={t("bypassRulesPlaceholder")}
             value={bypassRules}
             onChange={(e) => setBypassRules(e.target.value)}
           />
           <span className="field-hint">
-            <IconRoute size={13} /> Домены резолвятся при старте туннеля и автоматически обновляются каждые 20 минут.
+            <IconRoute size={13} /> {t("bypassRefreshHint")}
           </span>
         </div>
 
         <div className="row-actions" style={{ justifyContent: "space-between" }}>
           <button type="button" className="btn" disabled={testing} onClick={handleTest}>
             <IconTestPipe size={16} />
-            {testing ? "Резолв..." : "Проверить и резолвить"}
+            {testing ? t("bypassTestingLabel") : t("bypassTestBtn")}
           </button>
           <button type="submit" className="btn btn-primary">
-            <IconCheck size={16} /> Сохранить правила
+            <IconCheck size={16} /> {t("bypassSaveBtn")}
           </button>
         </div>
       </form>
@@ -108,16 +109,23 @@ export function BypassPage({
       {preview && (
         <div className="card">
           <div className="card-title">
-            <span>Предпросмотр маршрутов ({(preview.cidrs ?? []).length})</span>
-            {preview.truncated && <span className="badge warn">Ограничено 400 CIDR</span>}
+            <span>
+              {t("bypassPreviewTitle")} ({(preview.cidrs ?? []).length})
+            </span>
+            {preview.truncated && (
+              <span className="badge warn">{t("bypassTruncatedBadge")}</span>
+            )}
           </div>
           {preview.unresolved && preview.unresolved.length > 0 && (
             <div className="alert warn">
-              Не удалось резолвить: {preview.unresolved.join(", ")}
+              {t("bypassUnresolvedPrefix")} {preview.unresolved.join(", ")}
             </div>
           )}
-          <div className="mono" style={{ fontSize: 12.5, lineHeight: 1.6, wordBreak: "break-all" }}>
-            {(preview.cidrs ?? []).join(", ") || "Нет активных правил"}
+          <div
+            className="mono"
+            style={{ fontSize: 12.5, lineHeight: 1.6, wordBreak: "break-all" }}
+          >
+            {(preview.cidrs ?? []).join(", ") || t("bypassNoActiveRules")}
           </div>
         </div>
       )}

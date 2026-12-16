@@ -107,6 +107,9 @@ export function ProfilesPage({
   const [shareLinks, setShareLinks] = useState<ShareLinksResult | null>(null);
   const [shareTitle, setShareTitle] = useState("");
 
+  const displayGroupName = (g: ProfileGroup) =>
+    g.id === "default" ? t("defaultGroupName") : g.name;
+
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
     return profiles.filter((p) => {
@@ -120,7 +123,12 @@ export function ProfilesPage({
   }, [profiles, query, selectedGroup]);
 
   const openEditModal = (p?: Profile) => {
-    const item = p ? { ...p } : { ...emptyProfile(), groupId: selectedGroup !== "all" ? selectedGroup : "default" };
+    const item = p
+      ? { ...p }
+      : {
+          ...emptyProfile(),
+          groupId: selectedGroup !== "all" ? selectedGroup : "default",
+        };
     setDraft(item);
     setHashesText((item.hashes ?? []).join("\n"));
     setShowPass(false);
@@ -138,7 +146,7 @@ export function ProfilesPage({
       await api.profiles.SaveProfile({ ...draft, hashes });
       setEditOpen(false);
       await onRefresh();
-      onToast("Профиль сохранён");
+      onToast(t("profileSavedToast"));
     } catch (err) {
       onToast(err instanceof Error ? err.message : String(err));
     } finally {
@@ -150,7 +158,7 @@ export function ProfilesPage({
     try {
       await api.profiles.DeleteProfile(p.id);
       await onRefresh();
-      onToast(`Удалён профиль: ${p.name}`);
+      onToast(`${t("profileDeletedToast")}: ${p.name}`);
     } catch (err) {
       onToast(err instanceof Error ? err.message : String(err));
     }
@@ -172,7 +180,7 @@ export function ProfilesPage({
     try {
       await api.diagnostics.PingAllProfiles();
       await onRefresh();
-      onToast("Замер задержек завершён");
+      onToast(t("pingAllDone"));
     } catch (err) {
       onToast(err instanceof Error ? err.message : String(err));
     } finally {
@@ -187,7 +195,7 @@ export function ProfilesPage({
         api.profiles.ExportProfileWDTT(p.id, 56001, 1080),
         api.profiles.ExportProfileConfJSON(p.id),
       ]);
-      setShareTitle(`Экспорт · ${p.name}`);
+      setShareTitle(`${t("exportPrefix")} · ${p.name}`);
       setShareLinks({ qwdttUri, wdttUri, confJson });
     } catch (err) {
       onToast(err instanceof Error ? err.message : String(err));
@@ -203,11 +211,11 @@ export function ProfilesPage({
     try {
       if (sub) {
         const res = await api.profiles.ImportSubscription(sub, subName.trim());
-        onToast(`Подписка: +${res.added} / обновлено ${res.updated}`);
+        onToast(`${t("subscriptionsTitle")}: +${res.added} / ${res.updated}`);
       } else {
         const gid = selectedGroup !== "all" ? selectedGroup : "default";
         const res = await api.profiles.ParseAndImportURI(raw, gid);
-        onToast(`Импортировано: +${res.added} / обновлено ${res.updated}`);
+        onToast(`+${res.added} / ${res.updated}`);
       }
       setImportPayload("");
       setSubUrl("");
@@ -246,13 +254,11 @@ export function ProfilesPage({
       <div className="page-header">
         <div>
           <h1 className="page-title">{t("navProfiles")}</h1>
-          <p className="page-subtitle">
-            Профили, группы, подписки qwdtt://, wdtt:// и .conf JSON
-          </p>
+          <p className="page-subtitle">{t("profilesSubtitle")}</p>
         </div>
         <div className="row-actions">
           <button type="button" className="btn" onClick={() => setGroupOpen(true)}>
-            <IconFolderPlus size={16} /> Группа
+            <IconFolderPlus size={16} /> {t("groupBtn")}
           </button>
           <button type="button" className="btn" onClick={() => setImportOpen(true)}>
             <IconClipboardPlus size={16} /> {t("importLink")}
@@ -264,10 +270,10 @@ export function ProfilesPage({
             onClick={handlePingAll}
           >
             <IconActivity size={16} />
-            {pingingAll ? "Пинг..." : "Пинг всех"}
+            {pingingAll ? t("pingingLabel") : t("pingAllBtn")}
           </button>
           <button type="button" className="btn btn-primary" onClick={() => openEditModal()}>
-            <IconPlus size={16} /> Новый профиль
+            <IconPlus size={16} /> {t("newProfileBtn")}
           </button>
         </div>
       </div>
@@ -288,7 +294,7 @@ export function ProfilesPage({
               className={`btn ${selectedGroup === "all" ? "btn-primary" : ""}`}
               onClick={() => setSelectedGroup("all")}
             >
-              Все ({profiles.length})
+              {t("allGroupFilter")} ({profiles.length})
             </button>
             {groups.map((g) => (
               <button
@@ -297,7 +303,7 @@ export function ProfilesPage({
                 className={`btn ${selectedGroup === g.id ? "btn-primary" : ""}`}
                 onClick={() => setSelectedGroup(g.id)}
               >
-                {g.name}
+                {displayGroupName(g)}
               </button>
             ))}
           </div>
@@ -308,8 +314,8 @@ export function ProfilesPage({
               <input
                 type="search"
                 className="input"
-                aria-label="Поиск профиля"
-                placeholder="Поиск по названию или IP..."
+                aria-label={t("searchProfileAria")}
+                placeholder={t("searchProfilePlaceholder")}
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
               />
@@ -321,7 +327,9 @@ export function ProfilesPage({
       {subscriptions.length > 0 && (
         <div className="card">
           <div className="card-title">
-            <span>Подписки ({subscriptions.length})</span>
+            <span>
+              {t("subscriptionsTitle")} ({subscriptions.length})
+            </span>
           </div>
           <div className="row-actions" style={{ justifyContent: "space-between" }}>
             {subscriptions.map((sub) => (
@@ -338,20 +346,23 @@ export function ProfilesPage({
               >
                 <div style={{ minInlineSize: 0 }}>
                   <div style={{ fontWeight: 600 }}>{sub.name}</div>
-                  <div className="field-hint mono" style={{ overflow: "hidden", textOverflow: "ellipsis" }}>
-                    {sub.url} · {sub.profileCount} проф. · {formatTimestamp(sub.updatedAt)}
+                  <div
+                    className="field-hint mono"
+                    style={{ overflow: "hidden", textOverflow: "ellipsis" }}
+                  >
+                    {sub.url} · {sub.profileCount} · {formatTimestamp(sub.updatedAt, lang)}
                   </div>
                 </div>
                 <div className="row-actions">
                   <button
                     type="button"
                     className="btn btn-icon"
-                    title="Обновить подписку"
+                    title={t("refreshSubTooltip")}
                     onClick={async () => {
                       try {
                         const r = await api.profiles.RefreshSubscription(sub.id);
                         await onRefresh();
-                        onToast(`Обновлено: +${r.added} / ${r.updated}`);
+                        onToast(`+${r.added} / ${r.updated}`);
                       } catch (err) {
                         onToast(err instanceof Error ? err.message : String(err));
                       }
@@ -362,7 +373,7 @@ export function ProfilesPage({
                   <button
                     type="button"
                     className="btn btn-icon btn-danger"
-                    title="Удалить подписку"
+                    title={t("deleteSubTooltip")}
                     onClick={async () => {
                       await api.profiles.DeleteSubscription(sub.id);
                       await onRefresh();
@@ -379,19 +390,17 @@ export function ProfilesPage({
 
       <div className="card">
         {filtered.length === 0 ? (
-          <p style={{ color: "var(--text-muted)", margin: 0 }}>
-            Профили не найдены. Нажмите <b>Импорт ссылки / JSON</b> или создайте профиль вручную.
-          </p>
+          <p style={{ color: "var(--text-muted)", margin: 0 }}>{t("profilesEmpty")}</p>
         ) : (
           <div className="table-wrapper">
             <table className="data-table">
               <thead>
                 <tr>
-                  <th>Профиль</th>
-                  <th>Сервер</th>
-                  <th>Порты / Потоки</th>
-                  <th>Пинг</th>
-                  <th>Действия</th>
+                  <th>{t("colProfile")}</th>
+                  <th>{t("colServer")}</th>
+                  <th>{t("colPortsWorkers")}</th>
+                  <th>{t("colPing")}</th>
+                  <th>{t("colActions")}</th>
                 </tr>
               </thead>
               <tbody>
@@ -408,37 +417,41 @@ export function ProfilesPage({
                             <div style={{ fontWeight: 600 }}>
                               {p.name}{" "}
                               {isConnectedProfile ? (
-                                <span className="badge ok">Подключён</span>
+                                <span className="badge ok">{t("badgeConnected")}</span>
                               ) : isActive ? (
-                                <span className="badge accent">Активный</span>
+                                <span className="badge accent">{t("badgeActive")}</span>
                               ) : null}
                             </div>
                             <div className="field-hint">
                               {(p.hashes ?? []).length > 0
-                                ? `${(p.hashes ?? []).length} VK хеш(ей)`
-                                : "VK Teams / Без хеша"}
+                                ? `${(p.hashes ?? []).length} ${t("hashesCountSuffix")}`
+                                : t("teamsNoHashHint")}
                             </div>
                           </div>
                         </div>
                       </th>
-                      <td data-label="Сервер" className="mono">
+                      <td data-label={t("colServer")} className="mono">
                         {p.serverAddr}
                       </td>
-                      <td data-label="Порты / Потоки">
-                        <span className="badge">{p.workers} поток(а)</span>{" "}
-                        {p.directPort > 0 && <span className="badge">Direct:{p.directPort}</span>}{" "}
+                      <td data-label={t("colPortsWorkers")}>
+                        <span className="badge">
+                          {p.workers} {t("workerUnit")}
+                        </span>{" "}
+                        {p.directPort > 0 && (
+                          <span className="badge">Direct:{p.directPort}</span>
+                        )}{" "}
                         {p.rawPort > 0 && <span className="badge">Raw:{p.rawPort}</span>}
                       </td>
-                      <td data-label="Пинг">
+                      <td data-label={t("colPing")}>
                         {p.lastLatencyMs > 0 ? (
-                          <span className="badge ok">{p.lastLatencyMs} мс</span>
+                          <span className="badge ok">{p.lastLatencyMs} ms</span>
                         ) : p.lastLatencyMs < 0 ? (
-                          <span className="badge err">ошибка</span>
+                          <span className="badge err">{t("pingErrBadge")}</span>
                         ) : (
                           <span className="badge">—</span>
                         )}
                       </td>
-                      <td data-label="Действия">
+                      <td data-label={t("colActions")}>
                         <div className="row-actions">
                           <button
                             type="button"
@@ -448,12 +461,12 @@ export function ProfilesPage({
                               await api.tunnel.Connect(p.id);
                             }}
                           >
-                            <IconCheck size={15} /> Подкл.
+                            <IconCheck size={15} /> {t("quickConnectBtn")}
                           </button>
                           <button
                             type="button"
                             className="btn btn-icon"
-                            title="Поделиться / QR"
+                            title={t("shareQrTooltip")}
                             onClick={() => handleShareProfile(p)}
                           >
                             <IconQrcode size={15} />
@@ -461,7 +474,7 @@ export function ProfilesPage({
                           <button
                             type="button"
                             className="btn btn-icon"
-                            title="Редактировать"
+                            title={t("editBtn")}
                             onClick={() => openEditModal(p)}
                           >
                             <IconEdit size={15} />
@@ -469,7 +482,7 @@ export function ProfilesPage({
                           <button
                             type="button"
                             className="btn btn-icon"
-                            title="Выше"
+                            title={t("moveUpTooltip")}
                             onClick={() => handleMove(p.id, -1)}
                           >
                             <IconArrowUp size={15} />
@@ -477,7 +490,7 @@ export function ProfilesPage({
                           <button
                             type="button"
                             className="btn btn-icon"
-                            title="Ниже"
+                            title={t("moveDownTooltip")}
                             onClick={() => handleMove(p.id, 1)}
                           >
                             <IconArrowDown size={15} />
@@ -485,7 +498,7 @@ export function ProfilesPage({
                           <button
                             type="button"
                             className="btn btn-icon btn-danger"
-                            title="Удалить"
+                            title={t("deleteBtn")}
                             onClick={() => handleDeleteProfile(p)}
                           >
                             <IconTrash size={15} />
@@ -505,12 +518,17 @@ export function ProfilesPage({
       <ModalDialog
         open={editOpen}
         onClose={() => setEditOpen(false)}
-        title={draft.id ? `Редактировать · ${draft.name}` : "Новый профиль"}
+        closeLabel={t("closeBtn")}
+        title={
+          draft.id
+            ? `${t("modalEditProfileTitle")} · ${draft.name}`
+            : t("modalNewProfileTitle")
+        }
       >
         <form className="form-stack" onSubmit={handleSaveProfile}>
           <div className="grid-2">
             <div className="field">
-              <label htmlFor="prof-name">Название</label>
+              <label htmlFor="prof-name">{t("profNameLabel")}</label>
               <input
                 id="prof-name"
                 className="input"
@@ -520,7 +538,7 @@ export function ProfilesPage({
               />
             </div>
             <div className="field">
-              <label htmlFor="prof-group">Группа</label>
+              <label htmlFor="prof-group">{t("profGroupLabel")}</label>
               <select
                 id="prof-group"
                 className="select"
@@ -529,7 +547,7 @@ export function ProfilesPage({
               >
                 {groups.map((g) => (
                   <option key={g.id} value={g.id}>
-                    {g.name}
+                    {displayGroupName(g)}
                   </option>
                 ))}
               </select>
@@ -537,7 +555,7 @@ export function ProfilesPage({
           </div>
 
           <div className="field">
-            <label htmlFor="prof-addr">Адрес сервера (IP:порт DTLS)</label>
+            <label htmlFor="prof-addr">{t("profAddrLabel")}</label>
             <input
               id="prof-addr"
               className="input mono"
@@ -551,7 +569,7 @@ export function ProfilesPage({
           </div>
 
           <div className="field">
-            <label htmlFor="prof-pass">Пароль подключения</label>
+            <label htmlFor="prof-pass">{t("profPassLabel")}</label>
             <div className="input-with-toggle">
               <input
                 id="prof-pass"
@@ -565,7 +583,7 @@ export function ProfilesPage({
                 type="button"
                 className="btn btn-icon"
                 aria-pressed={showPass}
-                aria-label="Показать пароль"
+                aria-label={t("showPassAria")}
                 onClick={() => setShowPass(!showPass)}
               >
                 {showPass ? <IconEyeOff size={16} /> : <IconEye size={16} />}
@@ -574,11 +592,11 @@ export function ProfilesPage({
           </div>
 
           <div className="field">
-            <label htmlFor="prof-hashes">VK хеши звонков (через запятую или с новой строки)</label>
+            <label htmlFor="prof-hashes">{t("profHashesLabel")}</label>
             <textarea
               id="prof-hashes"
               className="textarea"
-              placeholder="Для VK Teams можно оставить пустым"
+              placeholder={t("profHashesPlaceholder")}
               spellCheck={false}
               value={hashesText}
               onChange={(e) => setHashesText(e.target.value)}
@@ -587,7 +605,7 @@ export function ProfilesPage({
 
           <div className="grid-3">
             <div className="field">
-              <label htmlFor="prof-workers">Потоков</label>
+              <label htmlFor="prof-workers">{t("profWorkersLabel")}</label>
               <input
                 id="prof-workers"
                 type="number"
@@ -601,7 +619,7 @@ export function ProfilesPage({
               />
             </div>
             <div className="field">
-              <label htmlFor="prof-direct">Direct порт (0 = выкл.)</label>
+              <label htmlFor="prof-direct">{t("profDirectLabel")}</label>
               <input
                 id="prof-direct"
                 type="number"
@@ -615,7 +633,7 @@ export function ProfilesPage({
               />
             </div>
             <div className="field">
-              <label htmlFor="prof-raw">Raw порт (0 = выкл.)</label>
+              <label htmlFor="prof-raw">{t("profRawLabel")}</label>
               <input
                 id="prof-raw"
                 type="number"
@@ -632,7 +650,7 @@ export function ProfilesPage({
 
           <div className="grid-2">
             <div className="field">
-              <label htmlFor="prof-dk">Ключ диагностики (dk=)</label>
+              <label htmlFor="prof-dk">{t("profDiagKeyLabel")}</label>
               <input
                 id="prof-dk"
                 className="input mono"
@@ -642,7 +660,7 @@ export function ProfilesPage({
               />
             </div>
             <div className="field">
-              <label htmlFor="prof-mode-ovr">Режим профиля</label>
+              <label htmlFor="prof-mode-ovr">{t("profModeOvrLabel")}</label>
               <select
                 id="prof-mode-ovr"
                 className="select"
@@ -651,10 +669,10 @@ export function ProfilesPage({
                   setDraft({ ...draft, modeOverride: e.target.value })
                 }
               >
-                <option value="">Из глобальных настроек</option>
-                <option value="vpn">VPN (WireGuard)</option>
-                <option value="rawtun">Raw-IP TUN</option>
-                <option value="socks">SOCKS5</option>
+                <option value="">{t("profModeGlobal")}</option>
+                <option value="vpn">{t("modeVpn")}</option>
+                <option value="rawtun">{t("modeRaw")}</option>
+                <option value="socks">{t("modeSocks")}</option>
               </select>
             </div>
           </div>
@@ -664,7 +682,7 @@ export function ProfilesPage({
               {t("cancelBtn")}
             </button>
             <button type="submit" className="btn btn-primary" disabled={saving}>
-              {saving ? "Сохранение..." : t("saveBtn")}
+              {saving ? t("savingLabel") : t("saveBtn")}
             </button>
           </div>
         </form>
@@ -674,11 +692,12 @@ export function ProfilesPage({
       <ModalDialog
         open={importOpen}
         onClose={() => setImportOpen(false)}
-        title="Импорт ссылок qwdtt:// / wdtt:// / Подписки"
+        closeLabel={t("closeBtn")}
+        title={t("importModalTitle")}
       >
         <form className="form-stack" onSubmit={handleImportSubmit}>
           <div className="field">
-            <label htmlFor="imp-text">Вставьте ссылку qwdtt://, wdtt://, JSON или Base64</label>
+            <label htmlFor="imp-text">{t("importTextLabel")}</label>
             <textarea
               id="imp-text"
               className="textarea"
@@ -692,12 +711,12 @@ export function ProfilesPage({
           <div className="card" style={{ padding: 12 }}>
             <div className="card-title" style={{ marginBottom: 8 }}>
               <span>
-                <IconLink size={15} /> Или URL подписки HTTP/HTTPS
+                <IconLink size={15} /> {t("importSubSectionTitle")}
               </span>
             </div>
             <div className="grid-2">
               <div className="field">
-                <label htmlFor="imp-sub-url">URL подписки</label>
+                <label htmlFor="imp-sub-url">{t("importSubUrlLabel")}</label>
                 <input
                   id="imp-sub-url"
                   className="input mono"
@@ -708,11 +727,11 @@ export function ProfilesPage({
                 />
               </div>
               <div className="field">
-                <label htmlFor="imp-sub-name">Имя группы подписки</label>
+                <label htmlFor="imp-sub-name">{t("importSubNameLabel")}</label>
                 <input
                   id="imp-sub-name"
                   className="input"
-                  placeholder="Моя подписка"
+                  placeholder={t("importSubNamePlaceholder")}
                   value={subName}
                   onChange={(e) => setSubName(e.target.value)}
                 />
@@ -725,7 +744,7 @@ export function ProfilesPage({
               {t("cancelBtn")}
             </button>
             <button type="submit" className="btn btn-primary" disabled={importing}>
-              {importing ? "Импорт..." : "Импортировать"}
+              {importing ? t("importingLabel") : t("importBtn")}
             </button>
           </div>
         </form>
@@ -735,11 +754,12 @@ export function ProfilesPage({
       <ModalDialog
         open={groupOpen}
         onClose={() => setGroupOpen(false)}
-        title="Новая группа профилей"
+        closeLabel={t("closeBtn")}
+        title={t("newGroupModalTitle")}
       >
         <form className="form-stack" onSubmit={handleCreateGroup}>
           <div className="field">
-            <label htmlFor="grp-name">Название группы</label>
+            <label htmlFor="grp-name">{t("newGroupNameLabel")}</label>
             <input
               id="grp-name"
               className="input"
@@ -754,7 +774,7 @@ export function ProfilesPage({
               {t("cancelBtn")}
             </button>
             <button type="submit" className="btn btn-primary">
-              Создать
+              {t("createBtn")}
             </button>
           </div>
         </form>
@@ -765,6 +785,7 @@ export function ProfilesPage({
         onClose={() => setShareLinks(null)}
         title={shareTitle}
         links={shareLinks}
+        lang={lang}
       />
     </div>
   );

@@ -248,3 +248,106 @@ func TestTrustedVKOriginValidation(t *testing.T) {
 		t.Fatalf("unexpected ConfigDir: %s", ConfigDir())
 	}
 }
+
+func TestSettingsDefaultEnglishAndValidation(t *testing.T) {
+	setupTempAppData(t)
+	svc := NewSettingsService()
+	st := svc.GetSettings()
+	if st.Language != "en" {
+		t.Fatalf("expected default language 'en', got %q", st.Language)
+	}
+
+	// Impossible / invalid settings must be rejected without mutating disk
+	badCases := []func(Settings) Settings{
+		func(s Settings) Settings { s.Workers = 0; return s },
+		func(s Settings) Settings { s.Workers = 999; return s },
+		func(s Settings) Settings { s.DefaultDirectPort = 70000; return s },
+		func(s Settings) Settings { s.DefaultDirectPort = 56004; s.DefaultRawPort = 56004; return s },
+		func(s Settings) Settings { s.SocksAddr = "not-a-host-port"; return s },
+		func(s Settings) Settings { s.SocksAuth = true; s.SocksUser = ""; s.SocksPass = ""; return s },
+		func(s Settings) Settings { s.GoDNS = "http://insecure-doh.example"; return s },
+		func(s Settings) Settings { s.CustomDNS = "999.999.1.1"; return s },
+		func(s Settings) Settings { s.TurnPort = "99999"; return s },
+		func(s Settings) Settings { s.UpdateRepo = "bad slug with spaces"; return s },
+	}
+	for i, mutate := range badCases {
+		invalid := mutate(st)
+		if _, err := svc.SaveSettings(invalid); err == nil {
+			t.Fatalf("case %d: expected validation error, got nil", i)
+		}
+	}
+	if cur := svc.GetSettings(); cur.Workers != 1 || cur.SocksAddr != "127.0.0.1:1080" {
+		t.Fatalf("failed validation mutated stored settings: %+v", cur)
+	}
+}
+
+func TestSettingsCorruptRecoveryAndBackup(t *testing.T) {
+	setupTempAppData(t)
+
+	// 1) Save valid non-default settings (creates settings.json, .sha256, and .bak)
+	svc1 := NewSettingsService()
+	st := svc1.GetSettings()
+	st.Workers = 6
+	st.Theme = "light"
+	if _, err := svc1.SaveSettings(st); err != nil {
+		t.Fatalf("SaveSettings: %v", err)
+	}
+	svc1.MarkStartupHealthy()
+
+	// 2) Corrupt settings.json with truncated invalid JSON -> should quarantine and restore from backup
+	if err := os.WriteFile(settingsFilePath(), []byte(`{"theme":"dark","workers":`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	svc2 := NewSettingsService()
+	recovered := svc2.GetSettings()
+	if recovered.Workers != 6 || recovered.Theme != "light" {
+		t.Fatalf("expected backup values restored (workers=6, theme=light), got %+v", recovered)
+	}
+	if warn := svc2.ConsumeRecoveryWarning(); warn == "" {
+		t.Fatal("expected non-empty recovery warning after corrupt settings.json")
+	}
+	matches, _ := filepath.Glob(settingsFilePath() + ".corrupt.*")
+	if len(matches) == 0 {
+		t.Fatal("expected damaged settings.json to be quarantined")
+	}
+
+	// 3) Corrupt BOTH settings.json and .bak with impossible out-of-range values -> safe defaults & no crash
+	badJSON := `{"language":"xx","workers":-500,"defaultDirectPort":99999,"defaultRawPort":99999,"socksAddr":"bad","socksAuth":true,"goDns":"???","customDns":"abc"}`
+	_ = os.WriteFile(settingsFilePath(), []byte(badJSON), 0o600)
+	_ = os.WriteFile(settingsBackupPath(), []byte("not json"), 0o600)
+	_ = os.WriteFile(settingsChecksumPath(), []byte("deadbeef"), 0o600)
+
+	svc3 := NewSettingsService()
+	safe := svc3.GetSettings()
+	if err := ValidateSettings(safe); err != nil {
+		t.Fatalf("recovered defaults still failed validation: %v", err)
+	}
+	if safe.Language != "en" || safe.Workers != 1 || safe.SocksAddr != "127.0.0.1:1080" || safe.SocksAuth {
+		t.Fatalf("unexpected sanitized settings: %+v", safe)
+	}
+}
+
+func TestSettingsCrashLoopDisablesAutoConnect(t *testing.T) {
+	setupTempAppData(t)
+	svc1 := NewSettingsService()
+	st := svc1.GetSettings()
+	st.AutoConnect = true
+	if _, err := svc1.SaveSettings(st); err != nil {
+		t.Fatal(err)
+	}
+	svc1.MarkStartupHealthy()
+
+	// Simulate 2 crashed launches (never calling MarkStartupHealthy)
+	_ = NewSettingsService().GetSettings()
+	_ = NewSettingsService().GetSettings()
+
+	// 3rd launch should detect pendingCount >= 2 and disable AutoConnect automatically
+	svc3 := NewSettingsService()
+	guarded := svc3.GetSettings()
+	if guarded.AutoConnect {
+		t.Fatal("expected AutoConnect to be disabled after repeated crashes")
+	}
+	if warn := svc3.ConsumeRecoveryWarning(); !strings.Contains(strings.ToLower(warn), "auto-connect") {
+		t.Fatalf("expected crash-loop warning, got %q", warn)
+	}
+}

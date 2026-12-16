@@ -226,7 +226,7 @@ export interface Settings {
     "theme": string;
 
     /**
-     * "ru" | "en"
+     * "en" | "ru"
      */
     "language": string;
 
@@ -298,7 +298,7 @@ export interface Settings {
     "captchaMode": string;
 
     /**
-     * default workers per hash (0 = profile/auto)
+     * default workers per hash (1..64)
      */
     "workers": number;
     "accountPerHash": number;
@@ -314,7 +314,7 @@ export interface Settings {
     "dnsFallback": string[] | null;
 
     /**
-     * optional comma-separated DNS for Wintun adapter
+     * optional comma-separated IPv4 DNS for Wintun adapter
      */
     "customDns": string;
     "socksAddr": string;

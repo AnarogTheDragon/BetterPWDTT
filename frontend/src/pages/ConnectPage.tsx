@@ -99,9 +99,9 @@ export function ConnectPage({
     try {
       const res = await api.diagnostics.PingProfile(activeProfile.id);
       if (res.latencyMs >= 0) {
-        onToast(`${activeProfile.name}: ${res.latencyMs} мс`);
+        onToast(`${activeProfile.name}: ${res.latencyMs} ms`);
       } else {
-        onToast(res.error || "Пинг не прошёл");
+        onToast(res.error || t("pingFailed"));
       }
     } catch (err) {
       onToast(err instanceof Error ? err.message : String(err));
@@ -132,7 +132,7 @@ export function ConnectPage({
     try {
       const res = await api.profiles.UnbindProfileSelfDevice(activeProfile.id);
       setQuotaData(res);
-      onToast("Текущее устройство откреплено на сервере");
+      onToast(t("quotaUnboundToast"));
     } catch (err) {
       setQuotaErr(err instanceof Error ? err.message : String(err));
     } finally {
@@ -169,7 +169,7 @@ export function ConnectPage({
               onClick={handlePingActive}
             >
               <IconActivity size={16} />
-              {pinging ? "..." : t("pingLatency")}
+              {pinging ? t("checkingLabel") : t("pingLatency")}
             </button>
           )}
         </div>
@@ -180,9 +180,7 @@ export function ConnectPage({
           <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
             <IconAlertTriangle size={18} />
             <span>
-              {vkAuth.captchaPending
-                ? "Требуется проверка капчи VK — окно можно открыть вручную."
-                : "Ожидание подтверждения входа/звонка в окне VK."}
+              {vkAuth.captchaPending ? t("captchaAlertText") : t("joinAlertText")}
             </span>
           </div>
           <div className="row-actions">
@@ -245,7 +243,7 @@ export function ConnectPage({
                     profiles.map((p) => (
                       <option key={p.id} value={p.id}>
                         {p.name} — {p.serverAddr}
-                        {p.lastLatencyMs > 0 ? ` (${p.lastLatencyMs} мс)` : ""}
+                        {p.lastLatencyMs > 0 ? ` (${p.lastLatencyMs} ms)` : ""}
                       </option>
                     ))
                   )}
@@ -254,7 +252,7 @@ export function ConnectPage({
                   <button
                     type="button"
                     className="btn"
-                    title="Лимиты и привязка устройства на сервере"
+                    title={t("checkQuotaTooltip")}
                     onClick={handleLoadQuota}
                   >
                     <IconDevices size={16} />
@@ -265,11 +263,11 @@ export function ConnectPage({
 
             <div className="grid-2">
               <fieldset className="radio-group" disabled={isBusy}>
-                <legend>Режим туннеля</legend>
+                <legend>{t("tunnelModeLegend")}</legend>
                 {[
-                  { val: "vpn", label: "WireGuard" },
-                  { val: "rawtun", label: "Raw-IP" },
-                  { val: "socks", label: "SOCKS5" },
+                  { val: "vpn", label: t("tunnelModeVpn") },
+                  { val: "rawtun", label: t("tunnelModeRaw") },
+                  { val: "socks", label: t("tunnelModeSocks") },
                 ].map((m) => (
                   <label key={m.val} className="radio-chip">
                     <input
@@ -285,11 +283,11 @@ export function ConnectPage({
               </fieldset>
 
               <fieldset className="radio-group" disabled={isBusy}>
-                <legend>Авторизация VK</legend>
+                <legend>{t("vkAuthLegend")}</legend>
                 {[
-                  { val: "teams", label: "Teams" },
-                  { val: "anonymous", label: "Ссылки" },
-                  { val: "account", label: "Аккаунт" },
+                  { val: "teams", label: t("authTeamsShort") },
+                  { val: "anonymous", label: t("authAnonShort") },
+                  { val: "account", label: t("authAccountShort") },
                 ].map((a) => (
                   <label key={a.val} className="radio-chip">
                     <input
@@ -315,7 +313,7 @@ export function ConnectPage({
                     onUpdateSettings({ ...settings, noDtls: e.target.checked })
                   }
                 />
-                <span>Direct No-DTLS (быстрее, UDP без handshake)</span>
+                <span>{t("directNoDtlsLabel")}</span>
               </label>
               <label className="checkbox-row">
                 <input
@@ -329,7 +327,7 @@ export function ConnectPage({
                     })
                   }
                 />
-                <span>TURN TCP</span>
+                <span>{t("turnTcpLabel")}</span>
               </label>
             </div>
           </div>
@@ -341,21 +339,22 @@ export function ConnectPage({
           <div className="stat-tile">
             <div className="stat-label">{t("speedDown")}</div>
             <div className="stat-value">
-              {formatSpeed(tunnel.downBps)}{" "}
-              <span className="field-hint">({formatBytes(tunnel.bytesDown)})</span>
+              {formatSpeed(tunnel.downBps, lang)}{" "}
+              <span className="field-hint">({formatBytes(tunnel.bytesDown, lang)})</span>
             </div>
           </div>
           <div className="stat-tile">
             <div className="stat-label">{t("speedUp")}</div>
             <div className="stat-value">
-              {formatSpeed(tunnel.upBps)}{" "}
-              <span className="field-hint">({formatBytes(tunnel.bytesUp)})</span>
+              {formatSpeed(tunnel.upBps, lang)}{" "}
+              <span className="field-hint">({formatBytes(tunnel.bytesUp, lang)})</span>
             </div>
           </div>
           <div className="stat-tile">
             <div className="stat-label">{t("workers")}</div>
             <div className="stat-value">
-              {tunnel.activeWorkers} <span className="field-hint">актив.</span>
+              {tunnel.activeWorkers}{" "}
+              <span className="field-hint">{t("workersActiveSuffix")}</span>
             </div>
           </div>
           <div className="stat-tile">
@@ -375,14 +374,14 @@ export function ConnectPage({
           >
             <IconShieldCheck size={15} />
             <span>
-              Обфускация: <b>{settings.obfsMode.toUpperCase()}</b> · DNS:{" "}
-              <b>{settings.goDns}</b> · Маршруты:{" "}
+              {t("obfsShort")}: <b>{settings.obfsMode.toUpperCase()}</b> · {t("dnsShort")}:{" "}
+              <b>{settings.goDns}</b> · {t("routesShort")}:{" "}
               <b>
                 {settings.bypassMode === "all"
-                  ? "Весь трафик"
+                  ? t("routeAllShort")
                   : settings.bypassMode === "exclude"
-                    ? "Исключения (Bypass)"
-                    : "Белый список"}
+                    ? t("routeExcludeShort")
+                    : t("routeWhitelistShort")}
               </b>
             </span>
             {settings.mode === "socks" && (
@@ -397,43 +396,42 @@ export function ConnectPage({
       <ModalDialog
         open={quotaOpen}
         onClose={() => setQuotaOpen(false)}
-        title={`Статус доступа · ${activeProfile?.name ?? ""}`}
+        closeLabel={t("closeBtn")}
+        title={`${t("quotaTitlePrefix")} · ${activeProfile?.name ?? ""}`}
       >
         {quotaLoading ? (
-          <p>Запрос к серверу...</p>
+          <p>{t("quotaLoading")}</p>
         ) : quotaErr ? (
           <div className="form-stack">
             <div className="alert err">{quotaErr}</div>
             <button type="button" className="btn" onClick={handleLoadQuota}>
-              <IconRefresh size={15} /> Повторить
+              <IconRefresh size={15} /> {t("retryBtn")}
             </button>
           </div>
         ) : quotaData ? (
           <div className="form-stack">
             <div className="grid-2">
               <div className="stat-tile">
-                <div className="stat-label">Устройства</div>
+                <div className="stat-label">{t("quotaDevices")}</div>
                 <div className="stat-value">
                   {quotaData.boundDevices} / {quotaData.maxDevices}
                 </div>
               </div>
               <div className="stat-tile">
-                <div className="stat-label">Сейчас онлайн</div>
+                <div className="stat-label">{t("quotaOnline")}</div>
                 <div className="stat-value">{quotaData.activeDevices}</div>
               </div>
             </div>
             <div className="stat-tile">
-              <div className="stat-label">Срок действия</div>
+              <div className="stat-label">{t("quotaExpires")}</div>
               <div className="stat-value" style={{ fontSize: 14 }}>
-                {formatTimestamp(quotaData.expiresAt)}
+                {formatTimestamp(quotaData.expiresAt, lang)}
               </div>
             </div>
             <div className="row-actions" style={{ justifyContent: "space-between" }}>
               <span className={`badge ${quotaData.isCurrentBound ? "ok" : ""}`}>
                 <IconCheck size={13} />
-                {quotaData.isCurrentBound
-                  ? "Это устройство привязано"
-                  : "Это устройство не привязано"}
+                {quotaData.isCurrentBound ? t("quotaBound") : t("quotaUnbound")}
               </span>
               {quotaData.isCurrentBound && (
                 <button
@@ -441,7 +439,7 @@ export function ConnectPage({
                   className="btn btn-danger"
                   onClick={handleSelfUnbind}
                 >
-                  Открепить это устройство
+                  {t("quotaUnbindBtn")}
                 </button>
               )}
             </div>

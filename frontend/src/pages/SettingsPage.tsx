@@ -1,11 +1,13 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import {
+  IconAlertCircle,
   IconCheck,
   IconFolderOpen,
   IconLink,
   IconLogin,
   IconLogout,
   IconRefresh,
+  IconRestore,
   IconShieldCheck,
 } from "@tabler/icons-react";
 import {
@@ -23,8 +25,62 @@ interface SettingsPageProps {
   appInfo: AppInfo | null;
   vkAuth: VKAuthState;
   onUpdateSettings: (next: Settings) => Promise<void>;
+  onResetSettings: () => Promise<void>;
   onRefreshAppInfo: () => Promise<void>;
   onToast: (msg: string) => void;
+}
+
+type FieldErrors = Partial<
+  Record<
+    | "workers"
+    | "accountPerHash"
+    | "defaultDirectPort"
+    | "defaultRawPort"
+    | "socksAddr"
+    | "socksAuth"
+    | "goDns"
+    | "customDns"
+    | "turnPort"
+    | "updateRepo",
+    string
+  >
+>;
+
+const ALLOWED_DNS_PRESETS = new Set([
+  "yandex",
+  "cloudflare",
+  "google",
+  "adguard",
+  "quad9",
+  "system",
+]);
+
+const IPV4_RE = /^(?:(?:25[0-5]|2[0-4]\d|1?\d?\d)\.){3}(?:25[0-5]|2[0-4]\d|1?\d?\d)$/;
+const GITHUB_SLUG_RE = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
+
+function isValidHostPortStr(raw: string): boolean {
+  const s = raw.trim();
+  const idx = s.lastIndexOf(":");
+  if (idx <= 0 || idx === s.length - 1) return false;
+  const host = s.slice(0, idx).trim();
+  const port = Number(s.slice(idx + 1));
+  if (!host || !Number.isInteger(port) || port < 1 || port > 65535) return false;
+  return true;
+}
+
+function isValidGoDnsStr(raw: string): boolean {
+  const s = raw.trim();
+  if (!s) return false;
+  if (ALLOWED_DNS_PRESETS.has(s.toLowerCase())) return true;
+  if (/^https:\/\//i.test(s)) {
+    try {
+      const u = new URL(s);
+      return Boolean(u.hostname);
+    } catch {
+      return false;
+    }
+  }
+  return IPV4_RE.test(s) || isValidHostPortStr(s);
 }
 
 export function SettingsPage({
@@ -33,22 +89,133 @@ export function SettingsPage({
   appInfo,
   vkAuth,
   onUpdateSettings,
+  onResetSettings,
   onRefreshAppInfo,
   onToast,
 }: SettingsPageProps) {
   const t = useT(lang);
   const [draft, setDraft] = useState<Settings>(settings);
+  const [fallbackDnsText, setFallbackDnsText] = useState(() =>
+    (settings.dnsFallback ?? []).join(", "),
+  );
+  const [errors, setErrors] = useState<FieldErrors>({});
   const [saving, setSaving] = useState(false);
   const [updateResult, setUpdateResult] = useState<UpdateCheckResult | null>(null);
   const [checkingUpdate, setCheckingUpdate] = useState(false);
 
+  useEffect(() => {
+    setDraft(settings);
+    setFallbackDnsText((settings.dnsFallback ?? []).join(", "));
+    setErrors({});
+  }, [settings]);
+
+  const validateAll = (candidate: Settings): FieldErrors => {
+    const errs: FieldErrors = {};
+    if (!Number.isInteger(candidate.workers) || candidate.workers < 1 || candidate.workers > 64) {
+      errs.workers = t("errWorkersRange");
+    }
+    if (
+      !Number.isInteger(candidate.accountPerHash) ||
+      candidate.accountPerHash < 1 ||
+      candidate.accountPerHash > 16
+    ) {
+      errs.accountPerHash = t("errAccountPerHashRange");
+    }
+    if (
+      !Number.isInteger(candidate.defaultDirectPort) ||
+      candidate.defaultDirectPort < 1 ||
+      candidate.defaultDirectPort > 65535
+    ) {
+      errs.defaultDirectPort = t("errDirectPortRange");
+    }
+    if (
+      !Number.isInteger(candidate.defaultRawPort) ||
+      candidate.defaultRawPort < 1 ||
+      candidate.defaultRawPort > 65535
+    ) {
+      errs.defaultRawPort = t("errRawPortRange");
+    } else if (candidate.defaultRawPort === candidate.defaultDirectPort) {
+      errs.defaultRawPort = t("errPortsSame");
+    }
+    if (!isValidHostPortStr(candidate.socksAddr)) {
+      errs.socksAddr = t("errSocksAddr");
+    }
+    if (
+      candidate.socksAuth &&
+      (!candidate.socksUser.trim() || !candidate.socksPass.trim())
+    ) {
+      errs.socksAuth = t("errSocksCreds");
+    }
+    if (!isValidGoDnsStr(candidate.goDns)) {
+      errs.goDns = t("errGoDns");
+    }
+    if (candidate.customDns.trim()) {
+      const tokens = candidate.customDns
+        .split(/[,\s;]+/)
+        .map((x) => x.trim())
+        .filter(Boolean);
+      if (tokens.some((tok) => !IPV4_RE.test(tok))) {
+        errs.customDns = t("errCustomDns");
+      }
+    }
+    if (candidate.turnPort.trim()) {
+      const tp = Number(candidate.turnPort.trim());
+      if (!Number.isInteger(tp) || tp < 1 || tp > 65535) {
+        errs.turnPort = t("errTurnPort");
+      }
+    }
+    const cleanRepo = candidate.updateRepo.trim().replace(/^\/+|\/+$/g, "");
+    if (cleanRepo && !GITHUB_SLUG_RE.test(cleanRepo)) {
+      errs.updateRepo = t("errUpdateRepo");
+    }
+    return errs;
+  };
+
+  const validateSingleField = (key: keyof FieldErrors, candidate = draft) => {
+    const all = validateAll(candidate);
+    setErrors((prev) => ({ ...prev, [key]: all[key] }));
+  };
+
+  const clearFieldError = (key: keyof FieldErrors) => {
+    if (errors[key]) {
+      setErrors((prev) => ({ ...prev, [key]: undefined }));
+    }
+  };
+
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
+    const dnsFallback = fallbackDnsText
+      .split(/[,\s;]+/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+    const nextCandidate: Settings = { ...draft, dnsFallback };
+
+    const validationErrs = validateAll(nextCandidate);
+    setErrors(validationErrs);
+    const firstErrKey = Object.keys(validationErrs)[0] as keyof FieldErrors | undefined;
+    if (firstErrKey) {
+      onToast(t("fixValidationBanner"));
+      const fieldIdMap: Record<keyof FieldErrors, string> = {
+        workers: "set-workers",
+        accountPerHash: "set-acc-hash",
+        defaultDirectPort: "set-direct-port",
+        defaultRawPort: "set-raw-port",
+        socksAddr: "set-socks-addr",
+        socksAuth: "set-socks-user",
+        goDns: "set-godns",
+        customDns: "set-custom-dns",
+        turnPort: "set-turn-port",
+        updateRepo: "set-gh-repo",
+      };
+      document.getElementById(fieldIdMap[firstErrKey])?.focus();
+      return;
+    }
+
     setSaving(true);
     try {
-      await onUpdateSettings(draft);
+      await onUpdateSettings(nextCandidate);
       await onRefreshAppInfo();
-      onToast("Настройки сохранены");
+      onToast(t("settingsSavedToast"));
     } catch (err) {
       onToast(err instanceof Error ? err.message : String(err));
     } finally {
@@ -69,50 +236,66 @@ export function SettingsPage({
   };
 
   return (
-    <form onSubmit={handleSave}>
+    <form onSubmit={handleSave} noValidate>
       <div className="page-header">
         <div>
           <h1 className="page-title">{t("navSettings")}</h1>
-          <p className="page-subtitle">
-            Параметры протокола qWDTT, VK авторизации, Windows интеграции и обновлений
-          </p>
+          <p className="page-subtitle">{t("settingsSubtitle")}</p>
         </div>
         <div className="row-actions">
+          <button
+            type="button"
+            className="btn"
+            disabled={saving}
+            onClick={async () => {
+              try {
+                await onResetSettings();
+                onToast(t("settingsResetDoneToast"));
+              } catch (err) {
+                onToast(err instanceof Error ? err.message : String(err));
+              }
+            }}
+          >
+            <IconRestore size={16} />
+            {t("settingsResetBtn")}
+          </button>
           <button type="submit" className="btn btn-primary" disabled={saving}>
             <IconCheck size={16} />
-            {saving ? "Сохранение..." : t("saveBtn")}
+            {saving ? t("savingLabel") : t("saveBtn")}
           </button>
         </div>
       </div>
 
       {/* Appearance & Language */}
       <div className="card form-stack">
-        <div className="card-title">Интерфейс</div>
+        <div className="card-title">{t("secAppearanceTitle")}</div>
         <div className="grid-2">
           <div className="field">
-            <label htmlFor="set-theme">Тема оформления</label>
+            <label htmlFor="set-theme">{t("themeLabel")}</label>
             <select
               id="set-theme"
               className="select"
               value={draft.theme}
               onChange={(e) => setDraft({ ...draft, theme: e.target.value })}
             >
-              <option value="dark">Тёмная</option>
-              <option value="light">Светлая</option>
-              <option value="system">Системная</option>
+              <option value="dark">{t("themeDark")}</option>
+              <option value="light">{t("themeLight")}</option>
+              <option value="system">{t("themeSystem")}</option>
             </select>
+            <span className="field-hint">{t("themeHint")}</span>
           </div>
           <div className="field">
-            <label htmlFor="set-lang">Язык</label>
+            <label htmlFor="set-lang">{t("languageLabel")}</label>
             <select
               id="set-lang"
               className="select"
               value={draft.language}
               onChange={(e) => setDraft({ ...draft, language: e.target.value })}
             >
-              <option value="ru">Русский</option>
               <option value="en">English</option>
+              <option value="ru">Русский</option>
             </select>
+            <span className="field-hint">{t("languageHint")}</span>
           </div>
         </div>
       </div>
@@ -120,28 +303,30 @@ export function SettingsPage({
       {/* VK Auth & Captcha */}
       <div className="card form-stack">
         <div className="card-title">
-          <span>VK Авторизация и Капча</span>
+          <span>{t("secVkAuthTitle")}</span>
           <span className={`badge ${vkAuth.loggedIn ? "ok" : ""}`}>
-            {vkAuth.loggedIn ? t("vkSignedIn") : "Не авторизован"}
+            {vkAuth.loggedIn ? t("vkSignedIn") : t("vkNotSignedIn")}
           </span>
         </div>
 
-        <div className="grid-3">
+        <div className="grid-2">
           <div className="field">
-            <label htmlFor="set-vk-auth">Режим входа VK</label>
+            <label htmlFor="set-vk-auth">{t("vkAuthModeLabel")}</label>
             <select
               id="set-vk-auth"
               className="select"
               value={draft.vkAuthMode}
               onChange={(e) => setDraft({ ...draft, vkAuthMode: e.target.value })}
             >
-              <option value="teams">VK Teams (по умолчанию)</option>
-              <option value="anonymous">VK Ссылки (Анонимный)</option>
-              <option value="account">VK Аккаунт (WebView)</option>
+              <option value="teams">{t("vkAuthTeamsOpt")}</option>
+              <option value="anonymous">{t("vkAuthAnonOpt")}</option>
+              <option value="account">{t("vkAuthAccountOpt")}</option>
             </select>
+            <span className="field-hint">{t("vkAuthModeHint")}</span>
           </div>
+
           <div className="field">
-            <label htmlFor="set-anon-path">Анонимный маршрут</label>
+            <label htmlFor="set-anon-path">{t("vkAnonPathLabel")}</label>
             <select
               id="set-anon-path"
               className="select"
@@ -151,19 +336,53 @@ export function SettingsPage({
               <option value="vkcalls">vkcalls</option>
               <option value="legacy">legacy</option>
             </select>
+            <span className="field-hint">{t("vkAnonPathHint")}</span>
           </div>
+
           <div className="field">
-            <label htmlFor="set-cap-mode">Решатель капчи</label>
+            <label htmlFor="set-cap-mode">{t("captchaModeLabel")}</label>
             <select
               id="set-cap-mode"
               className="select"
               value={draft.captchaMode}
               onChange={(e) => setDraft({ ...draft, captchaMode: e.target.value })}
             >
-              <option value="auto">Auto (Go v2 → WebView)</option>
-              <option value="rjs">RJS (только Go v2 + fallback)</option>
-              <option value="wv">WV (сразу WebView)</option>
+              <option value="auto">{t("captchaAutoOpt")}</option>
+              <option value="rjs">{t("captchaRjsOpt")}</option>
+              <option value="wv">{t("captchaWvOpt")}</option>
             </select>
+            <span className="field-hint">{t("captchaModeHint")}</span>
+          </div>
+
+          <div className="field">
+            <label htmlFor="set-acc-hash">{t("accountPerHashLabel")}</label>
+            <input
+              id="set-acc-hash"
+              type="number"
+              min={1}
+              max={16}
+              className="input"
+              aria-invalid={errors.accountPerHash ? "true" : "false"}
+              aria-describedby={
+                errors.accountPerHash ? "err-acc-hash" : "hint-acc-hash"
+              }
+              value={draft.accountPerHash}
+              onChange={(e) => {
+                clearFieldError("accountPerHash");
+                setDraft({ ...draft, accountPerHash: Number(e.target.value) });
+              }}
+              onBlur={() => validateSingleField("accountPerHash")}
+            />
+            {errors.accountPerHash ? (
+              <span id="err-acc-hash" className="error-msg">
+                <IconAlertCircle size={14} aria-hidden="true" />
+                {errors.accountPerHash}
+              </span>
+            ) : (
+              <span id="hint-acc-hash" className="field-hint">
+                {t("accountPerHashHint")}
+              </span>
+            )}
           </div>
         </div>
 
@@ -180,7 +399,7 @@ export function SettingsPage({
             className="btn btn-danger"
             onClick={async () => {
               await api.auth.ClearVKSessionData();
-              onToast("Сессия VK очищена");
+              onToast(t("vkClearedToast"));
             }}
           >
             <IconLogout size={16} /> {t("vkClearSession")}
@@ -188,31 +407,98 @@ export function SettingsPage({
         </div>
       </div>
 
-      {/* Protocol & Transport */}
+      {/* Protocol, Obfuscation & DNS */}
       <div className="card form-stack">
-        <div className="card-title">Транспорт и DNS</div>
-        <div className="grid-3">
+        <div className="card-title">{t("secTransportTitle")}</div>
+        <div className="grid-2">
           <div className="field">
-            <label htmlFor="set-obfs">RTP Обфускация</label>
+            <label htmlFor="set-mode">{t("defaultModeLabel")}</label>
+            <select
+              id="set-mode"
+              className="select"
+              value={draft.mode}
+              onChange={(e) => setDraft({ ...draft, mode: e.target.value })}
+            >
+              <option value="vpn">{t("modeVpn")}</option>
+              <option value="rawtun">{t("modeRaw")}</option>
+              <option value="socks">{t("modeSocks")}</option>
+            </select>
+            <span className="field-hint">{t("defaultModeHint")}</span>
+          </div>
+
+          <div className="field">
+            <label htmlFor="set-obfs">{t("obfsLabel")}</label>
             <select
               id="set-obfs"
               className="select"
               value={draft.obfsMode}
               onChange={(e) => setDraft({ ...draft, obfsMode: e.target.value })}
             >
-              <option value="audio">Audio (Opus RTP)</option>
-              <option value="video">Video (VP8 RTP)</option>
-              <option value="unified">Unified</option>
+              <option value="audio">{t("obfsAudioOpt")}</option>
+              <option value="video">{t("obfsVideoOpt")}</option>
+              <option value="unified">{t("obfsUnifiedOpt")}</option>
             </select>
+            <span className="field-hint">{t("obfsHint")}</span>
           </div>
+
           <div className="field">
-            <label htmlFor="set-godns">Go DNS / DoH резолвер</label>
+            <label htmlFor="set-turn-tr">{t("turnTransportLabel")}</label>
+            <select
+              id="set-turn-tr"
+              className="select"
+              value={draft.turnTransport}
+              onChange={(e) => setDraft({ ...draft, turnTransport: e.target.value })}
+            >
+              <option value="udp">UDP</option>
+              <option value="tcp">TCP</option>
+            </select>
+            <span className="field-hint">{t("turnTransportHint")}</span>
+          </div>
+
+          <div className="field">
+            <label htmlFor="set-workers">{t("workersLabel")}</label>
+            <input
+              id="set-workers"
+              type="number"
+              min={1}
+              max={64}
+              className="input"
+              aria-invalid={errors.workers ? "true" : "false"}
+              aria-describedby={errors.workers ? "err-workers" : "hint-workers"}
+              value={draft.workers}
+              onChange={(e) => {
+                clearFieldError("workers");
+                setDraft({ ...draft, workers: Number(e.target.value) });
+              }}
+              onBlur={() => validateSingleField("workers")}
+            />
+            {errors.workers ? (
+              <span id="err-workers" className="error-msg">
+                <IconAlertCircle size={14} aria-hidden="true" />
+                {errors.workers}
+              </span>
+            ) : (
+              <span id="hint-workers" className="field-hint">
+                {t("workersHint")}
+              </span>
+            )}
+          </div>
+
+          <div className="field">
+            <label htmlFor="set-godns">{t("goDnsLabel")}</label>
             <input
               id="set-godns"
               className="input mono"
               list="settings-dns-presets"
+              spellCheck={false}
+              aria-invalid={errors.goDns ? "true" : "false"}
+              aria-describedby={errors.goDns ? "err-godns" : "hint-godns"}
               value={draft.goDns}
-              onChange={(e) => setDraft({ ...draft, goDns: e.target.value })}
+              onChange={(e) => {
+                clearFieldError("goDns");
+                setDraft({ ...draft, goDns: e.target.value });
+              }}
+              onBlur={() => validateSingleField("goDns")}
             />
             <datalist id="settings-dns-presets">
               <option value="yandex" />
@@ -222,160 +508,359 @@ export function SettingsPage({
               <option value="quad9" />
               <option value="system" />
             </datalist>
+            {errors.goDns ? (
+              <span id="err-godns" className="error-msg">
+                <IconAlertCircle size={14} aria-hidden="true" />
+                {errors.goDns}
+              </span>
+            ) : (
+              <span id="hint-godns" className="field-hint">
+                {t("goDnsHint")}
+              </span>
+            )}
           </div>
-          <div className="field">
-            <label htmlFor="set-workers">Минимум потоков (0/1 = из профиля)</label>
-            <input
-              id="set-workers"
-              type="number"
-              min={1}
-              max={64}
-              className="input"
-              value={draft.workers}
-              onChange={(e) =>
-                setDraft({ ...draft, workers: Number(e.target.value) || 1 })
-              }
-            />
-          </div>
-        </div>
 
-        <div className="grid-2">
           <div className="field">
-            <label htmlFor="set-turn-hosts">Кастомные TURN хосты (опционально)</label>
+            <label htmlFor="set-fallback-dns">{t("dnsFallbackLabel")}</label>
+            <input
+              id="set-fallback-dns"
+              className="input mono"
+              spellCheck={false}
+              value={fallbackDnsText}
+              onChange={(e) => setFallbackDnsText(e.target.value)}
+            />
+            <span className="field-hint">{t("dnsFallbackHint")}</span>
+          </div>
+
+          <div className="field">
+            <label htmlFor="set-turn-hosts">{t("turnHostsLabel")}</label>
             <input
               id="set-turn-hosts"
               className="input mono"
-              placeholder="через запятую или пробел"
+              spellCheck={false}
               value={draft.turnHosts}
               onChange={(e) => setDraft({ ...draft, turnHosts: e.target.value })}
             />
+            <span className="field-hint">{t("turnHostsHint")}</span>
           </div>
+
           <div className="field">
-            <label htmlFor="set-custom-dns">DNS на адаптере Wintun (опционально)</label>
+            <label htmlFor="set-turn-port">{t("turnPortLabel")}</label>
+            <input
+              id="set-turn-port"
+              className="input mono"
+              inputMode="numeric"
+              spellCheck={false}
+              aria-invalid={errors.turnPort ? "true" : "false"}
+              aria-describedby={errors.turnPort ? "err-turn-port" : "hint-turn-port"}
+              value={draft.turnPort}
+              onChange={(e) => {
+                clearFieldError("turnPort");
+                setDraft({ ...draft, turnPort: e.target.value });
+              }}
+              onBlur={() => validateSingleField("turnPort")}
+            />
+            {errors.turnPort ? (
+              <span id="err-turn-port" className="error-msg">
+                <IconAlertCircle size={14} aria-hidden="true" />
+                {errors.turnPort}
+              </span>
+            ) : (
+              <span id="hint-turn-port" className="field-hint">
+                {t("turnPortHint")}
+              </span>
+            )}
+          </div>
+
+          <div className="field">
+            <label htmlFor="set-custom-dns">{t("customDnsLabel")}</label>
             <input
               id="set-custom-dns"
               className="input mono"
-              placeholder="напр. 1.1.1.1, 1.0.0.1"
+              spellCheck={false}
+              placeholder="1.1.1.1, 1.0.0.1"
+              aria-invalid={errors.customDns ? "true" : "false"}
+              aria-describedby={errors.customDns ? "err-custom-dns" : "hint-custom-dns"}
               value={draft.customDns}
-              onChange={(e) => setDraft({ ...draft, customDns: e.target.value })}
+              onChange={(e) => {
+                clearFieldError("customDns");
+                setDraft({ ...draft, customDns: e.target.value });
+              }}
+              onBlur={() => validateSingleField("customDns")}
             />
+            {errors.customDns ? (
+              <span id="err-custom-dns" className="error-msg">
+                <IconAlertCircle size={14} aria-hidden="true" />
+                {errors.customDns}
+              </span>
+            ) : (
+              <span id="hint-custom-dns" className="field-hint">
+                {t("customDnsHint")}
+              </span>
+            )}
+          </div>
+
+          <div className="grid-2">
+            <div className="field">
+              <label htmlFor="set-direct-port">{t("directPortLabel")}</label>
+              <input
+                id="set-direct-port"
+                type="number"
+                min={1}
+                max={65535}
+                className="input mono"
+                aria-invalid={errors.defaultDirectPort ? "true" : "false"}
+                aria-describedby={
+                  errors.defaultDirectPort ? "err-direct-port" : "hint-direct-port"
+                }
+                value={draft.defaultDirectPort}
+                onChange={(e) => {
+                  clearFieldError("defaultDirectPort");
+                  clearFieldError("defaultRawPort");
+                  setDraft({ ...draft, defaultDirectPort: Number(e.target.value) });
+                }}
+                onBlur={() => {
+                  validateSingleField("defaultDirectPort");
+                  validateSingleField("defaultRawPort");
+                }}
+              />
+              {errors.defaultDirectPort ? (
+                <span id="err-direct-port" className="error-msg">
+                  <IconAlertCircle size={14} aria-hidden="true" />
+                  {errors.defaultDirectPort}
+                </span>
+              ) : (
+                <span id="hint-direct-port" className="field-hint">
+                  {t("directPortHint")}
+                </span>
+              )}
+            </div>
+
+            <div className="field">
+              <label htmlFor="set-raw-port">{t("rawPortLabel")}</label>
+              <input
+                id="set-raw-port"
+                type="number"
+                min={1}
+                max={65535}
+                className="input mono"
+                aria-invalid={errors.defaultRawPort ? "true" : "false"}
+                aria-describedby={
+                  errors.defaultRawPort ? "err-raw-port" : "hint-raw-port"
+                }
+                value={draft.defaultRawPort}
+                onChange={(e) => {
+                  clearFieldError("defaultRawPort");
+                  setDraft({ ...draft, defaultRawPort: Number(e.target.value) });
+                }}
+                onBlur={() => validateSingleField("defaultRawPort")}
+              />
+              {errors.defaultRawPort ? (
+                <span id="err-raw-port" className="error-msg">
+                  <IconAlertCircle size={14} aria-hidden="true" />
+                  {errors.defaultRawPort}
+                </span>
+              ) : (
+                <span id="hint-raw-port" className="field-hint">
+                  {t("rawPortHint")}
+                </span>
+              )}
+            </div>
           </div>
         </div>
 
-        <div className="row-actions">
-          <label className="checkbox-row">
-            <input
-              type="checkbox"
-              checked={draft.diagAuto}
-              onChange={(e) => setDraft({ ...draft, diagAuto: e.target.checked })}
-            />
-            <span>Автодиагностика при сбоях канала</span>
-          </label>
+        <div className="form-stack">
+          <div className="field">
+            <label className="checkbox-row">
+              <input
+                type="checkbox"
+                checked={draft.noDtls}
+                onChange={(e) => setDraft({ ...draft, noDtls: e.target.checked })}
+              />
+              <span>{t("noDtlsDefaultLabel")}</span>
+            </label>
+            <span className="field-hint">{t("noDtlsDefaultHint")}</span>
+          </div>
+
+          <div className="field">
+            <label className="checkbox-row">
+              <input
+                type="checkbox"
+                checked={draft.diagAuto}
+                onChange={(e) => setDraft({ ...draft, diagAuto: e.target.checked })}
+              />
+              <span>{t("diagAutoLabel")}</span>
+            </label>
+            <span className="field-hint">{t("diagAutoHint")}</span>
+          </div>
         </div>
       </div>
 
       {/* SOCKS5 Proxy */}
       <div className="card form-stack">
-        <div className="card-title">Режим SOCKS5</div>
+        <div className="card-title">{t("secSocksTitle")}</div>
         <div className="grid-3">
           <div className="field">
-            <label htmlFor="set-socks-addr">Локальный адрес SOCKS5</label>
+            <label htmlFor="set-socks-addr">{t("socksAddrLabel")}</label>
             <input
               id="set-socks-addr"
               className="input mono"
+              spellCheck={false}
+              aria-invalid={errors.socksAddr ? "true" : "false"}
+              aria-describedby={errors.socksAddr ? "err-socks-addr" : "hint-socks-addr"}
               value={draft.socksAddr}
-              onChange={(e) => setDraft({ ...draft, socksAddr: e.target.value })}
+              onChange={(e) => {
+                clearFieldError("socksAddr");
+                setDraft({ ...draft, socksAddr: e.target.value });
+              }}
+              onBlur={() => validateSingleField("socksAddr")}
             />
+            {errors.socksAddr ? (
+              <span id="err-socks-addr" className="error-msg">
+                <IconAlertCircle size={14} aria-hidden="true" />
+                {errors.socksAddr}
+              </span>
+            ) : (
+              <span id="hint-socks-addr" className="field-hint">
+                {t("socksAddrHint")}
+              </span>
+            )}
           </div>
+
           <div className="field">
-            <label htmlFor="set-socks-user">Логин SOCKS5 (если нужна авто.)</label>
+            <label htmlFor="set-socks-user">{t("socksUserLabel")}</label>
             <input
               id="set-socks-user"
               className="input"
+              aria-invalid={errors.socksAuth ? "true" : "false"}
               value={draft.socksUser}
-              onChange={(e) => setDraft({ ...draft, socksUser: e.target.value })}
+              onChange={(e) => {
+                clearFieldError("socksAuth");
+                setDraft({ ...draft, socksUser: e.target.value });
+              }}
+              onBlur={() => validateSingleField("socksAuth")}
             />
           </div>
+
           <div className="field">
-            <label htmlFor="set-socks-pass">Пароль SOCKS5</label>
+            <label htmlFor="set-socks-pass">{t("socksPassLabel")}</label>
             <input
               id="set-socks-pass"
               type="password"
               className="input"
+              aria-invalid={errors.socksAuth ? "true" : "false"}
               value={draft.socksPass}
-              onChange={(e) => setDraft({ ...draft, socksPass: e.target.value })}
+              onChange={(e) => {
+                clearFieldError("socksAuth");
+                setDraft({ ...draft, socksPass: e.target.value });
+              }}
+              onBlur={() => validateSingleField("socksAuth")}
             />
           </div>
         </div>
-        <div className="row-actions">
-          <label className="checkbox-row">
-            <input
-              type="checkbox"
-              checked={draft.socksAuth}
-              onChange={(e) => setDraft({ ...draft, socksAuth: e.target.checked })}
-            />
-            <span>Требовать логин/пароль для SOCKS5</span>
-          </label>
-          <label className="checkbox-row">
-            <input
-              type="checkbox"
-              checked={draft.setSystemProxy}
-              onChange={(e) =>
-                setDraft({ ...draft, setSystemProxy: e.target.checked })
-              }
-            />
-            <span>Назначать системный прокси Windows в режиме SOCKS5</span>
-          </label>
+
+        {errors.socksAuth && (
+          <span className="error-msg">
+            <IconAlertCircle size={14} aria-hidden="true" />
+            {errors.socksAuth}
+          </span>
+        )}
+
+        <div className="form-stack">
+          <div className="field">
+            <label className="checkbox-row">
+              <input
+                type="checkbox"
+                checked={draft.socksAuth}
+                onChange={(e) => {
+                  const next = { ...draft, socksAuth: e.target.checked };
+                  setDraft(next);
+                  validateSingleField("socksAuth", next);
+                }}
+              />
+              <span>{t("socksAuthLabel")}</span>
+            </label>
+            <span className="field-hint">{t("socksAuthHint")}</span>
+          </div>
+
+          <div className="field">
+            <label className="checkbox-row">
+              <input
+                type="checkbox"
+                checked={draft.setSystemProxy}
+                onChange={(e) =>
+                  setDraft({ ...draft, setSystemProxy: e.target.checked })
+                }
+              />
+              <span>{t("setSystemProxyLabel")}</span>
+            </label>
+            <span className="field-hint">{t("setSystemProxyHint")}</span>
+          </div>
         </div>
       </div>
 
       {/* Windows OS Integration */}
       <div className="card form-stack">
         <div className="card-title">
-          <span>Интеграция с Windows</span>
+          <span>{t("secWindowsTitle")}</span>
           <span className={`badge ${appInfo?.isAdmin ? "ok" : "warn"}`}>
             <IconShieldCheck size={13} />
-            {appInfo?.isAdmin ? "Администратор" : "Ограниченные права"}
+            {appInfo?.isAdmin ? t("adminElevated") : t("adminLimited")}
           </span>
         </div>
 
-        <div className="row-actions">
-          <label className="checkbox-row">
-            <input
-              type="checkbox"
-              checked={draft.autoStart}
-              onChange={(e) => setDraft({ ...draft, autoStart: e.target.checked })}
-            />
-            <span>Автозапуск без UAC (Task Scheduler)</span>
-          </label>
-          <label className="checkbox-row">
-            <input
-              type="checkbox"
-              checked={draft.minimizeToTray}
-              onChange={(e) =>
-                setDraft({ ...draft, minimizeToTray: e.target.checked })
-              }
-            />
-            <span>Сворачивать в трей при закрытии</span>
-          </label>
-          <label className="checkbox-row">
-            <input
-              type="checkbox"
-              checked={draft.startMinimized}
-              onChange={(e) =>
-                setDraft({ ...draft, startMinimized: e.target.checked })
-              }
-            />
-            <span>Запуск свёрнутым в трей</span>
-          </label>
-          <label className="checkbox-row">
-            <input
-              type="checkbox"
-              checked={draft.autoConnect}
-              onChange={(e) => setDraft({ ...draft, autoConnect: e.target.checked })}
-            />
-            <span>Автоподключение при старте</span>
-          </label>
+        <div className="grid-2">
+          <div className="field">
+            <label className="checkbox-row">
+              <input
+                type="checkbox"
+                checked={draft.autoStart}
+                onChange={(e) => setDraft({ ...draft, autoStart: e.target.checked })}
+              />
+              <span>{t("autoStartLabel")}</span>
+            </label>
+            <span className="field-hint">{t("autoStartHint")}</span>
+          </div>
+
+          <div className="field">
+            <label className="checkbox-row">
+              <input
+                type="checkbox"
+                checked={draft.minimizeToTray}
+                onChange={(e) =>
+                  setDraft({ ...draft, minimizeToTray: e.target.checked })
+                }
+              />
+              <span>{t("minimizeToTrayLabel")}</span>
+            </label>
+            <span className="field-hint">{t("minimizeToTrayHint")}</span>
+          </div>
+
+          <div className="field">
+            <label className="checkbox-row">
+              <input
+                type="checkbox"
+                checked={draft.startMinimized}
+                onChange={(e) =>
+                  setDraft({ ...draft, startMinimized: e.target.checked })
+                }
+              />
+              <span>{t("startMinimizedLabel")}</span>
+            </label>
+            <span className="field-hint">{t("startMinimizedHint")}</span>
+          </div>
+
+          <div className="field">
+            <label className="checkbox-row">
+              <input
+                type="checkbox"
+                checked={draft.autoConnect}
+                onChange={(e) => setDraft({ ...draft, autoConnect: e.target.checked })}
+              />
+              <span>{t("autoConnectLabel")}</span>
+            </label>
+            <span className="field-hint">{t("autoConnectHint")}</span>
+          </div>
         </div>
 
         <div className="row-actions">
@@ -386,28 +871,28 @@ export function SettingsPage({
               try {
                 await api.settings.RegisterURIHandlers();
                 await onRefreshAppInfo();
-                onToast("Обработчики qwdtt:// и wdtt:// зарегистрированы в Windows");
+                onToast(t("uriRegisteredToast"));
               } catch (err) {
                 onToast(err instanceof Error ? err.message : String(err));
               }
             }}
           >
             <IconLink size={16} />
-            Зарегистрировать qwdtt:// и wdtt://
-            {appInfo?.uriRegistered ? " (активно)" : ""}
+            {t("registerUriBtn")}
+            {appInfo?.uriRegistered ? ` ${t("uriActiveSuffix")}` : ""}
           </button>
           <button
             type="button"
             className="btn"
             onClick={() => api.settings.OpenConfigFolder()}
           >
-            <IconFolderOpen size={16} /> Открыть папку конфигов (%APPDATA%\BetterPWDTT)
+            <IconFolderOpen size={16} /> {t("openConfigFolderBtn")}
           </button>
         </div>
 
         {appInfo && (
           <div className="field-hint mono">
-            Версия: {appInfo.version} · Device ID: {appInfo.deviceId} · Папка:{" "}
+            Version: {appInfo.version} · Device ID: {appInfo.deviceId} · Config:{" "}
             {appInfo.configDir}
           </div>
         )}
@@ -416,11 +901,11 @@ export function SettingsPage({
       {/* GitHub Update Checker (Disabled by default) */}
       <div className="card form-stack">
         <div className="card-title">
-          <span>Обновления GitHub</span>
+          <span>{t("secUpdatesTitle")}</span>
           <span className="badge">
             {draft.updateCheckEnabled && draft.updateRepo
-              ? "Включено"
-              : "Отключено по умолчанию"}
+              ? t("updatesEnabledBadge")
+              : t("updatesDisabledBadge")}
           </span>
         </div>
 
@@ -434,22 +919,27 @@ export function SettingsPage({
                   setDraft({ ...draft, updateCheckEnabled: e.target.checked })
                 }
               />
-              <span>Включить проверку релизов на GitHub</span>
+              <span>{t("updateEnableLabel")}</span>
             </label>
-            <span className="field-hint">
-              По умолчанию отключено; пока репозиторий пуст, проверка возвращает отсутствие соединения.
-            </span>
+            <span className="field-hint">{t("updateEnableHint")}</span>
           </div>
 
           <div className="field">
-            <label htmlFor="set-gh-repo">Репозиторий GitHub (owner/repo)</label>
+            <label htmlFor="set-gh-repo">{t("updateRepoLabel")}</label>
             <div className="input-with-toggle">
               <input
                 id="set-gh-repo"
                 className="input mono"
-                placeholder="не задано"
+                spellCheck={false}
+                placeholder={t("updateRepoPlaceholder")}
+                aria-invalid={errors.updateRepo ? "true" : "false"}
+                aria-describedby={errors.updateRepo ? "err-gh-repo" : undefined}
                 value={draft.updateRepo}
-                onChange={(e) => setDraft({ ...draft, updateRepo: e.target.value })}
+                onChange={(e) => {
+                  clearFieldError("updateRepo");
+                  setDraft({ ...draft, updateRepo: e.target.value });
+                }}
+                onBlur={() => validateSingleField("updateRepo")}
               />
               <button
                 type="button"
@@ -458,20 +948,28 @@ export function SettingsPage({
                 onClick={handleCheckUpdates}
               >
                 <IconRefresh size={16} />
-                {checkingUpdate ? "..." : "Проверить"}
+                {checkingUpdate ? t("checkingLabel") : t("updateCheckBtn")}
               </button>
             </div>
+            {errors.updateRepo && (
+              <span id="err-gh-repo" className="error-msg">
+                <IconAlertCircle size={14} aria-hidden="true" />
+                {errors.updateRepo}
+              </span>
+            )}
           </div>
         </div>
 
         {updateResult && (
-          <div className={`alert ${updateResult.error ? "warn" : updateResult.available ? "ok" : ""}`}>
+          <div
+            className={`alert ${updateResult.error ? "warn" : updateResult.available ? "ok" : ""}`}
+          >
             <div>
               {updateResult.error
                 ? `${t("updateNoConn")} (${updateResult.error})`
                 : updateResult.available
-                  ? `Доступна новая версия ${updateResult.latestVersion}: ${updateResult.releaseUrl}`
-                  : `Установлена актуальная версия (${updateResult.currentVersion})`}
+                  ? `${t("updateAvailablePrefix")} ${updateResult.latestVersion}: ${updateResult.releaseUrl}`
+                  : `${t("updateUpToDate")} (${updateResult.currentVersion})`}
             </div>
           </div>
         )}

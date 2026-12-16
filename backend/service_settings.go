@@ -1,23 +1,36 @@
 package backend
 
 import (
+	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
 )
 
+const (
+	settingsSchemaVersion = 2
+	maxSettingsFileBytes  = 256 << 10 // 256 KB safety limit against corrupted/bloated files
+	maxBypassRuleBytes    = 64 << 10
+)
+
 // Settings holds persistent user preferences and global tunnel defaults.
 type Settings struct {
 	Theme          string `json:"theme"`          // "dark" | "light" | "system"
-	Language       string `json:"language"`       // "ru" | "en"
+	Language       string `json:"language"`       // "en" | "ru"
 	MinimizeToTray bool   `json:"minimizeToTray"` // hide to tray on close
 	StartMinimized bool   `json:"startMinimized"` // launch hidden to tray
 	AutoStart      bool   `json:"autoStart"`      // Windows Task Scheduler logon trigger
@@ -35,12 +48,12 @@ type Settings struct {
 	VkAuthMode    string   `json:"vkAuthMode"`    // "teams" | "anonymous" | "account"
 	VkAnonPath    string   `json:"vkAnonPath"`    // "vkcalls" | "legacy"
 	CaptchaMode   string   `json:"captchaMode"`   // "auto" | "rjs" | "wv"
-	Workers       int      `json:"workers"`       // default workers per hash (0 = profile/auto)
+	Workers       int      `json:"workers"`       // default workers per hash (1..64)
 	AccountPerHash int     `json:"accountPerHash"`
 
 	GoDNS       string   `json:"goDns"`       // "yandex" | "cloudflare" | "google" | "adguard" | "quad9" | "system" | custom URL
 	DNSFallback []string `json:"dnsFallback"` // fallback DoH/DNS entries
-	CustomDNS   string   `json:"customDns"`   // optional comma-separated DNS for Wintun adapter
+	CustomDNS   string   `json:"customDns"`   // optional comma-separated IPv4 DNS for Wintun adapter
 
 	SocksAddr      string `json:"socksAddr"`
 	SocksAuth      bool   `json:"socksAuth"`
@@ -85,21 +98,23 @@ type UpdateCheckResult struct {
 	CheckedAt      int64  `json:"checkedAt"`
 }
 
-// SettingsService manages BetterPWDTT settings, autostart, URI scheme, bug reports, and update checks.
+// SettingsService manages BetterPWDTT settings, integrity verification, crash protection, autostart, URI scheme, bug reports, and update checks.
 type SettingsService struct {
-	mu       sync.Mutex
-	settings Settings
-	loaded   bool
+	mu              sync.Mutex
+	settings        Settings
+	loaded          bool
+	recoveryWarning string
 }
 
 func NewSettingsService() *SettingsService {
 	return &SettingsService{}
 }
 
+// DefaultSettings returns safe English-default settings.
 func DefaultSettings() Settings {
 	return Settings{
 		Theme:              "dark",
-		Language:           "ru",
+		Language:           "en",
 		MinimizeToTray:     true,
 		StartMinimized:     false,
 		AutoStart:          false,
@@ -131,76 +146,507 @@ func settingsFilePath() string {
 	return filepath.Join(ConfigDir(), "settings.json")
 }
 
-func normalizeSettings(s Settings) Settings {
-	def := DefaultSettings()
-	if s.Theme != "light" && s.Theme != "system" {
-		s.Theme = "dark"
+func settingsBackupPath() string {
+	return filepath.Join(ConfigDir(), "settings.json.bak")
+}
+
+func settingsChecksumPath() string {
+	return filepath.Join(ConfigDir(), "settings.json.sha256")
+}
+
+func bootGuardPath() string {
+	return filepath.Join(ConfigDir(), "startup_guard.json")
+}
+
+var allowedGoDNSPresets = map[string]bool{
+	"yandex":     true,
+	"cloudflare": true,
+	"google":     true,
+	"adguard":    true,
+	"quad9":      true,
+	"system":     true,
+}
+
+func containsControlChars(s string) bool {
+	for i := 0; i < len(s); i++ {
+		b := s[i]
+		if b == '\n' || b == '\r' || b == '\t' {
+			continue
+		}
+		if b < 0x20 || b == 0x7f {
+			return true
+		}
 	}
-	if s.Language != "en" {
-		s.Language = "ru"
+	return false
+}
+
+func isValidHostPort(addr string) bool {
+	addr = strings.TrimSpace(addr)
+	if addr == "" || containsControlChars(addr) {
+		return false
+	}
+	host, portStr, err := net.SplitHostPort(addr)
+	if err != nil || strings.TrimSpace(host) == "" {
+		return false
+	}
+	port, err := strconv.Atoi(portStr)
+	return err == nil && port >= 1 && port <= 65535
+}
+
+func isValidGoDNSValue(val string) bool {
+	v := strings.TrimSpace(val)
+	if v == "" || containsControlChars(v) {
+		return false
+	}
+	if allowedGoDNSPresets[strings.ToLower(v)] {
+		return true
+	}
+	if strings.HasPrefix(strings.ToLower(v), "https://") {
+		u, err := url.Parse(v)
+		return err == nil && u.Hostname() != ""
+	}
+	if ip := net.ParseIP(v); ip != nil {
+		return true
+	}
+	return isValidHostPort(v)
+}
+
+func isValidDNSEntry(val string) bool {
+	v := strings.TrimSpace(val)
+	if v == "" || containsControlChars(v) {
+		return false
+	}
+	if ip := net.ParseIP(v); ip != nil {
+		return true
+	}
+	return isValidHostPort(v)
+}
+
+func isValidIPv4CSV(csv string) bool {
+	if strings.TrimSpace(csv) == "" {
+		return true
+	}
+	if containsControlChars(csv) {
+		return false
+	}
+	for _, tok := range strings.FieldsFunc(csv, func(r rune) bool { return r == ',' || r == ' ' || r == ';' }) {
+		tok = strings.TrimSpace(tok)
+		if tok == "" {
+			continue
+		}
+		ip := net.ParseIP(tok)
+		if ip == nil || ip.To4() == nil {
+			return false
+		}
+	}
+	return true
+}
+
+func isValidTurnHostsString(raw string) bool {
+	if strings.TrimSpace(raw) == "" {
+		return true
+	}
+	if containsControlChars(raw) {
+		return false
+	}
+	for _, tok := range strings.FieldsFunc(raw, func(r rune) bool { return r == ',' || r == ' ' || r == '\t' }) {
+		tok = strings.TrimSpace(tok)
+		if tok == "" {
+			continue
+		}
+		if strings.ContainsAny(tok, "/\\?#@") {
+			return false
+		}
+		if strings.Contains(tok, ":") {
+			if !isValidHostPort(tok) {
+				if ip := net.ParseIP(tok); ip == nil {
+					return false
+				}
+			}
+		}
+	}
+	return true
+}
+
+// ValidateSettings strictly validates user-supplied or persisted settings before applying or saving.
+func ValidateSettings(s Settings) error {
+	switch strings.ToLower(strings.TrimSpace(s.Theme)) {
+	case "dark", "light", "system":
+	default:
+		return fmt.Errorf("invalid theme %q (must be dark, light, or system)", s.Theme)
+	}
+	switch strings.ToLower(strings.TrimSpace(s.Language)) {
+	case "en", "ru":
+	default:
+		return fmt.Errorf("invalid language %q (must be en or ru)", s.Language)
 	}
 	switch strings.ToLower(strings.TrimSpace(s.Mode)) {
-	case "rawtun", "socks":
-		s.Mode = strings.ToLower(strings.TrimSpace(s.Mode))
+	case "vpn", "rawtun", "socks":
 	default:
-		s.Mode = "vpn"
+		return fmt.Errorf("invalid tunnel mode %q (must be vpn, rawtun, or socks)", s.Mode)
 	}
 	switch strings.ToLower(strings.TrimSpace(s.ObfsMode)) {
-	case "video", "unified":
+	case "audio", "video", "unified":
+	default:
+		return fmt.Errorf("invalid RTP obfuscation mode %q (must be audio, video, or unified)", s.ObfsMode)
+	}
+	switch strings.ToLower(strings.TrimSpace(s.TurnTransport)) {
+	case "udp", "tcp":
+	default:
+		return fmt.Errorf("invalid TURN transport %q (must be udp or tcp)", s.TurnTransport)
+	}
+	switch strings.ToLower(strings.TrimSpace(s.VkAuthMode)) {
+	case "teams", "anonymous", "account":
+	default:
+		return fmt.Errorf("invalid VK auth mode %q", s.VkAuthMode)
+	}
+	switch strings.ToLower(strings.TrimSpace(s.VkAnonPath)) {
+	case "vkcalls", "legacy":
+	default:
+		return fmt.Errorf("invalid VK anonymous path %q", s.VkAnonPath)
+	}
+	switch strings.ToLower(strings.TrimSpace(s.CaptchaMode)) {
+	case "auto", "rjs", "wv":
+	default:
+		return fmt.Errorf("invalid captcha mode %q", s.CaptchaMode)
+	}
+	if s.Workers < 1 || s.Workers > 64 {
+		return fmt.Errorf("workers must be between 1 and 64 (got %d)", s.Workers)
+	}
+	if s.AccountPerHash < 1 || s.AccountPerHash > 16 {
+		return fmt.Errorf("account connections per hash must be between 1 and 16 (got %d)", s.AccountPerHash)
+	}
+	if s.DefaultDirectPort < 1 || s.DefaultDirectPort > 65535 {
+		return fmt.Errorf("default direct port must be between 1 and 65535 (got %d)", s.DefaultDirectPort)
+	}
+	if s.DefaultRawPort < 1 || s.DefaultRawPort > 65535 {
+		return fmt.Errorf("default raw port must be between 1 and 65535 (got %d)", s.DefaultRawPort)
+	}
+	if s.DefaultDirectPort == s.DefaultRawPort {
+		return fmt.Errorf("default direct port and raw port cannot be the same (%d)", s.DefaultDirectPort)
+	}
+	if !isValidHostPort(s.SocksAddr) {
+		return fmt.Errorf("invalid SOCKS5 listen address %q (expected host:port, e.g. 127.0.0.1:1080)", s.SocksAddr)
+	}
+	if s.SocksAuth {
+		if strings.TrimSpace(s.SocksUser) == "" || strings.TrimSpace(s.SocksPass) == "" {
+			return errors.New("SOCKS5 authentication requires both username and password")
+		}
+		if len(s.SocksUser) > 256 || len(s.SocksPass) > 256 {
+			return errors.New("SOCKS5 username/password must not exceed 256 characters")
+		}
+	}
+	if !isValidGoDNSValue(s.GoDNS) {
+		return fmt.Errorf("invalid Go DNS / DoH resolver %q (use a preset, IP, or https:// DoH URL)", s.GoDNS)
+	}
+	for _, entry := range s.DNSFallback {
+		if strings.TrimSpace(entry) != "" && !isValidDNSEntry(entry) {
+			return fmt.Errorf("invalid fallback DNS server %q", entry)
+		}
+	}
+	if !isValidIPv4CSV(s.CustomDNS) {
+		return fmt.Errorf("invalid Wintun custom DNS %q (must be comma-separated IPv4 addresses)", s.CustomDNS)
+	}
+	if !isValidTurnHostsString(s.TurnHosts) {
+		return fmt.Errorf("invalid custom TURN hosts list %q", s.TurnHosts)
+	}
+	if strings.TrimSpace(s.TurnPort) != "" {
+		tp, err := strconv.Atoi(strings.TrimSpace(s.TurnPort))
+		if err != nil || tp < 1 || tp > 65535 {
+			return fmt.Errorf("TURN port must be empty or 1..65535 (got %q)", s.TurnPort)
+		}
+	}
+	switch strings.ToLower(strings.TrimSpace(s.BypassMode)) {
+	case "all", "exclude", "whitelist":
+	default:
+		return fmt.Errorf("invalid bypass mode %q", s.BypassMode)
+	}
+	if len(s.BypassRules) > maxBypassRuleBytes || containsControlChars(s.BypassRules) {
+		return errors.New("bypass rules contain invalid control characters or exceed 64 KB")
+	}
+	repo := strings.TrimSpace(strings.Trim(s.UpdateRepo, "/"))
+	if repo != "" && !isValidGitHubRepoSlug(repo) {
+		return fmt.Errorf("invalid GitHub repository slug %q (expected owner/repo)", s.UpdateRepo)
+	}
+	if s.LastUpdateCheckAt < 0 {
+		return errors.New("invalid negative update timestamp")
+	}
+	return nil
+}
+
+// sanitizeSettings coerces any corrupted/out-of-bounds field into safe operating bounds and returns repair notes.
+func sanitizeSettings(s Settings) (Settings, []string) {
+	def := DefaultSettings()
+	var fixes []string
+
+	switch strings.ToLower(strings.TrimSpace(s.Theme)) {
+	case "dark", "light", "system":
+		s.Theme = strings.ToLower(strings.TrimSpace(s.Theme))
+	default:
+		s.Theme = def.Theme
+		fixes = append(fixes, "theme")
+	}
+	switch strings.ToLower(strings.TrimSpace(s.Language)) {
+	case "en", "ru":
+		s.Language = strings.ToLower(strings.TrimSpace(s.Language))
+	default:
+		s.Language = def.Language
+		fixes = append(fixes, "language")
+	}
+	switch strings.ToLower(strings.TrimSpace(s.Mode)) {
+	case "vpn", "rawtun", "socks":
+		s.Mode = strings.ToLower(strings.TrimSpace(s.Mode))
+	default:
+		s.Mode = def.Mode
+		fixes = append(fixes, "mode")
+	}
+	switch strings.ToLower(strings.TrimSpace(s.ObfsMode)) {
+	case "audio", "video", "unified":
 		s.ObfsMode = strings.ToLower(strings.TrimSpace(s.ObfsMode))
 	default:
-		s.ObfsMode = "audio"
+		s.ObfsMode = def.ObfsMode
+		fixes = append(fixes, "obfsMode")
 	}
 	if strings.EqualFold(strings.TrimSpace(s.TurnTransport), "tcp") {
 		s.TurnTransport = "tcp"
 	} else {
+		if s.TurnTransport != "" && !strings.EqualFold(strings.TrimSpace(s.TurnTransport), "udp") {
+			fixes = append(fixes, "turnTransport")
+		}
 		s.TurnTransport = "udp"
 	}
 	switch strings.ToLower(strings.TrimSpace(s.VkAuthMode)) {
-	case "anonymous", "account":
+	case "teams", "anonymous", "account":
 		s.VkAuthMode = strings.ToLower(strings.TrimSpace(s.VkAuthMode))
 	default:
-		s.VkAuthMode = "teams"
+		s.VkAuthMode = def.VkAuthMode
+		fixes = append(fixes, "vkAuthMode")
 	}
 	if strings.EqualFold(strings.TrimSpace(s.VkAnonPath), "legacy") {
 		s.VkAnonPath = "legacy"
 	} else {
+		if s.VkAnonPath != "" && !strings.EqualFold(strings.TrimSpace(s.VkAnonPath), "vkcalls") {
+			fixes = append(fixes, "vkAnonPath")
+		}
 		s.VkAnonPath = "vkcalls"
 	}
 	switch strings.ToLower(strings.TrimSpace(s.CaptchaMode)) {
-	case "rjs", "wv":
+	case "auto", "rjs", "wv":
 		s.CaptchaMode = strings.ToLower(strings.TrimSpace(s.CaptchaMode))
 	default:
-		s.CaptchaMode = "auto"
+		s.CaptchaMode = def.CaptchaMode
+		fixes = append(fixes, "captchaMode")
 	}
-	if s.Workers <= 0 {
-		s.Workers = def.Workers
+	if s.Workers < 1 || s.Workers > 64 {
+		if s.Workers != 0 {
+			fixes = append(fixes, "workers")
+		}
+		s.Workers = clampInt(s.Workers, 1, 64, def.Workers)
 	}
-	if s.AccountPerHash <= 0 {
-		s.AccountPerHash = def.AccountPerHash
+	if s.AccountPerHash < 1 || s.AccountPerHash > 16 {
+		if s.AccountPerHash != 0 {
+			fixes = append(fixes, "accountPerHash")
+		}
+		s.AccountPerHash = clampInt(s.AccountPerHash, 1, 16, def.AccountPerHash)
 	}
-	if strings.TrimSpace(s.GoDNS) == "" {
+	if !isValidGoDNSValue(s.GoDNS) {
+		if s.GoDNS != "" {
+			fixes = append(fixes, "goDns")
+		}
 		s.GoDNS = def.GoDNS
+	} else {
+		s.GoDNS = strings.TrimSpace(s.GoDNS)
 	}
-	if len(s.DNSFallback) == 0 {
-		s.DNSFallback = def.DNSFallback
+
+	cleanFallback := make([]string, 0, len(s.DNSFallback))
+	for _, item := range s.DNSFallback {
+		trimmed := strings.TrimSpace(item)
+		if isValidDNSEntry(trimmed) {
+			cleanFallback = append(cleanFallback, trimmed)
+		} else if trimmed != "" {
+			fixes = append(fixes, "dnsFallback")
+		}
 	}
-	if strings.TrimSpace(s.SocksAddr) == "" {
+	if len(cleanFallback) == 0 {
+		cleanFallback = append([]string(nil), def.DNSFallback...)
+	}
+	s.DNSFallback = cleanFallback
+
+	if !isValidIPv4CSV(s.CustomDNS) {
+		s.CustomDNS = ""
+		fixes = append(fixes, "customDns")
+	} else {
+		s.CustomDNS = strings.TrimSpace(s.CustomDNS)
+	}
+
+	if !isValidTurnHostsString(s.TurnHosts) {
+		s.TurnHosts = ""
+		fixes = append(fixes, "turnHosts")
+	} else {
+		s.TurnHosts = strings.TrimSpace(s.TurnHosts)
+	}
+
+	if tpStr := strings.TrimSpace(s.TurnPort); tpStr != "" {
+		if tp, err := strconv.Atoi(tpStr); err != nil || tp < 1 || tp > 65535 {
+			s.TurnPort = ""
+			fixes = append(fixes, "turnPort")
+		} else {
+			s.TurnPort = strconv.Itoa(tp)
+		}
+	}
+
+	if !isValidHostPort(s.SocksAddr) {
+		if s.SocksAddr != "" {
+			fixes = append(fixes, "socksAddr")
+		}
 		s.SocksAddr = def.SocksAddr
+	} else {
+		s.SocksAddr = strings.TrimSpace(s.SocksAddr)
 	}
+	if s.SocksAuth && (strings.TrimSpace(s.SocksUser) == "" || strings.TrimSpace(s.SocksPass) == "") {
+		s.SocksAuth = false
+		fixes = append(fixes, "socksAuth")
+	}
+
 	if s.DefaultDirectPort < 1 || s.DefaultDirectPort > 65535 {
+		if s.DefaultDirectPort != 0 {
+			fixes = append(fixes, "defaultDirectPort")
+		}
 		s.DefaultDirectPort = def.DefaultDirectPort
 	}
-	if s.DefaultRawPort < 1 || s.DefaultRawPort > 65535 {
+	if s.DefaultRawPort < 1 || s.DefaultRawPort > 65535 || s.DefaultRawPort == s.DefaultDirectPort {
+		if s.DefaultRawPort != 0 {
+			fixes = append(fixes, "defaultRawPort")
+		}
 		s.DefaultRawPort = def.DefaultRawPort
+		if s.DefaultRawPort == s.DefaultDirectPort {
+			s.DefaultRawPort = 56004
+			if s.DefaultDirectPort == 56004 {
+				s.DefaultRawPort = 56005
+			}
+		}
 	}
+
 	switch strings.ToLower(strings.TrimSpace(s.BypassMode)) {
-	case "exclude", "whitelist":
+	case "all", "exclude", "whitelist":
 		s.BypassMode = strings.ToLower(strings.TrimSpace(s.BypassMode))
 	default:
-		s.BypassMode = "all"
+		if s.BypassMode != "" {
+			fixes = append(fixes, "bypassMode")
+		}
+		s.BypassMode = def.BypassMode
 	}
-	return s
+	if len(s.BypassRules) > maxBypassRuleBytes || containsControlChars(s.BypassRules) {
+		s.BypassRules = ""
+		fixes = append(fixes, "bypassRules")
+	}
+
+	s.UpdateRepo = strings.TrimSpace(strings.Trim(s.UpdateRepo, "/"))
+	if s.UpdateRepo != "" && !isValidGitHubRepoSlug(s.UpdateRepo) {
+		s.UpdateRepo = ""
+		s.UpdateCheckEnabled = false
+		fixes = append(fixes, "updateRepo")
+	}
+	if s.LastUpdateCheckAt < 0 {
+		s.LastUpdateCheckAt = 0
+		fixes = append(fixes, "lastUpdateCheckAt")
+	}
+	return s, fixes
+}
+
+func clampInt(v, minV, maxV, fallback int) int {
+	if v <= 0 {
+		return fallback
+	}
+	if v < minV {
+		return minV
+	}
+	if v > maxV {
+		return maxV
+	}
+	return v
+}
+
+func strictDecodeSettingsBytes(raw []byte) (Settings, error) {
+	if len(raw) == 0 {
+		return Settings{}, errors.New("empty settings file")
+	}
+	if len(raw) > maxSettingsFileBytes {
+		return Settings{}, fmt.Errorf("settings file exceeds %d bytes", maxSettingsFileBytes)
+	}
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) < 2 || trimmed[0] != '{' || trimmed[len(trimmed)-1] != '}' {
+		return Settings{}, errors.New("settings payload is not a JSON object")
+	}
+	var disk Settings
+	dec := json.NewDecoder(bytes.NewReader(trimmed))
+	if err := dec.Decode(&disk); err != nil {
+		return Settings{}, err
+	}
+	if dec.More() {
+		return Settings{}, errors.New("trailing garbage after JSON object")
+	}
+	if encPass := disk.SocksPass; encPass != "" {
+		plain, err := UnprotectString(encPass)
+		if err != nil {
+			// Clear undecryptable DPAPI ciphertext safely rather than crashing or breaking auth
+			disk.SocksPass = ""
+			disk.SocksAuth = false
+		} else {
+			disk.SocksPass = plain
+		}
+	}
+	return disk, nil
+}
+
+func sha256Hex(b []byte) string {
+	sum := sha256.Sum256(b)
+	return hex.EncodeToString(sum[:])
+}
+
+func tryReadVerifiedSettingsFile(dataPath, sumPath string, requireChecksum bool) (Settings, []string, error) {
+	info, err := os.Stat(dataPath)
+	if err != nil {
+		return Settings{}, nil, err
+	}
+	if info.IsDir() || info.Size() <= 0 || info.Size() > maxSettingsFileBytes {
+		return Settings{}, nil, fmt.Errorf("invalid settings file size %d", info.Size())
+	}
+	raw, err := os.ReadFile(dataPath)
+	if err != nil {
+		return Settings{}, nil, err
+	}
+	if sumBytes, sumErr := os.ReadFile(sumPath); sumErr == nil {
+		expected := strings.TrimSpace(string(sumBytes))
+		if expected != "" && !strings.EqualFold(expected, sha256Hex(raw)) {
+			// File bytes modified externally or partially corrupted: only allow if strict decode AND validation pass zero repairs
+			disk, decErr := strictDecodeSettingsBytes(raw)
+			if decErr != nil {
+				return Settings{}, nil, fmt.Errorf("checksum mismatch & malformed JSON: %w", decErr)
+			}
+			if valErr := ValidateSettings(disk); valErr != nil {
+				return Settings{}, nil, fmt.Errorf("checksum mismatch & invalid values: %w", valErr)
+			}
+			return disk, []string{"checksum_resynced"}, nil
+		}
+	} else if requireChecksum {
+		return Settings{}, nil, errors.New("missing backup checksum")
+	}
+
+	disk, err := strictDecodeSettingsBytes(raw)
+	if err != nil {
+		return Settings{}, nil, err
+	}
+	clean, fixes := sanitizeSettings(disk)
+	return clean, fixes, nil
+}
+
+func quarantineDamagedFile(path string) {
+	if _, err := os.Stat(path); err != nil {
+		return
+	}
+	dst := fmt.Sprintf("%s.corrupt.%d", path, time.Now().Unix())
+	_ = os.Rename(path, dst)
 }
 
 func (s *SettingsService) ensureLoadedLocked() {
@@ -208,20 +654,95 @@ func (s *SettingsService) ensureLoadedLocked() {
 		return
 	}
 	s.settings = DefaultSettings()
-	raw, err := os.ReadFile(settingsFilePath())
-	if err == nil {
-		var disk Settings
-		if json.Unmarshal(raw, &disk) == nil {
-			if encPass := disk.SocksPass; encPass != "" {
-				if plain, err := UnprotectString(encPass); err == nil {
-					disk.SocksPass = plain
-				}
+
+	mainPath := settingsFilePath()
+	sumPath := settingsChecksumPath()
+	bakPath := settingsBackupPath()
+
+	_, statErr := os.Stat(mainPath)
+	switch {
+	case os.IsNotExist(statErr):
+		// First launch or missing main file: try backup before falling back to defaults
+		if bak, _, err := tryReadVerifiedSettingsFile(bakPath, "", false); err == nil {
+			s.settings = bak
+			s.recoveryWarning = "Recovered settings from backup because settings.json was missing."
+			_ = s.persistLocked()
+		} else {
+			_ = s.persistLocked()
+		}
+
+	default:
+		disk, fixes, err := tryReadVerifiedSettingsFile(mainPath, sumPath, false)
+		if err != nil {
+			quarantineDamagedFile(mainPath)
+			if bak, _, bakErr := tryReadVerifiedSettingsFile(bakPath, "", false); bakErr == nil {
+				s.settings = bak
+				s.recoveryWarning = fmt.Sprintf("Damaged settings file was quarantined (%v); restored last known good backup.", err)
+			} else {
+				s.settings = DefaultSettings()
+				s.recoveryWarning = fmt.Sprintf("Damaged settings file was quarantined (%v); reset to safe defaults to prevent a crash loop.", err)
 			}
-			s.settings = normalizeSettings(disk)
+			_ = s.persistLocked()
+		} else {
+			s.settings = disk
+			if len(fixes) > 0 && !(len(fixes) == 1 && fixes[0] == "checksum_resynced") {
+				s.recoveryWarning = fmt.Sprintf("Repaired invalid settings fields (%s) before startup.", strings.Join(fixes, ", "))
+				_ = s.persistLocked()
+			} else if len(fixes) == 1 && fixes[0] == "checksum_resynced" {
+				_ = s.persistLocked()
+			}
 		}
 	}
+
+	// Startup crash-loop guard: if previous startup crashed repeatedly before completing, disable AutoConnect safely.
+	if s.checkAndIncrementBootGuardLocked() && s.settings.AutoConnect {
+		s.settings.AutoConnect = false
+		msg := "Detected repeated unfinished startups — disabled Auto-Connect to prevent a crash loop."
+		if s.recoveryWarning != "" {
+			s.recoveryWarning += " " + msg
+		} else {
+			s.recoveryWarning = msg
+		}
+		_ = s.persistLocked()
+	}
+
 	s.settings.AutoStart = IsAutoStartEnabled()
 	s.loaded = true
+}
+
+type bootGuardState struct {
+	PendingCount int   `json:"pendingCount"`
+	UpdatedAt    int64 `json:"updatedAt"`
+}
+
+func (s *SettingsService) checkAndIncrementBootGuardLocked() bool {
+	p := bootGuardPath()
+	var st bootGuardState
+	if raw, err := os.ReadFile(p); err == nil {
+		_ = json.Unmarshal(raw, &st)
+	}
+	crashedLoop := st.PendingCount >= 2
+	st.PendingCount++
+	st.UpdatedAt = time.Now().Unix()
+	if data, err := json.Marshal(st); err == nil {
+		_ = AtomicWrite(p, data, 0o600)
+	}
+	return crashedLoop
+}
+
+// MarkStartupHealthy clears the crash-loop counter once startup succeeds cleanly.
+func (s *SettingsService) MarkStartupHealthy() {
+	_ = os.Remove(bootGuardPath())
+}
+
+// ConsumeRecoveryWarning returns and clears any settings repair or crash-recovery warning message.
+func (s *SettingsService) ConsumeRecoveryWarning() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.ensureLoadedLocked()
+	w := s.recoveryWarning
+	s.recoveryWarning = ""
+	return w
 }
 
 func (s *SettingsService) persistLocked() error {
@@ -237,7 +758,15 @@ func (s *SettingsService) persistLocked() error {
 	if err != nil {
 		return err
 	}
-	return AtomicWrite(settingsFilePath(), data, 0o600)
+	sum := sha256Hex(data)
+	if err := AtomicWrite(settingsFilePath(), data, 0o600); err != nil {
+		return err
+	}
+	if err := AtomicWrite(settingsChecksumPath(), []byte(sum+"\n"), 0o600); err != nil {
+		return err
+	}
+	_ = AtomicWrite(settingsBackupPath(), data, 0o600)
+	return nil
 }
 
 func (s *SettingsService) GetSettings() Settings {
@@ -248,20 +777,23 @@ func (s *SettingsService) GetSettings() Settings {
 }
 
 func (s *SettingsService) SaveSettings(next Settings) (Settings, error) {
+	if err := ValidateSettings(next); err != nil {
+		return s.GetSettings(), err
+	}
+	normalized, _ := sanitizeSettings(next)
+
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.ensureLoadedLocked()
 
 	prevBypass := s.settings.BypassRules
-	next = normalizeSettings(next)
-
-	if next.AutoStart != s.settings.AutoStart {
-		if err := SetAutoStart(next.AutoStart); err != nil {
+	if normalized.AutoStart != s.settings.AutoStart {
+		if err := SetAutoStart(normalized.AutoStart); err != nil {
 			return s.settings, err
 		}
 	}
-	s.settings = next
-	if prevBypass != next.BypassRules {
+	s.settings = normalized
+	if prevBypass != normalized.BypassRules {
 		ClearBypassResolveCache()
 	}
 	if err := s.persistLocked(); err != nil {
@@ -271,7 +803,25 @@ func (s *SettingsService) SaveSettings(next Settings) (Settings, error) {
 	return s.settings, nil
 }
 
-// SetActiveProfile updates activeProfileId / activeGroupId directly without disturbing other settings.
+// ResetSettings restores safe factory defaults (English UI, safe ports, autoConnect off).
+func (s *SettingsService) ResetSettings() (Settings, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.ensureLoadedLocked()
+	def := DefaultSettings()
+	def.ActiveProfileID = s.settings.ActiveProfileID
+	def.ActiveGroupID = s.settings.ActiveGroupID
+	def.AutoStart = s.settings.AutoStart
+	s.settings = def
+	ClearBypassResolveCache()
+	if err := s.persistLocked(); err != nil {
+		return s.settings, err
+	}
+	emitEvent("settings:changed", s.settings)
+	return s.settings, nil
+}
+
+// SetActiveSelection updates activeProfileId / activeGroupId directly without disturbing other settings.
 func (s *SettingsService) SetActiveSelection(profileID, groupID string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
