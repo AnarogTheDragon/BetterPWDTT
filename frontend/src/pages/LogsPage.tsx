@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import {
   IconCopy,
   IconFileDownload,
+  IconFolderOpen,
   IconSearch,
   IconTrash,
 } from "@tabler/icons-react";
@@ -70,8 +71,16 @@ export function LogsPage({
     }
   };
 
+  const handleOpenLogsFolder = async () => {
+    try {
+      await api.settings.OpenLogsFolder();
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : String(err));
+    }
+  };
+
   return (
-    <div>
+    <div className="logs-page">
       <div className="page-header">
         <div>
           <h1 className="page-title">{t("navLogs")}</h1>
@@ -83,6 +92,9 @@ export function LogsPage({
           <button type="button" className="btn" onClick={handleCopy}>
             <IconCopy size={16} /> {t("copyBtn")}
           </button>
+          <button type="button" className="btn" onClick={handleOpenLogsFolder}>
+            <IconFolderOpen size={16} /> {t("openLogsFolderBtn")}
+          </button>
           <button type="button" className="btn" onClick={handleSaveBugReport}>
             <IconFileDownload size={16} /> {t("bugReportBtn")}
           </button>
@@ -92,19 +104,10 @@ export function LogsPage({
         </div>
       </div>
 
-      <div className="card">
-        <div
-          style={{
-            display: "flex",
-            flexWrap: "wrap",
-            gap: 10,
-            justifyContent: "space-between",
-            alignItems: "center",
-            marginBlockEnd: 12,
-          }}
-        >
+      <div className="card logs-card">
+        <div className="logs-toolbar">
           <div className="row-actions">
-            {["ALL", "DEBUG", "INFO", "WARN", "ERROR"].map((lvl) => (
+            {["ALL", "INFO", "WARNING", "ERROR"].map((lvl) => (
               <button
                 key={lvl}
                 type="button"
@@ -163,7 +166,7 @@ export function LogsPage({
               <div key={`${entry.time}-${idx}`} className="log-line">
                 <span className="log-time">{entry.time}</span>
                 <span className={`log-lvl-${entry.level}`}>{entry.level}</span>
-                <span>{entry.message}</span>
+                <span className="log-msg">{entry.message}</span>
               </div>
             ))
           )}

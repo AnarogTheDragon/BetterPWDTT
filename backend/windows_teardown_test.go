@@ -239,7 +239,7 @@ func TestDirtySessionDetectedAndCleanedOnStartupAndPreConnect(t *testing.T) {
 	logs := svc.GetLogs()
 	foundStartupWarn := false
 	for _, entry := range logs {
-		if entry.Level == "WARN" && strings.Contains(entry.Message, "Detected unclean previous shutdown (startup)") {
+		if entry.Level == "WARNING" && strings.Contains(entry.Message, "Detected unclean previous shutdown (startup)") {
 			foundStartupWarn = true
 			break
 		}
@@ -278,7 +278,7 @@ func TestDirtySessionDetectedAndCleanedOnStartupAndPreConnect(t *testing.T) {
 
 	foundDisconnectOrPreConnectWarn := false
 	for _, entry := range svc.GetLogs() {
-		if entry.Level == "WARN" && strings.Contains(entry.Message, "Detected unclean previous shutdown") &&
+		if entry.Level == "WARNING" && strings.Contains(entry.Message, "Detected unclean previous shutdown") &&
 			(strings.Contains(entry.Message, "(disconnect)") || strings.Contains(entry.Message, "(pre-connect)")) {
 			foundDisconnectOrPreConnectWarn = true
 			break

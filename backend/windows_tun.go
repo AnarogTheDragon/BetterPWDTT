@@ -227,11 +227,11 @@ func (m *WindowsTunManager) ApplyWG(conf string, turnIPs, bypassCIDRs []string, 
 	logger := &device.Logger{
 		Verbosef: func(format string, args ...interface{}) {
 			if core.IsVerboseLogging() {
-				logf("[DEBUG] [WG] " + fmt.Sprintf(format, args...))
+				logf("[WG] " + fmt.Sprintf(format, args...))
 			}
 		},
 		Errorf: func(format string, args ...interface{}) {
-			logf("[VERBOSE] [ERROR] [WG] " + fmt.Sprintf(format, args...))
+			logf("[ERROR] [WG] " + fmt.Sprintf(format, args...))
 		},
 	}
 	dev := device.NewDevice(tunDev, conn.NewDefaultBind(), logger)

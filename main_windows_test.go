@@ -3,7 +3,10 @@
 package main
 
 import (
+	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/wailsapp/wails/v3/pkg/application"
 	"github.com/wailsapp/wails/v3/pkg/events"
@@ -87,5 +90,65 @@ func TestTrayMenuOmitsConnectAndBuildsOpenAndExit(t *testing.T) {
 	_, ruOpen, ruExit := buildTrayMenu(application.NewMenu, "ru", func() {}, func() {})
 	if ruOpen.Label() != "Открыть BetterPWDTT" || ruExit.Label() != "Выход" {
 		t.Fatalf("unexpected Russian tray labels: open=%q exit=%q", ruOpen.Label(), ruExit.Label())
+	}
+}
+
+func TestShutdownCoordinatorTrayExitAndWindowCloseWaitCleanly(t *testing.T) {
+	var cleanups atomic.Int32
+	var hides atomic.Int32
+	var quits atomic.Int32
+	cleanupStarted := make(chan struct{})
+	releaseCleanup := make(chan struct{})
+	quitDone := make(chan struct{})
+
+	sc := &shutdownCoordinator{
+		onCleanup: func(reason string) {
+			cleanups.Add(1)
+			close(cleanupStarted)
+			<-releaseCleanup
+		},
+		onHideWindow: func() {
+			hides.Add(1)
+		},
+		onAppQuit: func() {
+			quits.Add(1)
+			close(quitDone)
+		},
+	}
+
+	sc.requestQuit("tray_exit")
+	<-cleanupStarted
+
+	// Concurrent OnShutdown caller must block until cleanup completes, never self-deadlock.
+	var wg sync.WaitGroup
+	wg.Add(1)
+	onShutdownDone := make(chan struct{})
+	go func() {
+		defer wg.Done()
+		sc.performShutdown("app_shutdown")
+		close(onShutdownDone)
+	}()
+
+	time.Sleep(30 * time.Millisecond)
+	if quits.Load() != 0 {
+		t.Fatal("app.Quit must wait until cleanup finishes")
+	}
+
+	close(releaseCleanup)
+
+	select {
+	case <-onShutdownDone:
+	case <-time.After(1 * time.Second):
+		t.Fatal("performShutdown deadlocked instead of returning after cleanup completed")
+	}
+	select {
+	case <-quitDone:
+	case <-time.After(1 * time.Second):
+		t.Fatal("onAppQuit did not run after cleanup completed")
+	}
+	wg.Wait()
+
+	if cleanups.Load() != 1 || hides.Load() != 1 || quits.Load() != 1 {
+		t.Fatalf("unexpected shutdown counts: cleanups=%d hides=%d quits=%d", cleanups.Load(), hides.Load(), quits.Load())
 	}
 }

@@ -769,6 +769,12 @@ func (s *SettingsService) ensureLoadedLocked() {
 	s.settings.AutoStart = IsAutoStartEnabled()
 	core.SetVerboseLogging(s.settings.VerboseLogs)
 	s.loaded = true
+	if s.recoveryWarning != "" {
+		AppLogf("WARNING", "[SETTINGS] %s", s.recoveryWarning)
+	} else {
+		AppLogf("INFO", "[SETTINGS] Loaded settings (lang=%s, debug=%v, mode=%s, vkAuth=%s, goDns=%s)",
+			s.settings.Language, s.settings.VerboseLogs, s.settings.Mode, s.settings.VkAuthMode, s.settings.GoDNS)
+	}
 }
 
 type bootGuardState struct {
@@ -839,6 +845,7 @@ func (s *SettingsService) GetSettings() Settings {
 
 func (s *SettingsService) SaveSettings(next Settings) (Settings, error) {
 	if err := ValidateSettings(next); err != nil {
+		AppLogf("ERROR", "[SETTINGS] Rejected invalid settings update: %v", err)
 		return s.GetSettings(), err
 	}
 	normalized, _ := sanitizeSettings(next)
@@ -847,9 +854,11 @@ func (s *SettingsService) SaveSettings(next Settings) (Settings, error) {
 	defer s.mu.Unlock()
 	s.ensureLoadedLocked()
 
+	prev := s.settings
 	prevBypass := s.settings.BypassRules
 	if normalized.AutoStart != s.settings.AutoStart {
 		if err := SetAutoStart(normalized.AutoStart); err != nil {
+			AppLogf("ERROR", "[SETTINGS] Failed updating Windows Auto-Start (%v): %v", normalized.AutoStart, err)
 			return s.settings, err
 		}
 	}
@@ -859,7 +868,11 @@ func (s *SettingsService) SaveSettings(next Settings) (Settings, error) {
 		ClearBypassResolveCache()
 	}
 	if err := s.persistLocked(); err != nil {
+		AppLogf("ERROR", "[SETTINGS] Failed persisting settings: %v", err)
 		return s.settings, err
+	}
+	if diff := summarizeSettingsDiff(prev, normalized); diff != "" {
+		AppLogf("INFO", "[SETTINGS] Updated: %s", diff)
 	}
 	emitEvent("settings:changed", s.settings)
 	return s.settings, nil
@@ -878,22 +891,30 @@ func (s *SettingsService) ResetSettings() (Settings, error) {
 	core.SetVerboseLogging(s.settings.VerboseLogs)
 	ClearBypassResolveCache()
 	if err := s.persistLocked(); err != nil {
+		AppLogf("ERROR", "[SETTINGS] ResetSettings persist failed: %v", err)
 		return s.settings, err
 	}
+	AppLog("INFO", "[SETTINGS] Restored factory default settings")
 	emitEvent("settings:changed", s.settings)
 	return s.settings, nil
 }
 
-// SetLogPreferences updates VerboseLogs and LogsAutoScroll atomically without overwriting draft settings.
+// SetLogPreferences updates Debug mode (VerboseLogs) and LogsAutoScroll atomically without overwriting draft settings.
 func (s *SettingsService) SetLogPreferences(verboseLogs, logsAutoScroll bool) (Settings, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.ensureLoadedLocked()
+	prevDebug := s.settings.VerboseLogs
+	prevScroll := s.settings.LogsAutoScroll
 	s.settings.VerboseLogs = verboseLogs
 	s.settings.LogsAutoScroll = logsAutoScroll
 	core.SetVerboseLogging(verboseLogs)
 	if err := s.persistLocked(); err != nil {
+		AppLogf("ERROR", "[SETTINGS] Failed updating log preferences: %v", err)
 		return s.settings, err
+	}
+	if prevDebug != verboseLogs || prevScroll != logsAutoScroll {
+		AppLogf("INFO", "[SETTINGS] Log preferences updated: debug=%v (was %v), autoScroll=%v (was %v)", verboseLogs, prevDebug, logsAutoScroll, prevScroll)
 	}
 	emitEvent("settings:changed", s.settings)
 	return s.settings, nil
@@ -935,17 +956,24 @@ func (s *SettingsService) apiBase() string {
 }
 
 func (s *SettingsService) RegisterURIHandlers() error {
-	return RegisterURIHandlers()
+	if err := RegisterURIHandlers(); err != nil {
+		AppLogf("ERROR", "[SETTINGS] RegisterURIHandlers failed: %v", err)
+		return err
+	}
+	AppLog("INFO", "[SETTINGS] Registered qwdtt:// and wdtt:// URI protocol handlers")
+	return nil
 }
 
 func (s *SettingsService) SetAutoStart(enabled bool) error {
 	if err := SetAutoStart(enabled); err != nil {
+		AppLogf("ERROR", "[SETTINGS] SetAutoStart(%v) failed: %v", enabled, err)
 		return err
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.ensureLoadedLocked()
 	s.settings.AutoStart = enabled
+	AppLogf("INFO", "[SETTINGS] Windows Auto-Start updated: enabled=%v", enabled)
 	return s.persistLocked()
 }
 
@@ -956,6 +984,7 @@ func (s *SettingsService) CheckForUpdates() UpdateCheckResult {
 	s.ensureLoadedLocked()
 	enabled := s.settings.UpdateCheckEnabled
 	s.mu.Unlock()
+	AppLogf("INFO", "[SETTINGS] Checking GitHub releases for %s (current=v%s)", UpdateGitHubRepo, AppVersion)
 
 	now := time.Now().Unix()
 	res := UpdateCheckResult{
@@ -1009,6 +1038,7 @@ func (s *SettingsService) CheckForUpdates() UpdateCheckResult {
 	s.settings.LastUpdateCheckAt = now
 	_ = s.persistLocked()
 	s.mu.Unlock()
+	AppLogf("INFO", "[SETTINGS] GitHub release check complete: current=v%s latest=v%s updateAvailable=%v", AppVersion, res.LatestVersion, res.Available)
 
 	return res
 }
@@ -1019,6 +1049,7 @@ func (s *SettingsService) CheckForUpdatesIfEnabled() UpdateCheckResult {
 	s.ensureLoadedLocked()
 	enabled := s.settings.UpdateCheckEnabled
 	s.mu.Unlock()
+	AppLogf("INFO", "[SETTINGS] Checking GitHub releases for %s (current=v%s)", UpdateGitHubRepo, AppVersion)
 	if !enabled {
 		return UpdateCheckResult{
 			Enabled:        false,
@@ -1040,6 +1071,7 @@ func (s *SettingsService) OpenGitHubPage(targetURL string) error {
 		fallback = UpdateGitHubReleasesURL
 	}
 	dest := sanitizeOfficialGitHubURL(trimmed, fallback)
+	AppLogf("INFO", "[SETTINGS] Opening GitHub URL: %s", dest)
 	if a := getApp(); a != nil && a.Browser != nil {
 		if err := a.Browser.OpenURL(dest); err == nil {
 			return nil
@@ -1106,14 +1138,17 @@ func (s *SettingsService) GenerateBugReport(recentLogs []string) string {
 }
 
 func (s *SettingsService) SaveBugReport(recentLogs []string) (string, error) {
-	if _, err := EnsureAppDirs(); err != nil {
+	logsDir, err := EnsureLogsDir()
+	if err != nil {
 		return "", err
 	}
 	report := s.GenerateBugReport(recentLogs)
-	out := filepath.Join(ConfigDir(), "logs", fmt.Sprintf("bugreport-%s.txt", time.Now().Format("20060102-150405")))
+	out := filepath.Join(logsDir, fmt.Sprintf("bugreport-%s.txt", time.Now().Format("02-01-2006_15-04-05")))
 	if err := AtomicWrite(out, []byte(report), 0o600); err != nil {
+		AppLogf("ERROR", "[SETTINGS] Failed saving bug report: %v", err)
 		return "", err
 	}
+	AppLogf("INFO", "[SETTINGS] Saved redacted bug report to %s", out)
 	return out, nil
 }
 
@@ -1122,6 +1157,16 @@ func (s *SettingsService) OpenConfigFolder() error {
 	if err != nil {
 		dir = ConfigDir()
 	}
+	AppLogf("INFO", "[SETTINGS] Opening config directory: %s", dir)
+	return exec.Command("explorer.exe", dir).Start()
+}
+
+func (s *SettingsService) OpenLogsFolder() error {
+	dir, err := EnsureLogsDir()
+	if err != nil {
+		return err
+	}
+	AppLogf("INFO", "[SETTINGS] Opening logs folder: %s", dir)
 	return exec.Command("explorer.exe", dir).Start()
 }
 

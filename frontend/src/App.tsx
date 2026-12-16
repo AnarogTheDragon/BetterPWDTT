@@ -8,6 +8,7 @@ import {
   IconServer,
   IconSettings,
   IconTerminal2,
+  IconX,
 } from "@tabler/icons-react";
 import {
   api,
@@ -126,13 +127,20 @@ export function App() {
   const lang: Lang = settings.language === "ru" ? "ru" : "en";
   const t = useT(lang);
 
-  const pushToast = useCallback((text: string) => {
-    const id = Date.now() + Math.floor(Math.random() * 1000);
-    setToasts((prev) => [...prev.slice(-3), { id, text }]);
-    setTimeout(() => {
-      setToasts((prev) => prev.filter((item) => item.id !== id));
-    }, 3800);
+  const dismissToast = useCallback((id: number) => {
+    setToasts((prev) => prev.filter((item) => item.id !== id));
   }, []);
+
+  const pushToast = useCallback(
+    (text: string) => {
+      const id = Date.now() + Math.floor(Math.random() * 1000);
+      setToasts((prev) => [...prev.slice(-3), { id, text }]);
+      setTimeout(() => {
+        dismissToast(id);
+      }, 4500);
+    },
+    [dismissToast],
+  );
 
   // Apply color-scheme attribute cleanly for light-dark() CSS tokens
   useEffect(() => {
@@ -463,10 +471,23 @@ export function App() {
       </main>
 
       {toasts.length > 0 && (
-        <div className="toast-rack" aria-live="polite">
+        <div
+          className="toast-rack"
+          role="region"
+          aria-label={t("notificationsRegionLabel")}
+          aria-live="polite"
+        >
           {toasts.map((item) => (
             <div key={item.id} className="toast">
-              {item.text}
+              <span className="toast-message">{item.text}</span>
+              <button
+                type="button"
+                className="toast-close"
+                aria-label={t("closeBtn")}
+                onClick={() => dismissToast(item.id)}
+              >
+                <IconX size={14} aria-hidden="true" />
+              </button>
             </div>
           ))}
         </div>

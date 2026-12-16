@@ -166,6 +166,7 @@ func (s *AuthService) OpenVKLogin() error {
 	if a == nil {
 		return errors.New("application runtime not ready")
 	}
+	AppLog("INFO", "[AUTH] Opening VK Account sign-in window")
 
 	s.mu.Lock()
 	if s.loginWindow != nil {
@@ -223,6 +224,7 @@ func (s *AuthService) ClearVKSessionData() error {
 	s.saveMarker(false)
 	wvDir := filepath.Join(ConfigDir(), "webview2")
 	_ = os.RemoveAll(filepath.Join(wvDir, "EBWebView", "Default", "Network", "Cookies"))
+	AppLog("INFO", "[AUTH] Cleared VK session cookies and login state")
 	return nil
 }
 

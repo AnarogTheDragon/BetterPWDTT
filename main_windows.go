@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -72,13 +73,41 @@ func main() {
 
 	if link := extractDeepLinkArg(os.Args[1:]); link != "" {
 		profilesSvc.QueueDeepLink(link)
+		backend.AppLog("INFO", "[APP] Queued deep-link configuration from launch arguments")
 	}
 
-	var quitting atomic.Bool
 	var mainWin *application.WebviewWindow
-	showMainWindow := func() {
+	var app *application.App
+	sc := &shutdownCoordinator{
+		onCleanup: func(reason string) {
+			backend.AppLogf("INFO", "[APP] Shutdown sequence initiated (reason=%s)", reason)
+			authSvc.CancelPendingChallenges()
+			_ = tunnelSvc.Disconnect()
+			backend.AppLogf("INFO", "[APP] Closing BetterPWDTT cleanly (reason=%s)", reason)
+			if path, err := tunnelSvc.FlushDebugLogsOnShutdown(); err != nil {
+				log.Printf("[APP] Failed to flush debug logs on shutdown: %v", err)
+			} else if path != "" {
+				log.Printf("[APP] Flushed RAM logs to %s", path)
+			}
+		},
+		onHideWindow: func() {
+			if mainWin != nil {
+				mainWin.Hide()
+			}
+		},
+		onAppQuit: func() {
+			if app != nil {
+				app.Quit()
+			}
+		},
+	}
+
+	showMainWindow := func(source string) {
 		if mainWin == nil {
 			return
+		}
+		if source != "" {
+			backend.AppLogf("INFO", "[TRAY] Opening main window (%s)", source)
 		}
 		if mainWin.IsMinimised() {
 			mainWin.UnMinimise()
@@ -92,8 +121,10 @@ func main() {
 	}
 
 	initialSettings := settingsSvc.GetSettings()
+	backend.AppLogf("INFO", "[APP] Starting BetterPWDTT v%s (pid=%d, admin=%v, debug=%v, startMinimized=%v, minimizeToTray=%v, lang=%s)",
+		backend.AppVersion, os.Getpid(), backend.IsProcessElevated(), initialSettings.VerboseLogs, initialSettings.StartMinimized, initialSettings.MinimizeToTray, initialSettings.Language)
 
-	app := application.New(application.Options{
+	app = application.New(application.Options{
 		Name:        "BetterPWDTT",
 		Description: "BetterPWDTT — Windows Desktop qWDTT VPN & Proxy Client",
 		Icon:        appIconPNG,
@@ -117,17 +148,16 @@ func main() {
 			OnSecondInstanceLaunch: func(data application.SecondInstanceData) {
 				if link := extractDeepLinkArg(data.Args); link != "" {
 					profilesSvc.QueueDeepLink(link)
+					backend.AppLog("INFO", "[APP] Received deep-link URI from second instance launch")
 				}
-				showMainWindow()
+				showMainWindow("second_instance")
 			},
 		},
 		RawMessageHandler: func(w application.Window, message string, originInfo *application.OriginInfo) {
 			backend.HandleAuthRawMessage(authSvc, w, message, originInfo)
 		},
 		OnShutdown: func() {
-			quitting.Store(true)
-			authSvc.CancelPendingChallenges()
-			_ = tunnelSvc.Disconnect()
+			sc.performShutdown("app_shutdown")
 		},
 	})
 
@@ -147,53 +177,50 @@ func main() {
 			Theme: application.Dark,
 		},
 	})
+	if initialSettings.StartMinimized {
+		backend.AppLog("INFO", "[APP] Started minimized to system tray")
+	} else {
+		backend.AppLog("INFO", "[APP] Main window displayed")
+	}
 
 	// Use RegisterHook on Common.WindowClosing so e.Cancel() runs synchronously
 	// BEFORE Wails' built-in WindowClosing destructor listener runs and destroys mainWin.
-	var shutdownStarted atomic.Bool
-	shutdownFinished := make(chan struct{})
-	performShutdown := func() {
-		if shutdownStarted.CompareAndSwap(false, true) {
-			defer close(shutdownFinished)
-			quitting.Store(true)
-			authSvc.CancelPendingChallenges()
-			_ = tunnelSvc.Disconnect()
-		}
-		<-shutdownFinished
-	}
 	uninstallSigHandler := backend.InstallShutdownSignalHandler(func() {
-		performShutdown()
+		sc.performShutdown("os_signal")
 		app.Quit()
 	})
 	defer uninstallSigHandler()
 
-	var quitOnce atomic.Bool
-	shutdownAndQuit := func() {
-		if quitOnce.CompareAndSwap(false, true) {
-			quitting.Store(true)
-			mainWin.Hide()
-			go func() {
-				performShutdown()
-				app.Quit()
-			}()
-		}
-	}
-
 	attachWindowClosingHook(mainWin, func() bool {
-		return !quitting.Load() && settingsSvc.GetSettings().MinimizeToTray
-	}, shutdownAndQuit)
+		return !sc.quitting.Load() && settingsSvc.GetSettings().MinimizeToTray
+	}, func() {
+		backend.AppLog("INFO", "[APP] Window closed with MinimizeToTray disabled -> exiting")
+		sc.requestQuit("window_close")
+	})
 
 	tray := app.SystemTray.New()
 	tray.SetIcon(trayIconICO)
 	tray.SetLabel("BetterPWDTT")
 	tray.SetTooltip(trayText(initialSettings.Language, "tt_off"))
 
-	trayMenu, openItem, exitItem := buildTrayMenu(app.NewMenu, initialSettings.Language, showMainWindow, shutdownAndQuit)
+	trayMenu, openItem, exitItem := buildTrayMenu(app.NewMenu, initialSettings.Language, func() {
+		showMainWindow("tray_menu")
+	}, func() {
+		backend.AppLog("INFO", "[TRAY] Tray Exit clicked -> exiting")
+		sc.requestQuit("tray_exit")
+	})
 	tray.SetMenu(trayMenu)
-	tray.OnClick(showMainWindow)
-	tray.OnDoubleClick(showMainWindow)
+	tray.OnClick(func() {
+		showMainWindow("tray_click")
+	})
+	tray.OnDoubleClick(func() {
+		showMainWindow("tray_double_click")
+	})
 
 	syncTrayLabels := func(st backend.TunnelStatus, lang string) {
+		if sc.quitting.Load() {
+			return
+		}
 		openItem.SetLabel(trayText(lang, "open"))
 		exitItem.SetLabel(trayText(lang, "exit"))
 		switch st.State {
@@ -232,6 +259,40 @@ func main() {
 	}
 }
 
+type shutdownCoordinator struct {
+	quitting     atomic.Bool
+	quitOnce     atomic.Bool
+	shutdownOnce sync.Once
+	onCleanup    func(reason string)
+	onHideWindow func()
+	onAppQuit    func()
+}
+
+func (sc *shutdownCoordinator) performShutdown(reason string) {
+	sc.shutdownOnce.Do(func() {
+		sc.quitting.Store(true)
+		if sc.onCleanup != nil {
+			sc.onCleanup(reason)
+		}
+	})
+}
+
+func (sc *shutdownCoordinator) requestQuit(reason string) {
+	if sc.quitOnce.CompareAndSwap(false, true) {
+		sc.quitting.Store(true)
+		backend.AppLogf("INFO", "[APP] Quit requested (reason=%s)", reason)
+		if sc.onHideWindow != nil {
+			sc.onHideWindow()
+		}
+		go func() {
+			sc.performShutdown(reason)
+			if sc.onAppQuit != nil {
+				sc.onAppQuit()
+			}
+		}()
+	}
+}
+
 type closeHookTarget interface {
 	RegisterHook(events.WindowEventType, func(*application.WindowEvent)) func()
 	Hide() application.Window
@@ -244,6 +305,7 @@ func attachWindowClosingHook(win closeHookTarget, shouldMinimizeToTray func() bo
 		e.Cancel()
 		win.Hide()
 		if shouldMinimizeToTray() {
+			backend.AppLog("INFO", "[TRAY] Main window hidden to system tray")
 			return
 		}
 		if onQuit != nil {

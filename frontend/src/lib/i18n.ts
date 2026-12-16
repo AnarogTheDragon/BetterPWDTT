@@ -32,6 +32,7 @@ const en = {
   createBtn: "Create",
   editBtn: "Edit",
   dismissBtn: "Dismiss",
+  notificationsRegionLabel: "Notifications",
 
   // App banners & common
   importLink: "Import Link / JSON",
@@ -327,8 +328,9 @@ const en = {
   clipboardUnavailable: "Clipboard unavailable",
   bugReportSaved: "Bug report saved to",
   bugReportBtn: "Save Bug Report (redacted)",
+  openLogsFolderBtn: "Open log folder",
   autoScrollLabel: "Auto-scroll",
-  verboseLogsShortLabel: "Verbose debug logs",
+  verboseLogsShortLabel: "Debug",
   logsFilterAria: "Filter logs",
   logsFilterPlaceholder: "Filter messages...",
   logsEmpty: "No matching log entries.",
@@ -457,9 +459,9 @@ const en = {
   autoConnectLabel: "Auto-connect active profile on launch",
   autoConnectHint:
     "Protected by startup crash-loop guard: automatically pauses if two consecutive startups terminate abnormally.",
-  verboseLogsLabel: "Enable verbose debug logging (heavy)",
+  verboseLogsLabel: "Debug mode (write RAM logs to disk on exit)",
   verboseLogsHint:
-    "Off by default. When enabled, emits detailed DEBUG logs for every DNS, HTTP, port/socket, OS/Wintun process error, dead worker, and worker restart attempt.",
+    "Off by default. Logs stay only in RAM while running. When ON, detailed logs are captured in RAM and written to a timestamped log file on exit; when OFF, nothing is written to disk (SSD-safe).",
   autoScrollSettingLabel: "Remember auto-scroll in Logs",
   autoScrollSettingHint:
     "Automatically scrolls the Logs view to the newest entries and remembers your choice across restarts.",
@@ -531,6 +533,7 @@ const ru: Record<keyof typeof en, string> = {
   createBtn: "Создать",
   editBtn: "Редактировать",
   dismissBtn: "Скрыть",
+  notificationsRegionLabel: "Уведомления",
 
   importLink: "Импорт ссылки / JSON",
   pasteHint: "Ctrl+V для быстрого импорта qwdtt:// или wdtt://",
@@ -818,8 +821,9 @@ const ru: Record<keyof typeof en, string> = {
   clipboardUnavailable: "Буфер обмена недоступен",
   bugReportSaved: "Отчёт сохранён:",
   bugReportBtn: "Баг-репорт (без секретов)",
+  openLogsFolderBtn: "Открыть папку логов",
   autoScrollLabel: "Автопрокрутка",
-  verboseLogsShortLabel: "Подробные debug-логи",
+  verboseLogsShortLabel: "Debug",
   logsFilterAria: "Фильтр логов",
   logsFilterPlaceholder: "Фильтр по тексту...",
   logsEmpty: "Логи отсутствуют.",
@@ -946,9 +950,9 @@ const ru: Record<keyof typeof en, string> = {
   autoConnectLabel: "Автоподключение активного профиля при старте",
   autoConnectHint:
     "Защищено от цикла крашей: если два запуска подряд завершились аварийно, автоподключение отключится автоматически.",
-  verboseLogsLabel: "Подробные отладочные логи (большой объём)",
+  verboseLogsLabel: "Режим Debug (запись логов из ОЗУ на диск при выходе)",
   verboseLogsHint:
-    "По умолчанию выключено. Записывает детальные DEBUG-события для каждой ошибки DNS, HTTP, портов/сокетов, процессов Windows/Wintun, смертей и перезапусков воркеров.",
+    "По умолчанию выключено. Логи всегда хранятся только в оперативной памяти (ОЗУ). Когда Debug включён, все события сохраняются в файл с датой и временем только при закрытии программы; когда выключен — на диск ничего не пишется (берегите SSD).",
   autoScrollSettingLabel: "Автопрокрутка в журнале логов",
   autoScrollSettingHint:
     "Автоматически прокручивает экран логов к новым записям и сохраняет состояние между перезапусками.",

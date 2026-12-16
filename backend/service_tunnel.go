@@ -42,7 +42,10 @@ type LogEntry struct {
 	Message string `json:"message"`
 }
 
-const maxLogEntries = 2000
+const (
+	maxRAMLogEntries = 20000
+	maxUILogEntries  = 2000
+)
 
 // TunnelService manages core.Core, Windows Wintun/routes, system SOCKS proxy, logs, and stats.
 type TunnelService struct {
@@ -53,14 +56,15 @@ type TunnelService struct {
 	auth         *AuthService
 	tun          *WindowsTunManager
 
-	activeCore *core.Core
-	status     TunnelStatus
-	sessionCtx context.Context
+	activeCore    *core.Core
+	status        TunnelStatus
+	sessionCtx    context.Context
 	sessionCancel context.CancelFunc
-	logFile    *os.File
 
-	logsMu sync.Mutex
-	logs   []LogEntry
+	logsMu       sync.Mutex
+	logs         []LogEntry
+	logsFlushIdx int
+	flushMu      sync.Mutex
 
 	prevStatsAt time.Time
 	prevUp      int64
@@ -68,33 +72,46 @@ type TunnelService struct {
 }
 
 func NewTunnelService(settings *SettingsService, profiles *ProfilesService, auth *AuthService) *TunnelService {
-	return &TunnelService{
+	svc := &TunnelService{
 		settings: settings,
 		profiles: profiles,
 		auth:     auth,
 		tun:      NewWindowsTunManager(),
 		status:   TunnelStatus{State: "disconnected"},
 	}
+	sink := func(level, msg string) {
+		svc.AppendLog(level, msg)
+	}
+	core.SetVerboseLogSink(sink)
+	SetAppLogSink(sink)
+	return svc
 }
 
 func (s *TunnelService) ServiceStartup(_ context.Context, _ application.ServiceOptions) error {
 	_, _ = EnsureAppDirs()
-	core.SetVerboseLogSink(func(level, msg string) {
+	sink := func(level, msg string) {
 		s.AppendLog(level, msg)
-	})
-	if s.settings != nil {
-		core.SetVerboseLogging(s.settings.GetSettings().VerboseLogs)
 	}
+	core.SetVerboseLogSink(sink)
+	SetAppLogSink(sink)
+	var debugOn, autoConnect bool
+	var activeProfileID string
+	if s.settings != nil {
+		st := s.settings.GetSettings()
+		debugOn = st.VerboseLogs
+		autoConnect = st.AutoConnect
+		activeProfileID = st.ActiveProfileID
+		core.SetVerboseLogging(debugOn)
+	}
+	s.AppendLog("INFO", fmt.Sprintf("[APP] ServiceStartup initialized (debug=%v, autoConnect=%v)", debugOn, autoConnect))
 	s.CleanupDirtySession("startup")
 
-	if s.settings != nil && s.settings.GetSettings().AutoConnect {
-		st := s.settings.GetSettings()
-		if st.ActiveProfileID != "" {
-			go func(pid string) {
-				time.Sleep(1500 * time.Millisecond)
-				_ = s.Connect(pid)
-			}(st.ActiveProfileID)
-		}
+	if autoConnect && activeProfileID != "" {
+		s.AppendLog("INFO", fmt.Sprintf("[TUNNEL] Auto-connect scheduled for active profile id=%s", activeProfileID))
+		go func(pid string) {
+			time.Sleep(1500 * time.Millisecond)
+			_ = s.Connect(pid)
+		}(activeProfileID)
 	}
 	return nil
 }
@@ -104,32 +121,27 @@ func (s *TunnelService) ServiceShutdown() error {
 }
 
 func (s *TunnelService) AppendLog(level, msg string) {
-	msg = strings.TrimSpace(msg)
-	if msg == "" {
+	normLevel, normMsg := normalizeLogLevelAndMsg(level, msg)
+	if normMsg == "" {
 		return
-	}
-	if level == "INFO" {
-		if inferred := core.ClassifyLogLevel(msg); inferred != "INFO" {
-			level = inferred
-		}
 	}
 	entry := LogEntry{
 		Time:    time.Now().Format("15:04:05.000"),
-		Level:   level,
-		Message: msg,
+		Level:   normLevel,
+		Message: normMsg,
 	}
 	s.logsMu.Lock()
 	s.logs = append(s.logs, entry)
-	if len(s.logs) > maxLogEntries {
-		s.logs = s.logs[len(s.logs)-maxLogEntries:]
+	if len(s.logs) > maxRAMLogEntries {
+		drop := len(s.logs) - maxRAMLogEntries
+		s.logs = s.logs[drop:]
+		if s.logsFlushIdx >= drop {
+			s.logsFlushIdx -= drop
+		} else {
+			s.logsFlushIdx = 0
+		}
 	}
 	s.logsMu.Unlock()
-
-	s.mu.Lock()
-	if s.logFile != nil {
-		_, _ = fmt.Fprintf(s.logFile, "[%s] [%s] %s\n", entry.Time, entry.Level, entry.Message)
-	}
-	s.mu.Unlock()
 
 	emitEvent("tunnel:log", entry)
 }
@@ -137,14 +149,79 @@ func (s *TunnelService) AppendLog(level, msg string) {
 func (s *TunnelService) GetLogs() []LogEntry {
 	s.logsMu.Lock()
 	defer s.logsMu.Unlock()
-	return append([]LogEntry(nil), s.logs...)
+	if len(s.logs) <= maxUILogEntries {
+		return append([]LogEntry(nil), s.logs...)
+	}
+	return append([]LogEntry(nil), s.logs[len(s.logs)-maxUILogEntries:]...)
 }
 
 func (s *TunnelService) ClearLogs() {
 	s.logsMu.Lock()
 	s.logs = nil
+	s.logsFlushIdx = 0
 	s.logsMu.Unlock()
 	emitEvent("tunnel:logs_cleared", true)
+}
+
+// FlushDebugLogsOnShutdown persists all RAM-buffered logs to disk ONLY when Debug mode is enabled.
+// When Debug mode is disabled, nothing is written to disk (preserving SSD lifetime).
+// The written filename uses the shutdown write timestamp (day, month, year, hour, and minutes).
+func (s *TunnelService) FlushDebugLogsOnShutdown() (string, error) {
+	s.flushMu.Lock()
+	defer s.flushMu.Unlock()
+
+	debugOn := s.settings != nil && s.settings.GetSettings().VerboseLogs
+	if !debugOn {
+		return "", nil
+	}
+
+	s.logsMu.Lock()
+	if s.logsFlushIdx >= len(s.logs) {
+		s.logsMu.Unlock()
+		return "", nil
+	}
+	pending := append([]LogEntry(nil), s.logs[s.logsFlushIdx:]...)
+	startIdx := s.logsFlushIdx
+	s.logsFlushIdx = len(s.logs)
+	s.logsMu.Unlock()
+
+	if len(pending) == 0 {
+		return "", nil
+	}
+
+	logsDir, err := EnsureLogsDir()
+	if err != nil {
+		return "", err
+	}
+
+	now := time.Now()
+	fileName := fmt.Sprintf("betterpwdtt-%s.log", now.Format("02-01-2006_15-04"))
+	outPath := filepath.Join(logsDir, fileName)
+
+	var buf strings.Builder
+	if startIdx == 0 {
+		buf.WriteString(fmt.Sprintf("=== BetterPWDTT v%s Debug Log (%s) ===\n", AppVersion, now.Format("02-01-2006 15:04:05")))
+	}
+	for _, entry := range pending {
+		buf.WriteString(fmt.Sprintf("[%s] [%s] %s\n", entry.Time, entry.Level, redactSecrets(entry.Message)))
+	}
+
+	f, err := os.OpenFile(outPath, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
+	if err != nil {
+		return "", fmt.Errorf("open debug log file %s: %w", outPath, err)
+	}
+	if _, err := f.WriteString(buf.String()); err != nil {
+		_ = f.Close()
+		return "", fmt.Errorf("write debug log file %s: %w", outPath, err)
+	}
+	if err := f.Sync(); err != nil {
+		_ = f.Close()
+		return "", fmt.Errorf("sync debug log file %s: %w", outPath, err)
+	}
+	if err := f.Close(); err != nil {
+		return "", fmt.Errorf("close debug log file %s: %w", outPath, err)
+	}
+	return outPath, nil
 }
 
 func (s *TunnelService) GetStatus() TunnelStatus {
@@ -186,12 +263,7 @@ func (s *TunnelService) Connect(profileID string) error {
 		}
 	}
 
-	_, _ = EnsureAppDirs()
-	logPath := filepath.Join(ConfigDir(), "logs", fmt.Sprintf("tunnel-%s.log", time.Now().Format("20060102")))
-	lf, _ := os.OpenFile(logPath, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
-
 	s.mu.Lock()
-	s.logFile = lf
 	s.prevStatsAt = time.Now()
 	s.prevUp = 0
 	s.prevDown = 0
@@ -206,8 +278,8 @@ func (s *TunnelService) Connect(profileID string) error {
 	}
 	s.mu.Unlock()
 	emitEvent("tunnel:state", s.GetStatus())
-	core.DebugLogf("[TUN] connect profile=%s mode=%s peer=%s obfs=%s noDTLS=%v turnTransport=%s goDns=%s customDns=%q socksAddr=%s bypass=%s workers=%d",
-		p.ID, mode, peerAddr, obfs, noDTLS, st.TurnTransport, st.GoDNS, st.CustomDNS, st.SocksAddr, st.BypassMode, workers)
+	s.AppendLog("INFO", fmt.Sprintf("[TUNNEL] Connecting profile %q (%s) mode=%s vkAuth=%s obfs=%s noDTLS=%v goDns=%s workers=%d bypass=%s",
+		p.Name, peerAddr, mode, st.VkAuthMode, obfs, noDTLS, st.GoDNS, workers, st.BypassMode))
 
 	dnsFallback := effectiveDNSFallback(st.DNSFallback)
 
@@ -217,7 +289,7 @@ func (s *TunnelService) Connect(profileID string) error {
 		bRes := BuildBypassCIDRs(bypassCtx, st.BypassRules, dnsFallback)
 		bypassCIDRs = bRes.CIDRs
 		if len(bRes.Unresolved) > 0 {
-			s.AppendLog("WARN", "Не удалось резолвить bypass домены: "+strings.Join(bRes.Unresolved, ", "))
+			s.AppendLog("WARNING", "Не удалось резолвить bypass домены: "+strings.Join(bRes.Unresolved, ", "))
 		}
 	}
 	bypassCancel()
@@ -277,13 +349,10 @@ func (s *TunnelService) Connect(profileID string) error {
 	eventsCh, err := coreInst.Start()
 	if err != nil {
 		clearActiveSessionGuard()
+		s.AppendLog("ERROR", fmt.Sprintf("[TUNNEL] Core start failed: %v", err))
 		s.mu.Lock()
 		s.status.State = "error"
 		s.status.Error = err.Error()
-		if s.logFile != nil {
-			_ = s.logFile.Close()
-			s.logFile = nil
-		}
 		s.mu.Unlock()
 		emitEvent("tunnel:state", s.GetStatus())
 		return err
@@ -373,10 +442,6 @@ func (s *TunnelService) eventPumpLoop(
 			s.status.UpBps = 0
 			s.status.DownBps = 0
 		}
-		if s.logFile != nil {
-			_ = s.logFile.Close()
-			s.logFile = nil
-		}
 		s.mu.Unlock()
 		if isCurrent {
 			emitEvent("tunnel:state", s.GetStatus())
@@ -465,7 +530,7 @@ func (s *TunnelService) eventPumpLoop(
 			case "socks_ready":
 				if st.SetSystemProxy {
 					if err := SetWindowsSystemProxy(true, ev.Data); err != nil {
-						s.AppendLog("WARN", "Не удалось включить системный прокси: "+err.Error())
+						s.AppendLog("WARNING", "Не удалось включить системный прокси: "+err.Error())
 					} else {
 						s.AppendLog("INFO", "Системный прокси Windows включён: "+ev.Data)
 					}
@@ -510,6 +575,7 @@ func (s *TunnelService) markConnected() {
 	}
 	snap := s.status
 	s.mu.Unlock()
+	s.AppendLog("INFO", fmt.Sprintf("[TUNNEL] Connected (%s, mode=%s, server=%s)", snap.ProfileName, snap.Mode, snap.ServerAddr))
 	emitEvent("tunnel:state", snap)
 }
 
@@ -527,7 +593,7 @@ func (s *TunnelService) CleanupDirtySession(trigger string) bool {
 	}
 
 	if hasGuard && guard != nil && guard.PID != 0 && guard.PID != os.Getpid() && isOtherBetterPWDTTProcessAlive(guard.PID) {
-		s.AppendLog("WARN", fmt.Sprintf("Detected another active BetterPWDTT instance (PID %d) during %s check; skipping forced cleanup", guard.PID, trigger))
+		s.AppendLog("WARNING", fmt.Sprintf("Detected another active BetterPWDTT instance (PID %d) during %s check; skipping forced cleanup", guard.PID, trigger))
 		return false
 	}
 
@@ -547,7 +613,7 @@ func (s *TunnelService) CleanupDirtySession(trigger string) bool {
 		tunnelCIDRs = append(tunnelCIDRs, guard.TunnelCIDRs...)
 	}
 
-	s.AppendLog("WARN", fmt.Sprintf("Detected unclean previous shutdown (%s); cleaning up leftover tunnel adapter, routes, and system proxy", trigger))
+	s.AppendLog("WARNING", fmt.Sprintf("Detected unclean previous shutdown (%s); cleaning up leftover tunnel adapter, routes, and system proxy", trigger))
 
 	if s.tun != nil {
 		s.tun.CloseDevices()
@@ -570,14 +636,16 @@ func (s *TunnelService) Disconnect() error {
 	s.mu.Lock()
 	c := s.activeCore
 	cancel := s.sessionCancel
-	logF := s.logFile
+	profileName := s.status.ProfileName
 	wasActive := c != nil || cancel != nil || (s.status.State != "" && s.status.State != "disconnected" && s.status.State != "error")
 	s.activeCore = nil
 	s.sessionCancel = nil
 	s.sessionCtx = nil
-	s.logFile = nil
 	s.mu.Unlock()
 
+	if wasActive {
+		s.AppendLog("INFO", fmt.Sprintf("[TUNNEL] Disconnecting (%s)...", profileName))
+	}
 	if s.auth != nil {
 		s.auth.CancelPendingChallenges()
 	}
@@ -590,7 +658,7 @@ func (s *TunnelService) Disconnect() error {
 	}
 	if c != nil {
 		if !c.StopTimeout(4 * time.Second) {
-			s.AppendLog("WARN", "Core workers did not exit cleanly within 4s; forcing route and adapter cleanup")
+			s.AppendLog("WARNING", "Core workers did not exit cleanly within 4s; forcing route and adapter cleanup")
 		}
 	}
 	if s.tun != nil {
@@ -615,9 +683,6 @@ func (s *TunnelService) Disconnect() error {
 	}
 	CleanupStaleSystemProxy()
 	clearActiveSessionGuard()
-	if logF != nil {
-		_ = logF.Close()
-	}
 
 	if wasActive {
 		s.mu.Lock()
@@ -628,6 +693,7 @@ func (s *TunnelService) Disconnect() error {
 		s.status.DownBps = 0
 		s.status.ConnectedSince = 0
 		s.mu.Unlock()
+		s.AppendLog("INFO", "[TUNNEL] Disconnected cleanly")
 		emitEvent("tunnel:state", s.GetStatus())
 	}
 	return nil
@@ -638,6 +704,7 @@ func (s *TunnelService) Reconnect() error {
 	if pid == "" && s.settings != nil {
 		pid = s.settings.GetSettings().ActiveProfileID
 	}
+	s.AppendLog("INFO", fmt.Sprintf("[TUNNEL] Reconnect requested (profileId=%s)", pid))
 	_ = s.Disconnect()
 	return s.Connect(pid)
 }

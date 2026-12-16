@@ -103,10 +103,12 @@ func (s *DiagnosticsService) PingProfile(profileID string) (PingResult, error) {
 		res.LatencyMs = -1
 		res.Error = err.Error()
 		s.profiles.UpdateLatency(p.ID, -1)
+		AppLogf("WARNING", "[DIAG] Ping %q (%s) failed: %v", p.Name, p.ServerAddr, err)
 		return res, err
 	}
 	res.LatencyMs = rtt
 	s.profiles.UpdateLatency(p.ID, rtt)
+	AppLogf("INFO", "[DIAG] Ping %q (%s): %dms", p.Name, p.ServerAddr, rtt)
 	return res, nil
 }
 
@@ -115,6 +117,7 @@ func (s *DiagnosticsService) PingAllProfiles() ([]PingResult, error) {
 		return nil, errors.New("profiles service unavailable")
 	}
 	list := s.profiles.ListProfiles()
+	AppLogf("INFO", "[DIAG] Pinging all profiles (%d)...", len(list))
 	results := make([]PingResult, len(list))
 	sem := make(chan struct{}, 4)
 	var wg sync.WaitGroup
@@ -200,6 +203,9 @@ func (s *DiagnosticsService) ProbeDNS(presetOrURL string, fallback []string) DNS
 	}
 	if err != nil {
 		out.Error = err.Error()
+		AppLogf("WARNING", "[DIAG] ProbeDNS (%s) failed: %v", presetOrURL, err)
+	} else {
+		AppLogf("INFO", "[DIAG] ProbeDNS (%s): %v in %dms", presetOrURL, addrs, ms)
 	}
 	return out
 }
@@ -212,6 +218,7 @@ func (s *DiagnosticsService) StartDiagnostics(profileID string) error {
 	if !ok {
 		return errors.New("profile not found")
 	}
+	AppLogf("INFO", "[DIAG] Starting deep diagnostics for %q (%s)", p.Name, p.ServerAddr)
 	st := DefaultSettings()
 	if s.settings != nil {
 		st = s.settings.GetSettings()
@@ -288,6 +295,7 @@ func (s *DiagnosticsService) StopDiagnostics() error {
 	cancel := s.diagCancel
 	s.diagMu.Unlock()
 	if cancel != nil {
+		AppLog("INFO", "[DIAG] Stopping active diagnostics run")
 		cancel()
 	}
 	return nil
@@ -301,7 +309,9 @@ func (s *DiagnosticsService) TestBypassRules(rawRules string) BypassBuildResult 
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	ClearBypassResolveCache()
-	return BuildBypassCIDRs(ctx, rawRules, effectiveDNSFallback(st.DNSFallback))
+	res := BuildBypassCIDRs(ctx, rawRules, effectiveDNSFallback(st.DNSFallback))
+	AppLogf("INFO", "[DIAG] Tested split routing rules: resolved=%d, unresolved=%d", len(res.CIDRs), len(res.Unresolved))
+	return res
 }
 
 func itoaSafe(v int) string {

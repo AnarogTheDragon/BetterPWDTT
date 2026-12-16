@@ -593,22 +593,20 @@ func (lw *coreLogWriter) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
-// ClassifyLogLevel maps a raw core/tunnel log line to ERROR, WARN, DEBUG, or INFO.
+// ClassifyLogLevel maps a raw core/tunnel log line strictly to ERROR, WARNING, or INFO.
 func ClassifyLogLevel(msg string) string {
 	low := strings.ToLower(strings.TrimSpace(msg))
 	switch {
-	case strings.HasPrefix(low, "[verbose] [error]") || strings.Contains(low, "[error]"):
+	case strings.Contains(low, "[error]") || strings.HasPrefix(low, "error:"):
 		return "ERROR"
-	case strings.HasPrefix(low, "[verbose] [warn]") || strings.Contains(low, "[warn]"):
-		return "WARN"
-	case strings.HasPrefix(low, "[debug]") || strings.HasPrefix(low, "debug:"):
-		return "DEBUG"
+	case strings.Contains(low, "[warning]") || strings.Contains(low, "[warn]") || strings.HasPrefix(low, "warn:"):
+		return "WARNING"
 	case strings.Contains(low, "fatal") || strings.Contains(low, "ошибка") || strings.Contains(low, "error") || strings.Contains(low, "denied"):
 		return "ERROR"
 	case strings.Contains(low, "warn") || strings.Contains(low, "не удалось") || strings.Contains(low, "retry") ||
 		strings.Contains(low, "квота") || strings.Contains(low, "молчит") || strings.Contains(low, "переподключ") ||
 		strings.Contains(low, "предупрежден"):
-		return "WARN"
+		return "WARNING"
 	default:
 		return "INFO"
 	}

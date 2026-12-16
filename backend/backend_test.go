@@ -701,13 +701,17 @@ func TestVerboseLogsAndAutoScrollPersistence(t *testing.T) {
 		t.Fatalf("expected persisted verboseLogs=true, logsAutoScroll=false, got %+v", reloaded)
 	}
 
-	// TunnelService.AppendLog routes [DEBUG] -> DEBUG and [VERBOSE] [ERROR] -> ERROR cleanly
+	// TunnelService.AppendLog normalizes verbose traces strictly to INFO, WARNING, ERROR with zero [DEBUG] tags
 	tun := NewTunnelService(svc2, nil, nil)
 	core.SetVerboseLogSink(func(level, msg string) {
 		tun.AppendLog(level, msg)
 	})
-	defer core.SetVerboseLogSink(nil)
+	defer func() {
+		core.SetVerboseLogSink(nil)
+		SetAppLogSink(nil)
+	}()
 
+	tun.ClearLogs()
 	core.DebugLogf("[DNS] trace detail")
 	core.VerboseErrorf("[DNS] query timed out")
 	_ = IsAutoStartEnabled()
@@ -716,8 +720,8 @@ func TestVerboseLogsAndAutoScrollPersistence(t *testing.T) {
 	if len(logs) < 3 {
 		t.Fatalf("expected at least 3 captured logs, got %+v", logs)
 	}
-	if logs[0].Level != "DEBUG" {
-		t.Fatalf("expected DEBUG level for DebugLogf trace, got %+v", logs[0])
+	if logs[0].Level != "INFO" || strings.Contains(logs[0].Message, "[DEBUG]") {
+		t.Fatalf("expected INFO level without [DEBUG] tag for DebugLogf trace, got %+v", logs[0])
 	}
 	if logs[1].Level != "ERROR" {
 		t.Fatalf("expected ERROR level for VerboseErrorf so ERROR filter shows it, got %+v", logs[1])
@@ -733,6 +737,132 @@ func TestVerboseLogsAndAutoScrollPersistence(t *testing.T) {
 	}
 	if reset.VerboseLogs || !reset.LogsAutoScroll || core.IsVerboseLogging() {
 		t.Fatalf("unexpected state after ResetSettings: %+v coreVerbose=%v", reset, core.IsVerboseLogging())
+	}
+}
+
+func TestRAMOnlyLoggingAndDebugShutdownFlush(t *testing.T) {
+	setupTempAppData(t)
+	defer func() {
+		core.SetVerboseLogging(false)
+		core.SetVerboseLogSink(nil)
+		SetAppLogSink(nil)
+	}()
+
+	settings := NewSettingsService()
+	profiles := NewProfilesService(settings)
+	auth := NewAuthService(settings)
+	tun := NewTunnelService(settings, profiles, auth)
+
+	// 1. When Debug is OFF: logs live strictly in RAM and shutdown writes NOTHING to disk (SSD-safe).
+	prof, err := profiles.SaveProfile(Profile{
+		Name:       "DE-Test",
+		ServerAddr: "127.0.0.1:56000",
+		Password:   "supersecret",
+		Hashes:     []string{"h1"},
+	})
+	if err != nil {
+		t.Fatalf("SaveProfile: %v", err)
+	}
+	if err := profiles.SetActiveProfile(prof.ID); err != nil {
+		t.Fatalf("SetActiveProfile: %v", err)
+	}
+	st := settings.GetSettings()
+	st.Language = "ru"
+	if _, err := settings.SaveSettings(st); err != nil {
+		t.Fatalf("SaveSettings language: %v", err)
+	}
+
+	ramLogs := tun.GetLogs()
+	if len(ramLogs) < 3 {
+		t.Fatalf("expected startup/profile/settings logs in RAM, got %d", len(ramLogs))
+	}
+	for _, entry := range ramLogs {
+		if entry.Level != "INFO" && entry.Level != "WARNING" && entry.Level != "ERROR" {
+			t.Fatalf("invalid log level %q in %+v (only INFO/WARNING/ERROR allowed)", entry.Level, entry)
+		}
+		if strings.Contains(entry.Message, "[DEBUG]") {
+			t.Fatalf("unexpected [DEBUG] tag in log message: %q", entry.Message)
+		}
+	}
+
+	logsDir := filepath.Join(ConfigDir(), "logs")
+	if flushedPath, err := tun.FlushDebugLogsOnShutdown(); err != nil || flushedPath != "" {
+		t.Fatalf("expected no log file flush when Debug is OFF, got path=%q err=%v", flushedPath, err)
+	}
+	if _, err := os.Stat(logsDir); !os.IsNotExist(err) {
+		t.Fatalf("expected logs directory NOT to be created when Debug is OFF, stat err=%v", err)
+	}
+
+	// 2. When Debug is ON: logs STILL remain in RAM until shutdown, then flush synchronously on shutdown
+	// to a file named with the write date/time (DD-MM-YYYY_HH-MM).
+	if _, err := settings.SetLogPreferences(true, true); err != nil {
+		t.Fatalf("SetLogPreferences(true, true): %v", err)
+	}
+	core.DebugLogf("[DNS] trace query login.vk.ru -> 1.2.3.4 pass=topsecret")
+
+	if _, err := os.Stat(logsDir); !os.IsNotExist(err) {
+		t.Fatalf("expected no log files written before shutdown even when Debug is ON, stat err=%v", err)
+	}
+
+	flushedPath, err := tun.FlushDebugLogsOnShutdown()
+	if err != nil {
+		t.Fatalf("FlushDebugLogsOnShutdown failed: %v", err)
+	}
+	if flushedPath == "" {
+		t.Fatal("expected non-empty log file path when Debug is ON")
+	}
+	expectedPrefix := fmt.Sprintf("betterpwdtt-%s.log", time.Now().Format("02-01-2006_15-04"))
+	if filepath.Base(flushedPath) != expectedPrefix {
+		// Edge tolerance if minute rolled during test check
+		altPrefix := fmt.Sprintf("betterpwdtt-%s.log", time.Now().Add(-time.Minute).Format("02-01-2006_15-04"))
+		if filepath.Base(flushedPath) != altPrefix {
+			t.Fatalf("unexpected log filename %q; want %q", filepath.Base(flushedPath), expectedPrefix)
+		}
+	}
+
+	raw, err := os.ReadFile(flushedPath)
+	if err != nil {
+		t.Fatalf("ReadFile(%s): %v", flushedPath, err)
+	}
+	body := string(raw)
+	if strings.Contains(body, "[DEBUG]") {
+		t.Fatalf("flushed log file must not contain [DEBUG] tags: %s", body)
+	}
+	if strings.Contains(body, "topsecret") || strings.Contains(body, "supersecret") {
+		t.Fatalf("flushed log file must redact secrets: %s", body)
+	}
+	if !strings.Contains(body, `language="en"->"ru"`) || !strings.Contains(body, `Selected server profile "DE-Test"`) {
+		t.Fatalf("expected language switch and profile selection audit logs in flushed file, got:\n%s", body)
+	}
+
+	// Flushing again with no new logs is a clean no-op without duplicating lines.
+	flushedAgain, err := tun.FlushDebugLogsOnShutdown()
+	if err != nil || flushedAgain != "" {
+		t.Fatalf("expected second flush with no new entries to be no-op, got path=%q err=%v", flushedAgain, err)
+	}
+}
+
+func TestEnsureLogsDirCreatesDirectoryOnDemand(t *testing.T) {
+	setupTempAppData(t)
+
+	if _, err := EnsureAppDirs(); err != nil {
+		t.Fatalf("EnsureAppDirs: %v", err)
+	}
+	wantDir := LogsDir()
+	if _, err := os.Stat(wantDir); !os.IsNotExist(err) {
+		t.Fatalf("expected logs dir %s not to exist until requested, stat err=%v", wantDir, err)
+	}
+
+	gotDir, err := EnsureLogsDir()
+	if err != nil {
+		t.Fatalf("EnsureLogsDir: %v", err)
+	}
+	if gotDir != wantDir {
+		t.Fatalf("EnsureLogsDir = %q, want %q", gotDir, wantDir)
+	}
+	info, err := os.Stat(gotDir)
+	if err != nil || !info.IsDir() {
+		t.Fatalf("expected created directory at %s, info=%v err=%v", gotDir, info, err)
 	}
 }
 

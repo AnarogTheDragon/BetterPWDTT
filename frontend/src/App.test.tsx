@@ -295,9 +295,10 @@ describe("App English default, explanations & settings validation", () => {
     render(<App />);
     fireEvent.click(screen.getByRole("button", { name: "Logs" }));
 
-    expect(screen.getByRole("button", { name: "DEBUG" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "DEBUG" })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "WARNING" })).toBeInTheDocument();
     const autoScrollCb = screen.getByLabelText("Auto-scroll") as HTMLInputElement;
-    const verboseCb = screen.getByLabelText("Verbose debug logs") as HTMLInputElement;
+    const verboseCb = screen.getByLabelText("Debug") as HTMLInputElement;
     expect(autoScrollCb.checked).toBe(true);
     expect(verboseCb.checked).toBe(false);
 
@@ -309,16 +310,58 @@ describe("App English default, explanations & settings validation", () => {
 
     // Switch away to Settings and verify Settings reflects the remembered state, then switch back to Logs
     fireEvent.click(screen.getByRole("button", { name: "Settings" }));
-    const settingsVerbose = screen.getByLabelText(/Enable verbose debug logging/i) as HTMLInputElement;
+    const settingsVerbose = screen.getByLabelText(/Debug mode/i) as HTMLInputElement;
     const settingsAutoScroll = screen.getByLabelText(/Remember auto-scroll in Logs/i) as HTMLInputElement;
     expect(settingsVerbose.checked).toBe(true);
     expect(settingsAutoScroll.checked).toBe(false);
 
     fireEvent.click(screen.getByRole("button", { name: "Logs" }));
     expect((screen.getByLabelText("Auto-scroll") as HTMLInputElement).checked).toBe(false);
-    expect((screen.getByLabelText("Verbose debug logs") as HTMLInputElement).checked).toBe(true);
+    expect((screen.getByLabelText("Debug") as HTMLInputElement).checked).toBe(true);
 
     prefSpy.mockRestore();
+  });
+
+  it("opens log folder and shows dismissible notifications region toast for long bug-report paths", async () => {
+    const openLogsSpy = vi.spyOn(api.settings, "OpenLogsFolder").mockImplementation(
+      () =>
+        Object.assign(Promise.resolve(), {
+          cancel: () => {},
+          cancelOn: () => {},
+        }) as unknown as ReturnType<typeof api.settings.OpenLogsFolder>,
+    );
+    const longPath =
+      "C:\\Users\\anarogpc\\AppData\\Roaming\\BetterPWDTT\\logs\\bugreport-16-12-2026_11-52-50.txt";
+    const bugSpy = vi.spyOn(api.settings, "SaveBugReport").mockImplementation(
+      () =>
+        Object.assign(Promise.resolve(longPath), {
+          cancel: () => {},
+          cancelOn: () => {},
+        }) as unknown as ReturnType<typeof api.settings.SaveBugReport>,
+    );
+
+    render(<App />);
+    fireEvent.click(screen.getByRole("button", { name: "Logs" }));
+
+    const openFolderBtn = screen.getByRole("button", { name: /Open log folder/i });
+    fireEvent.click(openFolderBtn);
+    await waitFor(() => {
+      expect(openLogsSpy).toHaveBeenCalledTimes(1);
+    });
+
+    const bugBtn = screen.getByRole("button", { name: /Save Bug Report/i });
+    fireEvent.click(bugBtn);
+    const region = await screen.findByRole("region", { name: "Notifications" });
+    expect(region).toHaveTextContent(longPath);
+
+    const closeBtn = screen.getByRole("button", { name: "Close" });
+    fireEvent.click(closeBtn);
+    await waitFor(() => {
+      expect(screen.queryByRole("region", { name: "Notifications" })).toBeNull();
+    });
+
+    openLogsSpy.mockRestore();
+    bugSpy.mockRestore();
   });
 
   it("renders Connect sliders, obfuscation, Account warnings/status, and instant Settings -> Connect sync", async () => {

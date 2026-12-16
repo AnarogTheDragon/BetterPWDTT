@@ -7,7 +7,7 @@ import (
 	"strings"
 )
 
-const AppVersion = "2.0.9"
+const AppVersion = "2.0.10"
 
 // ConfigDir returns %APPDATA%\BetterPWDTT (or platform fallback in tests).
 func ConfigDir() string {
@@ -21,16 +21,30 @@ func ConfigDir() string {
 	return filepath.Join(base, "BetterPWDTT")
 }
 
-// EnsureAppDirs creates the configuration, log, and webview directories.
+// EnsureAppDirs creates the base configuration and webview directories without touching log folders until needed.
 func EnsureAppDirs() (string, error) {
 	root := ConfigDir()
-	for _, sub := range []string{"", "logs", "webview2"} {
+	for _, sub := range []string{"", "webview2"} {
 		p := filepath.Join(root, sub)
 		if err := os.MkdirAll(p, 0o700); err != nil {
 			return "", fmt.Errorf("create directory %s: %w", p, err)
 		}
 	}
 	return root, nil
+}
+
+// LogsDir returns %APPDATA%\BetterPWDTT\logs.
+func LogsDir() string {
+	return filepath.Join(ConfigDir(), "logs")
+}
+
+// EnsureLogsDir creates the logs directory on demand when writing or opening logs.
+func EnsureLogsDir() (string, error) {
+	dir := LogsDir()
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return "", fmt.Errorf("create logs directory: %w", err)
+	}
+	return dir, nil
 }
 
 // AtomicWrite writes data safely using a temp file and rename.

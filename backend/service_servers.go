@@ -289,6 +289,7 @@ func (s *ServersService) SaveServer(m ManagedServer) (ManagedServer, error) {
 	err := s.persistLocked()
 	s.mu.Unlock()
 	if err == nil {
+		AppLogf("INFO", "[SERVERS] Saved server %q (%s:%s)", m.Name, m.IP, m.SSHPort)
 		emitEvent("servers:changed", s.ListServers())
 	}
 	return m, err
@@ -297,16 +298,20 @@ func (s *ServersService) SaveServer(m ManagedServer) (ManagedServer, error) {
 func (s *ServersService) DeleteServer(id string) error {
 	s.mu.Lock()
 	s.ensureLoadedLocked()
+	var deletedName string
 	next := make([]ManagedServer, 0, len(s.servers))
 	for _, srv := range s.servers {
 		if srv.ID != id {
 			next = append(next, srv)
+		} else {
+			deletedName = srv.Name
 		}
 	}
 	s.servers = next
 	err := s.persistLocked()
 	s.mu.Unlock()
 	if err == nil {
+		AppLogf("INFO", "[SERVERS] Deleted server %q (id=%s)", deletedName, id)
 		emitEvent("servers:changed", s.ListServers())
 	}
 	return err
@@ -562,6 +567,7 @@ func (s *ServersService) DeployServer(serverID string) error {
 	if !ok {
 		return errors.New("server not found")
 	}
+	AppLogf("INFO", "[SERVERS] Starting SSH deploy on %q (%s)", srv.Name, srv.IP)
 
 	s.deployMu.Lock()
 	if s.deployActive {
@@ -807,6 +813,7 @@ func (s *ServersService) UninstallServer(serverID string) error {
 	if !ok {
 		return errors.New("server not found")
 	}
+	AppLogf("INFO", "[SERVERS] Starting SSH uninstall on %q (%s)", srv.Name, srv.IP)
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
 
@@ -855,6 +862,7 @@ func (s *ServersService) CheckServerSSH(serverID string) (ServerSSHStatus, error
 	if !ok {
 		return ServerSSHStatus{}, errors.New("server not found")
 	}
+	AppLogf("INFO", "[SERVERS] Checking server status over SSH: %q (%s)", srv.Name, srv.IP)
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 
@@ -1033,12 +1041,14 @@ func (s *ServersService) AdminCreatePassword(serverID, vkHash string, days, maxD
 	}
 	raw, err := s.adminRequest(serverID, http.MethodPost, "/admin/passwords", form)
 	if err != nil {
+		AppLogf("ERROR", "[SERVERS] AdminCreatePassword failed on server id=%s: %v", serverID, err)
 		return AdminPasswordRecord{}, err
 	}
 	var w adminAPIWireRecord
 	if err := json.Unmarshal(raw, &w); err != nil {
 		return AdminPasswordRecord{}, err
 	}
+	AppLogf("INFO", "[SERVERS] Created client password slot on server id=%s (label=%q, maxDevices=%d, days=%d)", serverID, label, maxDevices, days)
 	return w.toPublic(), nil
 }
 
@@ -1059,12 +1069,14 @@ func (s *ServersService) AdminUpdatePassword(serverID, password, label, vkHash s
 	}
 	raw, err := s.adminRequest(serverID, http.MethodPost, "/admin/passwords/update", form)
 	if err != nil {
+		AppLogf("ERROR", "[SERVERS] AdminUpdatePassword failed on server id=%s: %v", serverID, err)
 		return AdminPasswordRecord{}, err
 	}
 	var w adminAPIWireRecord
 	if err := json.Unmarshal(raw, &w); err != nil {
 		return AdminPasswordRecord{}, err
 	}
+	AppLogf("INFO", "[SERVERS] Updated client password slot on server id=%s (label=%q, maxDevices=%d, days=%d)", serverID, label, maxDevices, days)
 	return w.toPublic(), nil
 }
 
@@ -1081,12 +1093,14 @@ func (s *ServersService) adminPasswordAction(serverID, path, password string) (A
 	form.Set("password", password)
 	raw, err := s.adminRequest(serverID, http.MethodPost, path, form)
 	if err != nil {
+		AppLogf("ERROR", "[SERVERS] %s failed on server id=%s: %v", path, serverID, err)
 		return AdminPasswordRecord{}, err
 	}
 	var w adminAPIWireRecord
 	if err := json.Unmarshal(raw, &w); err != nil {
 		return AdminPasswordRecord{}, err
 	}
+	AppLogf("INFO", "[SERVERS] %s succeeded on server id=%s", path, serverID)
 	return w.toPublic(), nil
 }
 
@@ -1096,12 +1110,14 @@ func (s *ServersService) AdminUnbindDevice(serverID, password, deviceID string) 
 	form.Set("device_id", deviceID)
 	raw, err := s.adminRequest(serverID, http.MethodPost, "/admin/passwords/unbind-device", form)
 	if err != nil {
+		AppLogf("ERROR", "[SERVERS] AdminUnbindDevice failed on server id=%s: %v", serverID, err)
 		return AdminPasswordRecord{}, err
 	}
 	var w adminAPIWireRecord
 	if err := json.Unmarshal(raw, &w); err != nil {
 		return AdminPasswordRecord{}, err
 	}
+	AppLogf("INFO", "[SERVERS] Unbound device on server id=%s", serverID)
 	return w.toPublic(), nil
 }
 
@@ -1109,6 +1125,9 @@ func (s *ServersService) AdminDeletePassword(serverID, password string) error {
 	form := url.Values{}
 	form.Set("password", password)
 	_, err := s.adminRequest(serverID, http.MethodPost, "/admin/passwords/delete", form)
+	if err == nil {
+		AppLogf("INFO", "[SERVERS] Deleted client password slot on server id=%s", serverID)
+	}
 	return err
 }
 

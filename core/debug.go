@@ -54,19 +54,19 @@ func emitVerbose(level, prefix, format string, args ...any) {
 	log.Print(msg)
 }
 
-// DebugLogf emits a "[DEBUG] ..." trace line only when verbose logging is active.
+// DebugLogf emits a detailed trace line at INFO level only when Debug mode is active.
 func DebugLogf(format string, args ...any) {
-	emitVerbose("DEBUG", "[DEBUG] ", format, args...)
+	emitVerbose("INFO", "", format, args...)
 }
 
-// VerboseWarnf emits a "[VERBOSE] [WARN] ..." warning line (shown under WARN filter) only when verbose logging is active.
+// VerboseWarnf emits a detailed warning line at WARNING level only when Debug mode is active.
 func VerboseWarnf(format string, args ...any) {
-	emitVerbose("WARN", "[VERBOSE] [WARN] ", format, args...)
+	emitVerbose("WARNING", "[WARNING] ", format, args...)
 }
 
-// VerboseErrorf emits a "[VERBOSE] [ERROR] ..." error line (shown under ERROR filter) only when verbose logging is active.
+// VerboseErrorf emits a detailed error line at ERROR level only when Debug mode is active.
 func VerboseErrorf(format string, args ...any) {
-	emitVerbose("ERROR", "[VERBOSE] [ERROR] ", format, args...)
+	emitVerbose("ERROR", "[ERROR] ", format, args...)
 }
 
 func safeURLForLog(rawURL string) string {

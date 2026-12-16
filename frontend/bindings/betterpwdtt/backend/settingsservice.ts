@@ -69,6 +69,10 @@ export function OpenGitHubPage(targetURL: string): $CancellablePromise<void> {
     return $Call.ByID(293254187, targetURL);
 }
 
+export function OpenLogsFolder(): $CancellablePromise<void> {
+    return $Call.ByID(1479154204);
+}
+
 export function RegisterURIHandlers(): $CancellablePromise<void> {
     return $Call.ByID(3916487353);
 }
@@ -100,7 +104,7 @@ export function SetAutoStart(enabled: boolean): $CancellablePromise<void> {
 }
 
 /**
- * SetLogPreferences updates VerboseLogs and LogsAutoScroll atomically without overwriting draft settings.
+ * SetLogPreferences updates Debug mode (VerboseLogs) and LogsAutoScroll atomically without overwriting draft settings.
  */
 export function SetLogPreferences(verboseLogs: boolean, logsAutoScroll: boolean): $CancellablePromise<$models.Settings> {
     return $Call.ByID(1491683353, verboseLogs, logsAutoScroll);

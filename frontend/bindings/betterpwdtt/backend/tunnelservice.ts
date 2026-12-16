@@ -39,6 +39,15 @@ export function Disconnect(): $CancellablePromise<void> {
     return $Call.ByID(1279177310);
 }
 
+/**
+ * FlushDebugLogsOnShutdown persists all RAM-buffered logs to disk ONLY when Debug mode is enabled.
+ * When Debug mode is disabled, nothing is written to disk (preserving SSD lifetime).
+ * The written filename uses the shutdown write timestamp (day, month, year, hour, and minutes).
+ */
+export function FlushDebugLogsOnShutdown(): $CancellablePromise<string> {
+    return $Call.ByID(1347423501);
+}
+
 export function GetLogs(): $CancellablePromise<$models.LogEntry[] | null> {
     return $Call.ByID(3092799779);
 }

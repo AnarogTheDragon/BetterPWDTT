@@ -6,6 +6,7 @@ import (
 	"net"
 	"net/netip"
 	"reflect"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -347,16 +348,19 @@ func TestVerboseDebugLoggingAndClassification(t *testing.T) {
 	if len(captured) != 3 {
 		t.Fatalf("expected 3 verbose logs, got %v", captured)
 	}
-	if captured[0].level != "DEBUG" || ClassifyLogLevel(captured[0].msg) != "DEBUG" {
-		t.Fatalf("expected DEBUG trace classification, got %+v", captured[0])
+	if captured[0].level != "INFO" || ClassifyLogLevel(captured[0].msg) != "INFO" {
+		t.Fatalf("expected INFO trace classification without DEBUG tag, got %+v", captured[0])
 	}
-	if captured[1].level != "WARN" || ClassifyLogLevel(captured[1].msg) != "WARN" {
-		t.Fatalf("expected WARN classification, got %+v", captured[1])
+	if strings.Contains(captured[0].msg, "[DEBUG]") {
+		t.Fatalf("did not expect [DEBUG] tag in trace message: %q", captured[0].msg)
+	}
+	if captured[1].level != "WARNING" || ClassifyLogLevel(captured[1].msg) != "WARNING" {
+		t.Fatalf("expected WARNING classification, got %+v", captured[1])
 	}
 	if captured[2].level != "ERROR" || ClassifyLogLevel(captured[2].msg) != "ERROR" {
 		t.Fatalf("expected ERROR classification for VerboseErrorf, got %+v", captured[2])
 	}
-	if captured[2].msg != "[VERBOSE] [ERROR] [HTTP] POST https://api.vk.ru/method/test failed: error=500" {
+	if captured[2].msg != "[ERROR] [HTTP] POST https://api.vk.ru/method/test failed: error=500" {
 		t.Fatalf("unexpected redacted URL log: %q", captured[2].msg)
 	}
 }
