@@ -1,0 +1,1182 @@
+package backend
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/url"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"betterpwdtt/backend/deployassets"
+	"betterpwdtt/core"
+
+	"github.com/pkg/sftp"
+	"golang.org/x/crypto/ssh"
+)
+
+// ManagedServer represents a VPS managed via SSH deploy + HTTPS Admin API.
+type ManagedServer struct {
+	ID                 string `json:"id"`
+	Name               string `json:"name"`
+	IP                 string `json:"ip"`
+	SSHPort            string `json:"sshPort"`
+	SSHLogin           string `json:"sshLogin"`
+	SSHUseKey          bool   `json:"sshUseKey"`
+	SSHPassword        string `json:"sshPassword"`
+	SSHPrivateKey      string `json:"sshPrivateKey"`
+	SSHKeyPassphrase   string `json:"sshKeyPassphrase"`
+	KnownHostKeyFP     string `json:"knownHostKeyFp"`
+	AdminPassword      string `json:"adminPassword"`
+	AdminAPIToken      string `json:"adminApiToken"`
+	AdminCertPin       string `json:"adminCertPin"`
+	AdminPort          int    `json:"adminPort"`
+	AdminID            string `json:"adminId"`
+	BotToken           string `json:"botToken"`
+	ManualPortsEnabled bool   `json:"manualPortsEnabled"`
+	DTLSPort           int    `json:"dtlsPort"`
+	WGPort             int    `json:"wgPort"`
+	DirectPort         int    `json:"directPort"`
+	RawPort            int    `json:"rawPort"`
+	DNS1               string `json:"dns1"`
+	DNS2               string `json:"dns2"`
+	Workers            int    `json:"workers"`
+	HashList           string `json:"hashList"`
+	LastDeployStatus   string `json:"lastDeployStatus"`
+	LastDeployAt       int64  `json:"lastDeployAt"`
+	UpdatedAt          int64  `json:"updatedAt"`
+}
+
+// AdminPasswordRecord mirrors /admin/passwords response objects from qwdtt server.
+type AdminPasswordRecord struct {
+	Password      string   `json:"password"`
+	Label         string   `json:"label"`
+	VkHash        string   `json:"vkHash"`
+	Ports         string   `json:"ports"`
+	MaxDevices    int      `json:"maxDevices"`
+	DeviceIDs     []string `json:"deviceIds"`
+	ExpiresAt     int64    `json:"expiresAt"`
+	IsDeactivated bool     `json:"isDeactivated"`
+	DownBytes     int64    `json:"downBytes"`
+	UpBytes       int64    `json:"upBytes"`
+	ActiveDevices int      `json:"activeDevices"`
+	DiagKey       string   `json:"diagKey"`
+	RawPort       int      `json:"rawPort"`
+	DirectPort    int      `json:"directPort"`
+}
+
+// ShareLinksResult holds generated import/share formats for a server password.
+type ShareLinksResult struct {
+	QwdttURI string `json:"qwdttUri"`
+	WdttURI  string `json:"wdttUri"`
+	ConfJSON string `json:"confJson"`
+}
+
+// ServerSSHStatus reports health check telemetry collected over SSH.
+type ServerSSHStatus struct {
+	Reachable       bool   `json:"reachable"`
+	Arch            string `json:"arch"`
+	ServiceActive   bool   `json:"serviceActive"`
+	ServiceStatus   string `json:"serviceStatus"`
+	BinaryInstalled bool   `json:"binaryInstalled"`
+	TunInterfaceUp  bool   `json:"tunInterfaceUp"`
+	AdminPin        string `json:"adminPin"`
+	PasswordCount   int    `json:"passwordCount"`
+	ListeningSummary string `json:"listeningSummary"`
+	Error           string `json:"error,omitempty"`
+}
+
+// DeployProgressEvent is streamed to frontend during deploy/uninstall/multi-deploy.
+type DeployProgressEvent struct {
+	ServerID string  `json:"serverId"`
+	Progress float64 `json:"progress"`
+	Step     string  `json:"step"`
+	Status   string  `json:"status"` // "running" | "success" | "error" | "cancelled"
+	Error    string  `json:"error,omitempty"`
+}
+
+// ServersService manages VPS inventory, SSH/SFTP deployment, health checks, and Admin HTTPS API calls.
+type ServersService struct {
+	mu       sync.Mutex
+	settings *SettingsService
+	profiles *ProfilesService
+	servers  []ManagedServer
+	loaded   bool
+
+	deployMu     sync.Mutex
+	deployActive bool
+	activeClient *ssh.Client
+	deployCancel context.CancelFunc
+}
+
+func NewServersService(settings *SettingsService, profiles *ProfilesService) *ServersService {
+	return &ServersService{
+		settings: settings,
+		profiles: profiles,
+	}
+}
+
+func serversFilePath() string {
+	return filepath.Join(ConfigDir(), "servers.json")
+}
+
+func protectServer(m ManagedServer) ManagedServer {
+	enc := func(s string) string {
+		if s == "" {
+			return ""
+		}
+		if out, err := ProtectString(s); err == nil {
+			return out
+		}
+		return s
+	}
+	m.SSHPassword = enc(m.SSHPassword)
+	m.SSHPrivateKey = enc(m.SSHPrivateKey)
+	m.SSHKeyPassphrase = enc(m.SSHKeyPassphrase)
+	m.AdminPassword = enc(m.AdminPassword)
+	m.AdminAPIToken = enc(m.AdminAPIToken)
+	m.BotToken = enc(m.BotToken)
+	return m
+}
+
+func unprotectServer(m ManagedServer) ManagedServer {
+	dec := func(s string) string {
+		if s == "" {
+			return ""
+		}
+		if out, err := UnprotectString(s); err == nil {
+			return out
+		}
+		return s
+	}
+	m.SSHPassword = dec(m.SSHPassword)
+	m.SSHPrivateKey = dec(m.SSHPrivateKey)
+	m.SSHKeyPassphrase = dec(m.SSHKeyPassphrase)
+	m.AdminPassword = dec(m.AdminPassword)
+	m.AdminAPIToken = dec(m.AdminAPIToken)
+	m.BotToken = dec(m.BotToken)
+	return m
+}
+
+func (s *ServersService) ensureLoadedLocked() {
+	if s.loaded {
+		return
+	}
+	raw, err := os.ReadFile(serversFilePath())
+	if err == nil {
+		var list []ManagedServer
+		if json.Unmarshal(raw, &list) == nil {
+			for i := range list {
+				list[i] = unprotectServer(list[i])
+			}
+			s.servers = list
+		}
+	}
+	s.loaded = true
+}
+
+func (s *ServersService) persistLocked() error {
+	disk := make([]ManagedServer, len(s.servers))
+	for i, srv := range s.servers {
+		disk[i] = protectServer(srv)
+	}
+	data, err := json.MarshalIndent(disk, "", "  ")
+	if err != nil {
+		return err
+	}
+	return AtomicWrite(serversFilePath(), data, 0o600)
+}
+
+func normalizeServer(m ManagedServer) ManagedServer {
+	if strings.TrimSpace(m.ID) == "" {
+		m.ID = newID()
+	}
+	m.IP = strings.TrimSpace(m.IP)
+	m.Name = strings.TrimSpace(m.Name)
+	if m.Name == "" {
+		m.Name = m.IP
+	}
+	if strings.TrimSpace(m.SSHPort) == "" {
+		m.SSHPort = "22"
+	}
+	if strings.TrimSpace(m.SSHLogin) == "" {
+		m.SSHLogin = "root"
+	}
+	if m.DTLSPort <= 0 {
+		m.DTLSPort = 56000
+	}
+	if m.WGPort <= 0 {
+		m.WGPort = 56001
+	}
+	if m.AdminPort <= 0 {
+		m.AdminPort = 56002
+	}
+	if strings.TrimSpace(m.DNS1) == "" {
+		m.DNS1 = "1.1.1.1"
+	}
+	if strings.TrimSpace(m.DNS2) == "" {
+		m.DNS2 = "1.0.0.1"
+	}
+	if m.Workers <= 0 {
+		m.Workers = 4
+	}
+	m.UpdatedAt = time.Now().Unix()
+	return m
+}
+
+func (s *ServersService) ListServers() []ManagedServer {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.ensureLoadedLocked()
+	return append([]ManagedServer(nil), s.servers...)
+}
+
+func (s *ServersService) GetServer(id string) (ManagedServer, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.ensureLoadedLocked()
+	for _, srv := range s.servers {
+		if srv.ID == id {
+			return srv, true
+		}
+	}
+	return ManagedServer{}, false
+}
+
+func (s *ServersService) SaveServer(m ManagedServer) (ManagedServer, error) {
+	m = normalizeServer(m)
+	if m.IP == "" {
+		return ManagedServer{}, errors.New("server IP/host is required")
+	}
+	s.mu.Lock()
+	s.ensureLoadedLocked()
+	found := false
+	for i := range s.servers {
+		if s.servers[i].ID == m.ID {
+			if m.AdminAPIToken == "" {
+				m.AdminAPIToken = s.servers[i].AdminAPIToken
+			}
+			if m.AdminCertPin == "" {
+				m.AdminCertPin = s.servers[i].AdminCertPin
+			}
+			if m.KnownHostKeyFP == "" {
+				m.KnownHostKeyFP = s.servers[i].KnownHostKeyFP
+			}
+			s.servers[i] = m
+			found = true
+			break
+		}
+	}
+	if !found {
+		if m.AdminAPIToken == "" {
+			m.AdminAPIToken = generateRandomToken(32)
+		}
+		s.servers = append(s.servers, m)
+	}
+	err := s.persistLocked()
+	s.mu.Unlock()
+	if err == nil {
+		emitEvent("servers:changed", s.ListServers())
+	}
+	return m, err
+}
+
+func (s *ServersService) DeleteServer(id string) error {
+	s.mu.Lock()
+	s.ensureLoadedLocked()
+	next := make([]ManagedServer, 0, len(s.servers))
+	for _, srv := range s.servers {
+		if srv.ID != id {
+			next = append(next, srv)
+		}
+	}
+	s.servers = next
+	err := s.persistLocked()
+	s.mu.Unlock()
+	if err == nil {
+		emitEvent("servers:changed", s.ListServers())
+	}
+	return err
+}
+
+func (s *ServersService) ResetHostKeyFingerprint(id string) error {
+	s.mu.Lock()
+	s.ensureLoadedLocked()
+	changed := false
+	for i := range s.servers {
+		if s.servers[i].ID == id {
+			s.servers[i].KnownHostKeyFP = ""
+			changed = true
+			break
+		}
+	}
+	var err error
+	if changed {
+		err = s.persistLocked()
+	}
+	s.mu.Unlock()
+	if err == nil && changed {
+		emitEvent("servers:changed", s.ListServers())
+	}
+	return err
+}
+
+func generateRandomToken(nBytes int) string {
+	b := make([]byte, nBytes)
+	_, _ = rand.Read(b)
+	return hex.EncodeToString(b)
+}
+
+func generateMainPassword() string {
+	const alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789"
+	b := make([]byte, 16)
+	_, _ = rand.Read(b)
+	for i := range b {
+		b[i] = alphabet[int(b[i])%len(alphabet)]
+	}
+	return string(b)
+}
+
+func (s *ServersService) updateKnownHostKeyFP(serverID, fp string) {
+	s.mu.Lock()
+	s.ensureLoadedLocked()
+	for i := range s.servers {
+		if s.servers[i].ID == serverID {
+			s.servers[i].KnownHostKeyFP = fp
+			_ = s.persistLocked()
+			break
+		}
+	}
+	s.mu.Unlock()
+}
+
+func (s *ServersService) dialSSH(srv ManagedServer) (*ssh.Client, error) {
+	port := strings.TrimSpace(srv.SSHPort)
+	if port == "" {
+		port = "22"
+	}
+	login := strings.TrimSpace(srv.SSHLogin)
+	if login == "" {
+		login = "root"
+	}
+
+	var authMethods []ssh.AuthMethod
+	if srv.SSHUseKey && strings.TrimSpace(srv.SSHPrivateKey) != "" {
+		var signer ssh.Signer
+		var err error
+		if strings.TrimSpace(srv.SSHKeyPassphrase) != "" {
+			signer, err = ssh.ParsePrivateKeyWithPassphrase([]byte(srv.SSHPrivateKey), []byte(srv.SSHKeyPassphrase))
+		} else {
+			signer, err = ssh.ParsePrivateKey([]byte(srv.SSHPrivateKey))
+		}
+		if err != nil {
+			return nil, fmt.Errorf("SSH private key parse failed: %w", err)
+		}
+		authMethods = append(authMethods, ssh.PublicKeys(signer))
+	}
+	if srv.SSHPassword != "" {
+		pass := srv.SSHPassword
+		authMethods = append(authMethods,
+			ssh.Password(pass),
+			ssh.KeyboardInteractive(func(_, _ string, questions []string, _ []bool) ([]string, error) {
+				answers := make([]string, len(questions))
+				for i := range answers {
+					answers[i] = pass
+				}
+				return answers, nil
+			}),
+		)
+	}
+	if len(authMethods) == 0 {
+		return nil, errors.New("no SSH credentials (password or private key) provided")
+	}
+
+	hostKeyCallback := func(_ string, _ net.Addr, key ssh.PublicKey) error {
+		fp := ssh.FingerprintSHA256(key)
+		if srv.KnownHostKeyFP == "" {
+			srv.KnownHostKeyFP = fp
+			s.updateKnownHostKeyFP(srv.ID, fp)
+			return nil
+		}
+		if srv.KnownHostKeyFP != fp {
+			return fmt.Errorf("SSH host key changed (expected %s, got %s) — clear cached fingerprint if server was reinstalled", srv.KnownHostKeyFP, fp)
+		}
+		return nil
+	}
+
+	cfg := &ssh.ClientConfig{
+		User:            login,
+		Auth:            authMethods,
+		HostKeyCallback: hostKeyCallback,
+		Timeout:         15 * time.Second,
+	}
+	return ssh.Dial("tcp", net.JoinHostPort(srv.IP, port), cfg)
+}
+
+func sshRootCommand(login, script string) string {
+	quoted := shellQuote(script)
+	if strings.TrimSpace(login) == "" || strings.TrimSpace(login) == "root" {
+		return "bash -c " + quoted
+	}
+	return "sudo -S -p '' bash -c " + quoted
+}
+
+func shellQuote(s string) string {
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
+}
+
+func sshRunCapture(ctx context.Context, client *ssh.Client, login, sudoPass, cmd string, onLine func(string)) (string, error) {
+	sess, err := client.NewSession()
+	if err != nil {
+		return "", err
+	}
+	defer sess.Close()
+
+	var combined bytes.Buffer
+	var mu sync.Mutex
+	pr, pw := io.Pipe()
+
+	sess.Stdout = pw
+	sess.Stderr = pw
+
+	if login != "root" && login != "" && sudoPass != "" {
+		sess.Stdin = strings.NewReader(sudoPass + "\n")
+	}
+
+	fullCmd := sshRootCommand(login, cmd)
+	if err := sess.Start(fullCmd); err != nil {
+		_ = pw.Close()
+		return "", err
+	}
+
+	doneScan := make(chan struct{})
+	go func() {
+		defer close(doneScan)
+		sc := bufio.NewScanner(pr)
+		sc.Buffer(make([]byte, 0, 64*1024), 512*1024)
+		for sc.Scan() {
+			clean := strings.TrimSpace(stripANSICodes(sc.Text()))
+			if clean == "" {
+				continue
+			}
+			mu.Lock()
+			combined.WriteString(clean + "\n")
+			mu.Unlock()
+			if onLine != nil {
+				onLine(clean)
+			}
+		}
+	}()
+
+	waitCh := make(chan error, 1)
+	go func() {
+		err := sess.Wait()
+		_ = pw.Close()
+		<-doneScan
+		waitCh <- err
+	}()
+
+	select {
+	case <-ctx.Done():
+		_ = sess.Close()
+		return combined.String(), ctx.Err()
+	case err := <-waitCh:
+		return combined.String(), err
+	}
+}
+
+func sftpUploadBytes(client *ssh.Client, remotePath string, data []byte, mode os.FileMode) error {
+	sc, err := sftp.NewClient(client)
+	if err != nil {
+		return err
+	}
+	defer sc.Close()
+
+	f, err := sc.Create(remotePath)
+	if err != nil {
+		return err
+	}
+	if _, err := io.Copy(f, bytes.NewReader(data)); err != nil {
+		_ = f.Close()
+		return err
+	}
+	if err := f.Close(); err != nil {
+		return err
+	}
+	return sc.Chmod(remotePath, mode)
+}
+
+var (
+	progressLineRe = regexp.MustCompile(`^WDTT_PROGRESS\|(\d+(?:\.\d+)?)\|(.+)$`)
+	adminPinRe     = regexp.MustCompile(`WDTT_ADMIN_PIN\|(sha256/[A-Za-z0-9+/=]+)`)
+)
+
+func (s *ServersService) emitDeployProgress(serverID string, p float64, step, status, errMsg string) {
+	emitEvent("deploy:progress", DeployProgressEvent{
+		ServerID: serverID,
+		Progress: p,
+		Step:     step,
+		Status:   status,
+		Error:    errMsg,
+	})
+}
+
+func (s *ServersService) emitDeployLog(serverID, line string) {
+	emitEvent("deploy:log", map[string]string{
+		"serverId": serverID,
+		"line":     line,
+	})
+}
+
+// CancelDeploy aborts any active SSH deployment/uninstallation.
+func (s *ServersService) CancelDeploy() error {
+	s.deployMu.Lock()
+	cancel := s.deployCancel
+	client := s.activeClient
+	s.deployMu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+	if client != nil {
+		_ = client.Close()
+	}
+	return nil
+}
+
+// DeployServer uploads embedded wdtt-server + deploy.sh and executes deployment over SSH.
+func (s *ServersService) DeployServer(serverID string) error {
+	srv, ok := s.GetServer(serverID)
+	if !ok {
+		return errors.New("server not found")
+	}
+
+	s.deployMu.Lock()
+	if s.deployActive {
+		s.deployMu.Unlock()
+		return errors.New("another deploy operation is already running")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 7*time.Minute)
+	s.deployActive = true
+	s.deployCancel = cancel
+	s.deployMu.Unlock()
+
+	defer func() {
+		cancel()
+		s.deployMu.Lock()
+		if s.activeClient != nil {
+			_ = s.activeClient.Close()
+			s.activeClient = nil
+		}
+		s.deployActive = false
+		s.deployCancel = nil
+		s.deployMu.Unlock()
+	}()
+
+	return s.deploySingleInternal(ctx, srv)
+}
+
+// DeployMultipleServers deploys sequentially to multiple ManagedServer targets.
+func (s *ServersService) DeployMultipleServers(serverIDs []string) error {
+	if len(serverIDs) == 0 {
+		return errors.New("no servers selected")
+	}
+	s.deployMu.Lock()
+	if s.deployActive {
+		s.deployMu.Unlock()
+		return errors.New("another deploy operation is already running")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), time.Duration(len(serverIDs))*7*time.Minute)
+	s.deployActive = true
+	s.deployCancel = cancel
+	s.deployMu.Unlock()
+
+	defer func() {
+		cancel()
+		s.deployMu.Lock()
+		if s.activeClient != nil {
+			_ = s.activeClient.Close()
+			s.activeClient = nil
+		}
+		s.deployActive = false
+		s.deployCancel = nil
+		s.deployMu.Unlock()
+	}()
+
+	var firstErr error
+	for _, id := range serverIDs {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		srv, ok := s.GetServer(id)
+		if !ok {
+			continue
+		}
+		if err := s.deploySingleInternal(ctx, srv); err != nil && firstErr == nil {
+			firstErr = err
+		}
+	}
+	return firstErr
+}
+
+func (s *ServersService) deploySingleInternal(ctx context.Context, srv ManagedServer) error {
+	s.emitDeployProgress(srv.ID, 0.02, "Подключение по SSH...", "running", "")
+	client, err := s.dialSSH(srv)
+	if err != nil {
+		s.emitDeployProgress(srv.ID, 0, "Ошибка SSH", "error", err.Error())
+		return err
+	}
+	s.deployMu.Lock()
+	s.activeClient = client
+	s.deployMu.Unlock()
+	defer func() {
+		_ = client.Close()
+		s.deployMu.Lock()
+		if s.activeClient == client {
+			s.activeClient = nil
+		}
+		s.deployMu.Unlock()
+	}()
+
+	s.emitDeployProgress(srv.ID, 0.04, "Определение архитектуры VPS...", "running", "")
+	archOut, err := sshRunCapture(ctx, client, srv.SSHLogin, srv.SSHPassword, "uname -m", nil)
+	if err != nil && strings.TrimSpace(archOut) == "" {
+		err = fmt.Errorf("detect VPS arch: %w", err)
+		s.emitDeployProgress(srv.ID, 0, "Ошибка определения архитектуры", "error", err.Error())
+		return err
+	}
+	archName, serverBin, err := deployassets.ServerBinaryForArch(strings.TrimSpace(archOut))
+	if err != nil {
+		s.emitDeployProgress(srv.ID, 0, "Неподдерживаемая архитектура VPS", "error", err.Error())
+		return err
+	}
+	s.emitDeployLog(srv.ID, fmt.Sprintf("Архитектура VPS: %s (%d байт)", archName, len(serverBin)))
+
+	adminToken := strings.TrimSpace(srv.AdminAPIToken)
+	if adminToken == "" {
+		adminToken = generateRandomToken(32)
+	}
+	mainPass := strings.TrimSpace(srv.AdminPassword)
+	if mainPass == "" {
+		mainPass = generateMainPassword()
+	}
+
+	s.emitDeployProgress(srv.ID, 0.06, "Загрузка wdtt-server и deploy.sh...", "running", "")
+	if err := sftpUploadBytes(client, "/tmp/deploy.sh", deployassets.DeployScript(), 0o700); err != nil {
+		s.emitDeployProgress(srv.ID, 0, "Ошибка SFTP (deploy.sh)", "error", err.Error())
+		return err
+	}
+	if err := sftpUploadBytes(client, "/tmp/wdtt-server", serverBin, 0o755); err != nil {
+		s.emitDeployProgress(srv.ID, 0, "Ошибка SFTP (wdtt-server)", "error", err.Error())
+		return err
+	}
+	if err := sftpUploadBytes(client, "/tmp/wdtt-admin.token", []byte(adminToken), 0o600); err != nil {
+		return err
+	}
+	if err := sftpUploadBytes(client, "/tmp/wdtt-main.password", []byte(mainPass), 0o600); err != nil {
+		return err
+	}
+	if err := sftpUploadBytes(client, "/tmp/wdtt-bot.token", []byte(strings.TrimSpace(srv.BotToken)), 0o600); err != nil {
+		return err
+	}
+
+	dtlsPort := srv.DTLSPort
+	if dtlsPort <= 0 {
+		dtlsPort = 56000
+	}
+	wgPort := srv.WGPort
+	if wgPort <= 0 {
+		wgPort = 56001
+	}
+	adminPort := srv.AdminPort
+	if adminPort <= 0 {
+		adminPort = 56002
+	}
+	directPort := srv.DirectPort
+	rawPort := srv.RawPort
+	if s.settings != nil {
+		st := s.settings.GetSettings()
+		if !srv.ManualPortsEnabled {
+			if directPort <= 0 {
+				directPort = st.DefaultDirectPort
+			}
+			if rawPort <= 0 {
+				rawPort = st.DefaultRawPort
+			}
+		}
+	}
+	sshPortNum, _ := strconv.Atoi(srv.SSHPort)
+	if sshPortNum <= 0 {
+		sshPortNum = 22
+	}
+	dnsServers := srv.DNS1
+	if strings.TrimSpace(dnsServers) == "" {
+		dnsServers = "1.1.1.1"
+	}
+	if strings.TrimSpace(srv.DNS2) != "" {
+		dnsServers += "," + strings.TrimSpace(srv.DNS2)
+	}
+
+	var envParts []string
+	envParts = append(envParts,
+		"WDTT_ADMIN_ID="+shellQuote(strings.TrimSpace(srv.AdminID)),
+		"WDTT_DNS_SERVERS="+shellQuote(dnsServers),
+		fmt.Sprintf("WDTT_DTLS_PORT=%d", dtlsPort),
+		fmt.Sprintf("WDTT_WG_PORT=%d", wgPort),
+		fmt.Sprintf("WDTT_ADMIN_PORT=%d", adminPort),
+		fmt.Sprintf("WDTT_SSH_PORT=%d", sshPortNum),
+	)
+	if directPort > 0 {
+		envParts = append(envParts, fmt.Sprintf("WDTT_DIRECT_PORT=%d", directPort))
+	}
+	if rawPort > 0 {
+		envParts = append(envParts, fmt.Sprintf("WDTT_RAW_PORT=%d", rawPort))
+	}
+
+	runCmd := "chmod 600 /tmp/wdtt-admin.token /tmp/wdtt-main.password /tmp/wdtt-bot.token && env " +
+		strings.Join(envParts, " ") + " bash /tmp/deploy.sh"
+
+	s.emitDeployProgress(srv.ID, 0.10, "Выполнение deploy.sh...", "running", "")
+	output, execErr := sshRunCapture(ctx, client, srv.SSHLogin, srv.SSHPassword, runCmd, func(line string) {
+		if m := progressLineRe.FindStringSubmatch(line); len(m) == 3 {
+			if val, err := strconv.ParseFloat(m[1], 64); err == nil {
+				s.emitDeployProgress(srv.ID, val, m[2], "running", "")
+			}
+			return
+		}
+		s.emitDeployLog(srv.ID, line)
+	})
+
+	pinMatch := adminPinRe.FindStringSubmatch(output)
+	var certPin string
+	if len(pinMatch) == 2 {
+		certPin = pinMatch[1]
+	}
+
+	if ctx.Err() != nil {
+		s.emitDeployProgress(srv.ID, 0, "Отменено", "cancelled", ctx.Err().Error())
+		return ctx.Err()
+	}
+
+	if !strings.Contains(output, "WDTT_DEPLOY_OK") || certPin == "" {
+		msg := "WDTT service did not confirm active status"
+		if execErr != nil {
+			msg = execErr.Error()
+		} else if strings.Contains(output, "operation not permitted") {
+			msg = "VPS cannot create TUN interface (enable TUN/TAP in VPS control panel)"
+		} else if certPin == "" {
+			msg = "Admin TLS pin was not emitted by installer"
+		}
+		srv.LastDeployStatus = "error: " + msg
+		srv.LastDeployAt = time.Now().Unix()
+		_, _ = s.SaveServer(srv)
+		s.emitDeployProgress(srv.ID, 0, "Ошибка деплоя", "error", msg)
+		return errors.New(msg)
+	}
+
+	srv.AdminAPIToken = adminToken
+	srv.AdminPassword = mainPass
+	srv.AdminCertPin = certPin
+	srv.DirectPort = directPort
+	srv.RawPort = rawPort
+	srv.LastDeployStatus = "active"
+	srv.LastDeployAt = time.Now().Unix()
+	if _, err := s.SaveServer(srv); err != nil {
+		return err
+	}
+
+	s.emitDeployProgress(srv.ID, 1.0, "Сервер развёрнут и активен!", "success", "")
+	return nil
+}
+
+// UninstallServer stops the remote service, cleans firewall rules, removes /usr/local/bin/wdtt-server, and keeps passwords.json.
+func (s *ServersService) UninstallServer(serverID string) error {
+	srv, ok := s.GetServer(serverID)
+	if !ok {
+		return errors.New("server not found")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+
+	s.emitDeployProgress(srv.ID, 0.05, "Подключение к серверу...", "running", "")
+	client, err := s.dialSSH(srv)
+	if err != nil {
+		s.emitDeployProgress(srv.ID, 0, "Ошибка SSH", "error", err.Error())
+		return err
+	}
+	defer client.Close()
+
+	dtlsPort := srv.DTLSPort
+	if dtlsPort <= 0 {
+		dtlsPort = 56000
+	}
+	wgPort := srv.WGPort
+	if wgPort <= 0 {
+		wgPort = 56001
+	}
+	sshPort, _ := strconv.Atoi(srv.SSHPort)
+	if sshPort <= 0 {
+		sshPort = 22
+	}
+
+	s.emitDeployProgress(srv.ID, 0.25, "Запуск uninstall через deploy.sh...", "running", "")
+	_ = sftpUploadBytes(client, "/tmp/deploy.sh", deployassets.DeployScript(), 0o700)
+	cmd := fmt.Sprintf("env WDTT_DTLS_PORT=%d WDTT_WG_PORT=%d WDTT_ADMIN_PORT=%d WDTT_SSH_PORT=%d bash /tmp/deploy.sh uninstall || true",
+		dtlsPort, wgPort, srv.AdminPort, sshPort)
+	_, err = sshRunCapture(ctx, client, srv.SSHLogin, srv.SSHPassword, cmd, func(line string) {
+		s.emitDeployLog(srv.ID, line)
+	})
+	if err != nil {
+		s.emitDeployProgress(srv.ID, 0, "Ошибка удаления", "error", err.Error())
+		return err
+	}
+	srv.LastDeployStatus = "uninstalled"
+	srv.LastDeployAt = time.Now().Unix()
+	_, _ = s.SaveServer(srv)
+	s.emitDeployProgress(srv.ID, 1.0, "WDTT удалён с сервера (passwords.json сохранён)", "success", "")
+	return nil
+}
+
+// CheckServerSSH inspects service status, binary, TUN interface, TLS pin, and listening ports over SSH.
+func (s *ServersService) CheckServerSSH(serverID string) (ServerSSHStatus, error) {
+	srv, ok := s.GetServer(serverID)
+	if !ok {
+		return ServerSSHStatus{}, errors.New("server not found")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+
+	client, err := s.dialSSH(srv)
+	if err != nil {
+		return ServerSSHStatus{Reachable: false, Error: err.Error()}, err
+	}
+	defer client.Close()
+
+	script := `
+echo "ARCH:$(uname -m)"
+echo "SVC:$(systemctl is-active wdtt 2>/dev/null || echo unknown)"
+if [ -x /usr/local/bin/wdtt-server ]; then echo "BIN:1"; else echo "BIN:0"; fi
+if ip link show wdtt0 >/dev/null 2>&1; then echo "TUN:1"; else echo "TUN:0"; fi
+if [ -s /etc/wdtt/admin.crt ]; then
+  pin=$(openssl x509 -in /etc/wdtt/admin.crt -outform DER 2>/dev/null | openssl dgst -sha256 -binary | openssl base64 -A)
+  [ -n "$pin" ] && echo "PIN:sha256/$pin"
+fi
+if [ -s /etc/wdtt/admin.token ]; then
+  echo "TOK:$(cat /etc/wdtt/admin.token 2>/dev/null | tr -d '\r\n')"
+fi
+echo "PORTS:$(ss -tulnp 2>/dev/null | grep wdtt-server | awk '{print $1":"$5}' | paste -sd ',' -)"
+`
+	out, err := sshRunCapture(ctx, client, srv.SSHLogin, srv.SSHPassword, script, nil)
+	if err != nil && out == "" {
+		return ServerSSHStatus{Reachable: false, Error: err.Error()}, err
+	}
+
+	res := ServerSSHStatus{Reachable: true}
+	var synced bool
+	for _, line := range strings.Split(out, "\n") {
+		line = strings.TrimSpace(line)
+		switch {
+		case strings.HasPrefix(line, "ARCH:"):
+			res.Arch = strings.TrimPrefix(line, "ARCH:")
+		case strings.HasPrefix(line, "SVC:"):
+			res.ServiceStatus = strings.TrimPrefix(line, "SVC:")
+			res.ServiceActive = res.ServiceStatus == "active"
+		case strings.HasPrefix(line, "BIN:"):
+			res.BinaryInstalled = strings.TrimPrefix(line, "BIN:") == "1"
+		case strings.HasPrefix(line, "TUN:"):
+			res.TunInterfaceUp = strings.TrimPrefix(line, "TUN:") == "1"
+		case strings.HasPrefix(line, "PIN:"):
+			res.AdminPin = strings.TrimPrefix(line, "PIN:")
+			if res.AdminPin != "" && srv.AdminCertPin == "" {
+				srv.AdminCertPin = res.AdminPin
+				synced = true
+			}
+		case strings.HasPrefix(line, "TOK:"):
+			tok := strings.TrimPrefix(line, "TOK:")
+			if tok != "" && srv.AdminAPIToken == "" {
+				srv.AdminAPIToken = tok
+				synced = true
+			}
+		case strings.HasPrefix(line, "PORTS:"):
+			res.ListeningSummary = strings.TrimPrefix(line, "PORTS:")
+		}
+	}
+	if synced {
+		_, _ = s.SaveServer(srv)
+	}
+	return res, nil
+}
+
+// ─── TLS-Pinned HTTPS Admin API ───
+
+type adminAPIWireRecord struct {
+	Password      string   `json:"password"`
+	Label         string   `json:"label"`
+	VkHash        string   `json:"vk_hash"`
+	Ports         string   `json:"ports"`
+	MaxDevices    int      `json:"max_devices"`
+	DeviceIDs     []string `json:"device_ids"`
+	ExpiresAt     int64    `json:"expires_at"`
+	IsDeactivated bool     `json:"is_deactivated"`
+	DownBytes     int64    `json:"down_bytes"`
+	UpBytes       int64    `json:"up_bytes"`
+	ActiveDevices int      `json:"active_devices"`
+	DiagKey       string   `json:"diag_key"`
+	RawPort       int      `json:"raw_port"`
+	DirectPort    int      `json:"direct_port"`
+}
+
+func (w adminAPIWireRecord) toPublic() AdminPasswordRecord {
+	return AdminPasswordRecord{
+		Password:      w.Password,
+		Label:         w.Label,
+		VkHash:        w.VkHash,
+		Ports:         w.Ports,
+		MaxDevices:    w.MaxDevices,
+		DeviceIDs:     w.DeviceIDs,
+		ExpiresAt:     w.ExpiresAt,
+		IsDeactivated: w.IsDeactivated,
+		DownBytes:     w.DownBytes,
+		UpBytes:       w.UpBytes,
+		ActiveDevices: w.ActiveDevices,
+		DiagKey:       w.DiagKey,
+		RawPort:       w.RawPort,
+		DirectPort:    w.DirectPort,
+	}
+}
+
+func (s *ServersService) adminRequest(serverID, method, endpoint string, form url.Values) ([]byte, error) {
+	srv, ok := s.GetServer(serverID)
+	if !ok {
+		return nil, errors.New("server not found")
+	}
+	if strings.TrimSpace(srv.AdminAPIToken) == "" {
+		return nil, errors.New("admin API token is missing for this server")
+	}
+	port := srv.AdminPort
+	if port <= 0 {
+		port = 56002
+	}
+	client := httpClientWithOptionalPin(srv.AdminCertPin, false)
+	baseURL := "https://" + net.JoinHostPort(srv.IP, strconv.Itoa(port))
+
+	var body io.Reader
+	if form != nil {
+		body = strings.NewReader(form.Encode())
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, method, baseURL+endpoint, body)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Authorization", "Bearer "+srv.AdminAPIToken)
+	if form != nil {
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	}
+
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 2<<20))
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return nil, parseAPIError(raw, resp.StatusCode)
+	}
+	return raw, nil
+}
+
+func (s *ServersService) AdminListPasswords(serverID string) ([]AdminPasswordRecord, error) {
+	raw, err := s.adminRequest(serverID, http.MethodGet, "/admin/passwords", nil)
+	if err != nil {
+		return nil, err
+	}
+	var payload struct {
+		Passwords []adminAPIWireRecord `json:"passwords"`
+	}
+	if err := json.Unmarshal(raw, &payload); err != nil {
+		return nil, err
+	}
+	out := make([]AdminPasswordRecord, len(payload.Passwords))
+	for i, w := range payload.Passwords {
+		out[i] = w.toPublic()
+	}
+	return out, nil
+}
+
+func (s *ServersService) AdminCreatePassword(serverID, vkHash string, days, maxDevices int, label string) (AdminPasswordRecord, error) {
+	if days <= 0 {
+		days = 30
+	}
+	if maxDevices <= 0 {
+		maxDevices = 1
+	}
+	form := url.Values{}
+	form.Set("vk_hash", strings.TrimSpace(vkHash))
+	form.Set("days", strconv.Itoa(days))
+	form.Set("max_devices", strconv.Itoa(maxDevices))
+	if strings.TrimSpace(label) != "" {
+		form.Set("label", strings.TrimSpace(label))
+	}
+	raw, err := s.adminRequest(serverID, http.MethodPost, "/admin/passwords", form)
+	if err != nil {
+		return AdminPasswordRecord{}, err
+	}
+	var w adminAPIWireRecord
+	if err := json.Unmarshal(raw, &w); err != nil {
+		return AdminPasswordRecord{}, err
+	}
+	return w.toPublic(), nil
+}
+
+func (s *ServersService) AdminUpdatePassword(serverID, password, label, vkHash string, maxDevices, days int) (AdminPasswordRecord, error) {
+	form := url.Values{}
+	form.Set("password", password)
+	if label != "" {
+		form.Set("label", label)
+	}
+	if vkHash != "" {
+		form.Set("vk_hash", vkHash)
+	}
+	if maxDevices > 0 {
+		form.Set("max_devices", strconv.Itoa(maxDevices))
+	}
+	if days > 0 {
+		form.Set("days", strconv.Itoa(days))
+	}
+	raw, err := s.adminRequest(serverID, http.MethodPost, "/admin/passwords/update", form)
+	if err != nil {
+		return AdminPasswordRecord{}, err
+	}
+	var w adminAPIWireRecord
+	if err := json.Unmarshal(raw, &w); err != nil {
+		return AdminPasswordRecord{}, err
+	}
+	return w.toPublic(), nil
+}
+
+func (s *ServersService) AdminDeactivatePassword(serverID, password string) (AdminPasswordRecord, error) {
+	return s.adminPasswordAction(serverID, "/admin/passwords/deactivate", password)
+}
+
+func (s *ServersService) AdminActivatePassword(serverID, password string) (AdminPasswordRecord, error) {
+	return s.adminPasswordAction(serverID, "/admin/passwords/activate", password)
+}
+
+func (s *ServersService) adminPasswordAction(serverID, path, password string) (AdminPasswordRecord, error) {
+	form := url.Values{}
+	form.Set("password", password)
+	raw, err := s.adminRequest(serverID, http.MethodPost, path, form)
+	if err != nil {
+		return AdminPasswordRecord{}, err
+	}
+	var w adminAPIWireRecord
+	if err := json.Unmarshal(raw, &w); err != nil {
+		return AdminPasswordRecord{}, err
+	}
+	return w.toPublic(), nil
+}
+
+func (s *ServersService) AdminUnbindDevice(serverID, password, deviceID string) (AdminPasswordRecord, error) {
+	form := url.Values{}
+	form.Set("password", password)
+	form.Set("device_id", deviceID)
+	raw, err := s.adminRequest(serverID, http.MethodPost, "/admin/passwords/unbind-device", form)
+	if err != nil {
+		return AdminPasswordRecord{}, err
+	}
+	var w adminAPIWireRecord
+	if err := json.Unmarshal(raw, &w); err != nil {
+		return AdminPasswordRecord{}, err
+	}
+	return w.toPublic(), nil
+}
+
+func (s *ServersService) AdminDeletePassword(serverID, password string) error {
+	form := url.Values{}
+	form.Set("password", password)
+	_, err := s.adminRequest(serverID, http.MethodPost, "/admin/passwords/delete", form)
+	return err
+}
+
+func (s *ServersService) AdminBuildShareLinks(serverID string, rec AdminPasswordRecord) (ShareLinksResult, error) {
+	srv, ok := s.GetServer(serverID)
+	if !ok {
+		return ShareLinksResult{}, errors.New("server not found")
+	}
+	p := s.profileFromAdminRecord(srv, rec)
+	confData, _ := json.MarshalIndent(qwdttConfFile{
+		Name:           p.Name,
+		Peer:           p.ServerAddr,
+		VkHashes:       strings.Join(p.Hashes, ","),
+		WorkersPerHash: p.Workers,
+		ListenPort:     0,
+		Password:       p.Password,
+		DiagKey:        p.DiagKey,
+		RawPort:        p.RawPort,
+		DirectPort:     p.DirectPort,
+	}, "", "  ")
+	return ShareLinksResult{
+		QwdttURI: BuildQwdttURI(p),
+		WdttURI:  BuildWdttURI(p, srv.WGPort, 1080),
+		ConfJSON: string(confData),
+	}, nil
+}
+
+func (s *ServersService) ImportAdminPasswordAsProfile(serverID string, rec AdminPasswordRecord) (Profile, error) {
+	if s.profiles == nil {
+		return Profile{}, errors.New("profiles service unavailable")
+	}
+	srv, ok := s.GetServer(serverID)
+	if !ok {
+		return Profile{}, errors.New("server not found")
+	}
+	return s.profiles.SaveProfile(s.profileFromAdminRecord(srv, rec))
+}
+
+func (s *ServersService) profileFromAdminRecord(srv ManagedServer, rec AdminPasswordRecord) Profile {
+	name := rec.Label
+	if name == "" {
+		name = srv.Name
+	} else if srv.Name != "" && srv.Name != srv.IP {
+		name = srv.Name + " · " + rec.Label
+	}
+	dtlsPort := srv.DTLSPort
+	if dtlsPort <= 0 {
+		dtlsPort = 56000
+	}
+	hashes := core.ParseHashes(rec.VkHash)
+	if len(hashes) == 0 && srv.HashList != "" {
+		hashes = core.ParseHashes(srv.HashList)
+	}
+	workers := srv.Workers
+	if workers <= 0 {
+		workers = 4
+	}
+	return Profile{
+		Name:       name,
+		GroupID:    "default",
+		ServerAddr: net.JoinHostPort(srv.IP, strconv.Itoa(dtlsPort)),
+		Password:   rec.Password,
+		Hashes:     hashes,
+		Workers:    workers,
+		RawPort:    rec.RawPort,
+		DirectPort: rec.DirectPort,
+		DiagKey:    rec.DiagKey,
+		AdminPort:  srv.AdminPort,
+		AdminPin:   srv.AdminCertPin,
+	}
+}

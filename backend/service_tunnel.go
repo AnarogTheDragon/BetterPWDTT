@@ -1,0 +1,529 @@
+package backend
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"time"
+
+	"betterpwdtt/core"
+
+	"github.com/wailsapp/wails/v3/pkg/application"
+)
+
+// TunnelStatus describes the live state and metrics of the VPN/Proxy session.
+type TunnelStatus struct {
+	State          string `json:"state"` // "disconnected" | "connecting" | "connected" | "error"
+	ProfileID      string `json:"profileId"`
+	ProfileName    string `json:"profileName"`
+	ServerAddr     string `json:"serverAddr"`
+	Mode           string `json:"mode"`
+	VkAuthMode     string `json:"vkAuthMode"`
+	ActiveWorkers  int32  `json:"activeWorkers"`
+	BytesUp        int64  `json:"bytesUp"`
+	BytesDown      int64  `json:"bytesDown"`
+	UpBps          int64  `json:"upBps"`
+	DownBps        int64  `json:"downBps"`
+	ConnectedSince int64  `json:"connectedSince"`
+	SocksAddr      string `json:"socksAddr,omitempty"`
+	Error          string `json:"error,omitempty"`
+}
+
+// LogEntry holds one structured log message emitted by core or backend.
+type LogEntry struct {
+	Time    string `json:"time"`
+	Level   string `json:"level"`
+	Message string `json:"message"`
+}
+
+const maxLogEntries = 1000
+
+// TunnelService manages core.Core, Windows Wintun/routes, system SOCKS proxy, logs, and stats.
+type TunnelService struct {
+	mu       sync.Mutex
+	settings *SettingsService
+	profiles *ProfilesService
+	auth     *AuthService
+	tun      *WindowsTunManager
+
+	activeCore *core.Core
+	status     TunnelStatus
+	sessionCtx context.Context
+	sessionCancel context.CancelFunc
+	logFile    *os.File
+
+	logsMu sync.Mutex
+	logs   []LogEntry
+
+	prevStatsAt time.Time
+	prevUp      int64
+	prevDown    int64
+}
+
+func NewTunnelService(settings *SettingsService, profiles *ProfilesService, auth *AuthService) *TunnelService {
+	return &TunnelService{
+		settings: settings,
+		profiles: profiles,
+		auth:     auth,
+		tun:      NewWindowsTunManager(),
+		status:   TunnelStatus{State: "disconnected"},
+	}
+}
+
+func (s *TunnelService) ServiceStartup(_ context.Context, _ application.ServiceOptions) error {
+	_, _ = EnsureAppDirs()
+	CleanupStaleRoutes(func(msg string) {
+		s.AppendLog("INFO", msg)
+	})
+	CleanupStaleSystemProxy()
+
+	if s.settings != nil && s.settings.GetSettings().AutoConnect {
+		st := s.settings.GetSettings()
+		if st.ActiveProfileID != "" {
+			go func(pid string) {
+				time.Sleep(1500 * time.Millisecond)
+				_ = s.Connect(pid)
+			}(st.ActiveProfileID)
+		}
+	}
+	return nil
+}
+
+func (s *TunnelService) ServiceShutdown() error {
+	return s.Disconnect()
+}
+
+func (s *TunnelService) AppendLog(level, msg string) {
+	msg = strings.TrimSpace(msg)
+	if msg == "" {
+		return
+	}
+	entry := LogEntry{
+		Time:    time.Now().Format("15:04:05.000"),
+		Level:   level,
+		Message: msg,
+	}
+	s.logsMu.Lock()
+	s.logs = append(s.logs, entry)
+	if len(s.logs) > maxLogEntries {
+		s.logs = s.logs[len(s.logs)-maxLogEntries:]
+	}
+	s.logsMu.Unlock()
+
+	s.mu.Lock()
+	if s.logFile != nil {
+		_, _ = fmt.Fprintf(s.logFile, "[%s] [%s] %s\n", entry.Time, entry.Level, entry.Message)
+	}
+	s.mu.Unlock()
+
+	emitEvent("tunnel:log", entry)
+}
+
+func (s *TunnelService) GetLogs() []LogEntry {
+	s.logsMu.Lock()
+	defer s.logsMu.Unlock()
+	return append([]LogEntry(nil), s.logs...)
+}
+
+func (s *TunnelService) ClearLogs() {
+	s.logsMu.Lock()
+	s.logs = nil
+	s.logsMu.Unlock()
+	emitEvent("tunnel:logs_cleared", true)
+}
+
+func (s *TunnelService) GetStatus() TunnelStatus {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.status
+}
+
+func (s *TunnelService) Connect(profileID string) error {
+	if s.profiles == nil || s.settings == nil {
+		return errors.New("services not initialized")
+	}
+	st := s.settings.GetSettings()
+	if strings.TrimSpace(profileID) == "" {
+		profileID = st.ActiveProfileID
+	}
+	p, ok := s.profiles.GetProfile(profileID)
+	if !ok {
+		return errors.New("select or import a server profile first")
+	}
+
+	_ = s.Disconnect()
+	_ = s.settings.SetActiveSelection(p.ID, p.GroupID)
+
+	mode := st.Mode
+	if p.ModeOverride != "" {
+		mode = p.ModeOverride
+	}
+	obfs := st.ObfsMode
+	if p.ObfsOverride != "" {
+		obfs = p.ObfsOverride
+	}
+	noDTLS := st.NoDTLS
+	if p.NoDTLSOverride == "true" {
+		noDTLS = true
+	} else if p.NoDTLSOverride == "false" {
+		noDTLS = false
+	}
+	workers := p.Workers
+	if st.Workers > 1 {
+		workers = st.Workers
+	}
+
+	peerAddr := p.ServerAddr
+	switch {
+	case mode == "rawtun" && p.RawPort > 0:
+		host := serverHostFromAddr(p.ServerAddr)
+		if host != "" {
+			peerAddr = net.JoinHostPort(host, itoaSafe(p.RawPort))
+		}
+	case noDTLS && mode != "rawtun" && p.DirectPort > 0:
+		host := serverHostFromAddr(p.ServerAddr)
+		if host != "" {
+			peerAddr = net.JoinHostPort(host, itoaSafe(p.DirectPort))
+		}
+	}
+
+	_, _ = EnsureAppDirs()
+	logPath := filepath.Join(ConfigDir(), "logs", fmt.Sprintf("tunnel-%s.log", time.Now().Format("20060102")))
+	lf, _ := os.OpenFile(logPath, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
+
+	s.mu.Lock()
+	s.logFile = lf
+	s.prevStatsAt = time.Now()
+	s.prevUp = 0
+	s.prevDown = 0
+	s.status = TunnelStatus{
+		State:       "connecting",
+		ProfileID:   p.ID,
+		ProfileName: p.Name,
+		ServerAddr:  peerAddr,
+		Mode:        mode,
+		VkAuthMode:  st.VkAuthMode,
+		SocksAddr:   st.SocksAddr,
+	}
+	s.mu.Unlock()
+	emitEvent("tunnel:state", s.GetStatus())
+
+	bypassCtx, bypassCancel := context.WithTimeout(context.Background(), 6*time.Second)
+	var bypassCIDRs []string
+	if st.BypassMode != "all" && strings.TrimSpace(st.BypassRules) != "" {
+		bRes := BuildBypassCIDRs(bypassCtx, st.BypassRules, st.DNSFallback)
+		bypassCIDRs = bRes.CIDRs
+		if len(bRes.Unresolved) > 0 {
+			s.AppendLog("WARN", "Не удалось резолвить bypass домены: "+strings.Join(bRes.Unresolved, ", "))
+		}
+	}
+	bypassCancel()
+
+	diagPorts := map[string]int{}
+	if p.DirectPort > 0 {
+		diagPorts["direct"] = p.DirectPort
+	}
+	if p.RawPort > 0 {
+		diagPorts["raw"] = p.RawPort
+	}
+
+	coreInst := core.New(core.Config{
+		PeerAddr:       peerAddr,
+		Password:       p.Password,
+		Hashes:         p.Hashes,
+		DeviceID:       GetOrCreateDeviceID(),
+		Workers:        workers,
+		AccountPerHash: st.AccountPerHash,
+		Mode:           mode,
+		NoDTLS:         noDTLS,
+		ObfsMode:       obfs,
+		TurnTransport:  st.TurnTransport,
+		TurnHosts:      core.ParseTurnHosts(st.TurnHosts),
+		TurnPort:       st.TurnPort,
+		VkAuthMode:     st.VkAuthMode,
+		VkAnonPath:     st.VkAnonPath,
+		CaptchaMode:    st.CaptchaMode,
+		GoDNS:          st.GoDNS,
+		DNSFallback:    st.DNSFallback,
+		TeamsCachePath: filepath.Join(ConfigDir(), "teams_creds.json"),
+		ProfileDir:     ConfigDir(),
+		DiagKey:        p.DiagKey,
+		DiagPorts:      diagPorts,
+		DiagAuto:       st.DiagAuto,
+		SocksAddr:      st.SocksAddr,
+		SocksAuth:      st.SocksAuth,
+		SocksUser:      st.SocksUser,
+		SocksPass:      st.SocksPass,
+	})
+
+	eventsCh, err := coreInst.Start()
+	if err != nil {
+		s.mu.Lock()
+		s.status.State = "error"
+		s.status.Error = err.Error()
+		if s.logFile != nil {
+			_ = s.logFile.Close()
+			s.logFile = nil
+		}
+		s.mu.Unlock()
+		emitEvent("tunnel:state", s.GetStatus())
+		return err
+	}
+
+	sessCtx, sessCancel := context.WithCancel(context.Background())
+	s.mu.Lock()
+	s.activeCore = coreInst
+	s.sessionCtx = sessCtx
+	s.sessionCancel = sessCancel
+	s.mu.Unlock()
+
+	if st.BypassMode != "all" && HasDomainBypassRules(st.BypassRules) {
+		go s.domainBypassRefreshLoop(sessCtx, st)
+	}
+
+	go s.eventPumpLoop(coreInst, eventsCh, p, st, bypassCIDRs, st.BypassMode == "whitelist")
+	return nil
+}
+
+func (s *TunnelService) domainBypassRefreshLoop(ctx context.Context, st Settings) {
+	t := time.NewTicker(20 * time.Minute)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+			ClearBypassResolveCache()
+			rctx, cancel := context.WithTimeout(ctx, 8*time.Second)
+			bRes := BuildBypassCIDRs(rctx, st.BypassRules, st.DNSFallback)
+			cancel()
+			if len(bRes.CIDRs) > 0 {
+				var ips []string
+				for _, c := range bRes.CIDRs {
+					if strings.HasSuffix(c, "/32") {
+						ips = append(ips, strings.TrimSuffix(c, "/32"))
+					}
+				}
+				if len(ips) > 0 {
+					s.tun.AddDynamicExcludeIPs(ips)
+				}
+			}
+		}
+	}
+}
+
+func (s *TunnelService) eventPumpLoop(
+	coreInst *core.Core,
+	eventsCh <-chan core.Event,
+	p Profile,
+	st Settings,
+	bypassCIDRs []string,
+	whitelist bool,
+) {
+	serverHost := serverHostFromAddr(p.ServerAddr)
+	var serverBypassIPs []string
+	if ip := net.ParseIP(serverHost); ip != nil && ip.To4() != nil {
+		serverBypassIPs = append(serverBypassIPs, ip.String())
+	} else if addrs, err := net.LookupHost(serverHost); err == nil {
+		for _, a := range addrs {
+			if ip := net.ParseIP(a); ip != nil && ip.To4() != nil {
+				serverBypassIPs = append(serverBypassIPs, ip.String())
+			}
+		}
+	}
+
+	defer func() {
+		s.tun.Teardown()
+		if st.SetSystemProxy {
+			_ = SetWindowsSystemProxy(false, "")
+		}
+		if s.auth != nil {
+			s.auth.CancelPendingChallenges()
+			s.auth.InstallDefaultHooks()
+		}
+		s.mu.Lock()
+		isCurrent := s.activeCore == coreInst
+		if isCurrent {
+			s.activeCore = nil
+			if s.sessionCancel != nil {
+				s.sessionCancel()
+				s.sessionCancel = nil
+			}
+			s.status.State = "disconnected"
+			s.status.ActiveWorkers = 0
+			s.status.UpBps = 0
+			s.status.DownBps = 0
+		}
+		if s.logFile != nil {
+			_ = s.logFile.Close()
+			s.logFile = nil
+		}
+		s.mu.Unlock()
+		if isCurrent {
+			emitEvent("tunnel:state", s.GetStatus())
+		}
+	}()
+
+	for ev := range eventsCh {
+		switch ev.Type {
+		case core.EventLog:
+			s.AppendLog(ev.Level, ev.Message)
+
+		case core.EventError:
+			s.AppendLog("ERROR", ev.Message)
+			s.mu.Lock()
+			s.status.Error = ev.Message
+			s.mu.Unlock()
+			emitEvent("tunnel:state", s.GetStatus())
+
+		case core.EventDiag:
+			if ev.Diag != nil {
+				emitEvent("diag:event", *ev.Diag)
+			}
+
+		case core.EventStats:
+			now := time.Now()
+			s.mu.Lock()
+			dt := now.Sub(s.prevStatsAt).Seconds()
+			if dt >= 0.25 {
+				s.status.UpBps = int64(float64(ev.BytesUp-s.prevUp) / dt)
+				s.status.DownBps = int64(float64(ev.BytesDown-s.prevDown) / dt)
+				if s.status.UpBps < 0 {
+					s.status.UpBps = 0
+				}
+				if s.status.DownBps < 0 {
+					s.status.DownBps = 0
+				}
+				s.prevUp = ev.BytesUp
+				s.prevDown = ev.BytesDown
+				s.prevStatsAt = now
+			}
+			s.status.ActiveWorkers = ev.Active
+			s.status.BytesUp = ev.BytesUp
+			s.status.BytesDown = ev.BytesDown
+			snap := s.status
+			s.mu.Unlock()
+			emitEvent("tunnel:stats", snap)
+
+		case core.EventEvent:
+			switch ev.Name {
+			case "wg_config":
+				turnAndServer := append([]string{}, ev.TurnIPs...)
+				turnAndServer = append(turnAndServer, serverBypassIPs...)
+				if err := s.tun.ApplyWG(ev.Data, turnAndServer, bypassCIDRs, whitelist, func(msg string) {
+					s.AppendLog("INFO", msg)
+				}); err != nil {
+					s.AppendLog("ERROR", "Wintun/WireGuard error: "+err.Error())
+					s.mu.Lock()
+					s.status.State = "error"
+					s.status.Error = err.Error()
+					s.mu.Unlock()
+					emitEvent("tunnel:state", s.GetStatus())
+					go coreInst.Stop()
+					return
+				}
+				s.markConnected()
+
+			case "raw_config":
+				turnAndServer := append([]string{}, ev.TurnIPs...)
+				turnAndServer = append(turnAndServer, serverBypassIPs...)
+				rawIO, err := s.tun.ApplyRaw(ev.Data, turnAndServer, bypassCIDRs, whitelist, func(msg string) {
+					s.AppendLog("INFO", msg)
+				})
+				if err != nil {
+					s.AppendLog("ERROR", "Raw Wintun error: "+err.Error())
+					s.mu.Lock()
+					s.status.State = "error"
+					s.status.Error = err.Error()
+					s.mu.Unlock()
+					emitEvent("tunnel:state", s.GetStatus())
+					go coreInst.Stop()
+					return
+				}
+				coreInst.AttachRawIO(rawIO)
+				s.markConnected()
+
+			case "socks_ready":
+				if st.SetSystemProxy {
+					if err := SetWindowsSystemProxy(true, ev.Data); err != nil {
+						s.AppendLog("WARN", "Не удалось включить системный прокси: "+err.Error())
+					} else {
+						s.AppendLog("INFO", "Системный прокси Windows включён: "+ev.Data)
+					}
+				}
+				s.markConnected()
+
+			case "turn_ips":
+				if len(ev.TurnIPs) > 0 {
+					s.tun.AddDynamicExcludeIPs(ev.TurnIPs)
+				}
+
+			case "captcha_required":
+				var pld struct {
+					Mode         string `json:"mode"`
+					RedirectURI  string `json:"redirect_uri"`
+					SessionToken string `json:"session_token"`
+				}
+				if json.Unmarshal([]byte(ev.Data), &pld) == nil && s.auth != nil {
+					s.auth.HandleCaptchaChallenge(pld.Mode, pld.RedirectURI, pld.SessionToken)
+				}
+
+			case "vk_auth_required":
+				if s.auth != nil {
+					s.auth.HandleAccountAuthRequired(ev.Data)
+				}
+
+			case "vk_anon_disabled":
+				if s.auth != nil {
+					s.auth.HandleVkAnonDisabled()
+				}
+			}
+		}
+	}
+}
+
+func (s *TunnelService) markConnected() {
+	s.mu.Lock()
+	s.status.State = "connected"
+	s.status.Error = ""
+	if s.status.ConnectedSince == 0 {
+		s.status.ConnectedSince = time.Now().Unix()
+	}
+	snap := s.status
+	s.mu.Unlock()
+	emitEvent("tunnel:state", snap)
+}
+
+func (s *TunnelService) Disconnect() error {
+	s.mu.Lock()
+	c := s.activeCore
+	cancel := s.sessionCancel
+	s.mu.Unlock()
+
+	if s.auth != nil {
+		s.auth.CancelPendingChallenges()
+	}
+	if cancel != nil {
+		cancel()
+	}
+	if c != nil {
+		c.Stop()
+	}
+	s.tun.Teardown()
+	return nil
+}
+
+func (s *TunnelService) Reconnect() error {
+	pid := s.GetStatus().ProfileID
+	if pid == "" && s.settings != nil {
+		pid = s.settings.GetSettings().ActiveProfileID
+	}
+	_ = s.Disconnect()
+	return s.Connect(pid)
+}

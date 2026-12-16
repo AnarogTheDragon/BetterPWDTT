@@ -1,0 +1,146 @@
+import { useEffect, useMemo, useRef, useState } from "react";
+import {
+  IconCopy,
+  IconFileDownload,
+  IconSearch,
+  IconTrash,
+} from "@tabler/icons-react";
+import { api, LogEntry } from "../lib/api";
+import { Lang, useT } from "../lib/i18n";
+
+interface LogsPageProps {
+  lang: Lang;
+  logs: LogEntry[];
+  onClearLogs: () => Promise<void>;
+  onToast: (msg: string) => void;
+}
+
+export function LogsPage({ lang, logs, onClearLogs, onToast }: LogsPageProps) {
+  const t = useT(lang);
+  const [filterText, setFilterText] = useState("");
+  const [levelFilter, setLevelFilter] = useState("ALL");
+  const [autoScroll, setAutoScroll] = useState(true);
+  const boxRef = useRef<HTMLDivElement>(null);
+
+  const visibleLogs = useMemo(() => {
+    const q = filterText.trim().toLowerCase();
+    return logs.filter((entry) => {
+      if (levelFilter !== "ALL" && entry.level !== levelFilter) return false;
+      if (!q) return true;
+      return (
+        entry.message.toLowerCase().includes(q) ||
+        entry.level.toLowerCase().includes(q)
+      );
+    });
+  }, [logs, filterText, levelFilter]);
+
+  useEffect(() => {
+    if (autoScroll && boxRef.current) {
+      boxRef.current.scrollTop = boxRef.current.scrollHeight;
+    }
+  }, [visibleLogs.length, autoScroll]);
+
+  const handleCopy = async () => {
+    const text = visibleLogs.map((l) => `[${l.time}] [${l.level}] ${l.message}`).join("\n");
+    try {
+      await navigator.clipboard.writeText(text);
+      onToast("Логи скопированы");
+    } catch {
+      onToast("Буфер обмена недоступен");
+    }
+  };
+
+  const handleSaveBugReport = async () => {
+    try {
+      const lines = logs.slice(-250).map((l) => `[${l.time}] [${l.level}] ${l.message}`);
+      const path = await api.settings.SaveBugReport(lines);
+      onToast(`Отчёт сохранён: ${path}`);
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  return (
+    <div>
+      <div className="page-header">
+        <div>
+          <h1 className="page-title">{t("navLogs")}</h1>
+          <p className="page-subtitle">Журнал ядра и туннеля ({visibleLogs.length} записей)</p>
+        </div>
+        <div className="row-actions">
+          <button type="button" className="btn" onClick={handleCopy}>
+            <IconCopy size={16} /> Копировать
+          </button>
+          <button type="button" className="btn" onClick={handleSaveBugReport}>
+            <IconFileDownload size={16} /> Баг-репорт (без секретов)
+          </button>
+          <button type="button" className="btn btn-danger" onClick={onClearLogs}>
+            <IconTrash size={16} /> Очистить
+          </button>
+        </div>
+      </div>
+
+      <div className="card">
+        <div
+          style={{
+            display: "flex",
+            flexWrap: "wrap",
+            gap: 10,
+            justifyContent: "space-between",
+            alignItems: "center",
+            marginBlockEnd: 12,
+          }}
+        >
+          <div className="row-actions">
+            {["ALL", "INFO", "WARN", "ERROR"].map((lvl) => (
+              <button
+                key={lvl}
+                type="button"
+                className={`btn ${levelFilter === lvl ? "btn-primary" : ""}`}
+                onClick={() => setLevelFilter(lvl)}
+              >
+                {lvl}
+              </button>
+            ))}
+            <label className="checkbox-row" style={{ marginInlineStart: 6 }}>
+              <input
+                type="checkbox"
+                checked={autoScroll}
+                onChange={(e) => setAutoScroll(e.target.checked)}
+              />
+              <span>Автопрокрутка</span>
+            </label>
+          </div>
+
+          <search style={{ inlineSize: "min(280px, 100%)" }}>
+            <div className="input-with-toggle">
+              <IconSearch size={16} style={{ color: "var(--text-muted)", flexShrink: 0 }} />
+              <input
+                type="search"
+                className="input"
+                aria-label="Фильтр логов"
+                placeholder="Фильтр по тексту..."
+                value={filterText}
+                onChange={(e) => setFilterText(e.target.value)}
+              />
+            </div>
+          </search>
+        </div>
+
+        <div ref={boxRef} className="log-console" role="log" aria-live="off">
+          {visibleLogs.length === 0 ? (
+            <div style={{ color: "var(--text-subtle)" }}>Логи отсутствуют.</div>
+          ) : (
+            visibleLogs.map((entry, idx) => (
+              <div key={`${entry.time}-${idx}`} className="log-line">
+                <span className="log-time">{entry.time}</span>
+                <span className={`log-lvl-${entry.level}`}>{entry.level}</span>
+                <span>{entry.message}</span>
+              </div>
+            ))
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}

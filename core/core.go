@@ -1,0 +1,918 @@
+package core
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log"
+	"net"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+)
+
+// Config holds all parameters to run a tunnel session.
+type Config struct {
+	PeerAddr       string
+	Password       string
+	Hashes         []string
+	DeviceID       string
+	Workers        int
+	AccountPerHash int
+	Mode           string // "vpn" | "rawtun" | "socks"
+	NoDTLS         bool
+	ObfsMode       string // "audio" | "video" | "unified"
+	TurnTransport  string // "udp" | "tcp"
+	TurnHosts      []string
+	TurnPort       string
+	VkAuthMode     string // "teams" | "anonymous" | "account"
+	VkAnonPath     string // "vkcalls" | "legacy"
+	CaptchaMode    string // "auto" | "rjs" | "wv"
+	GoDNS          string
+	DNSFallback    []string
+	TeamsCachePath string
+	ProfileDir     string
+	DiagKey        string
+	DiagPorts      map[string]int
+	DiagAuto       bool
+	LocalListen    string
+	SocksAddr      string
+	SocksAuth      bool
+	SocksUser      string
+	SocksPass      string
+}
+
+// Core manages one active tunnel session lifecycle.
+type Core struct {
+	cfg Config
+
+	mu         sync.Mutex
+	ctx        context.Context
+	cancel     context.CancelFunc
+	events     chan Event
+	closed     atomic.Bool
+	pauseFlag  int32
+	disp       *Dispatcher
+	localConn  net.PacketConn
+	stats      *Stats
+	turnIPsMu  sync.Mutex
+	turnIPsSet map[string]struct{}
+
+	prevLogOut io.Writer
+	wg         sync.WaitGroup
+}
+
+// New creates a new Core instance with the given config.
+func New(cfg Config) *Core {
+	return &Core{
+		cfg:        cfg,
+		turnIPsSet: make(map[string]struct{}),
+	}
+}
+
+func (c *Core) emit(ev Event) {
+	if c.closed.Load() {
+		return
+	}
+	defer func() { _ = recover() }()
+	select {
+	case c.events <- ev:
+	default:
+		select {
+		case <-c.events:
+		default:
+		}
+		select {
+		case c.events <- ev:
+		default:
+		}
+	}
+}
+
+func (c *Core) recordTurnURLs(urls []string) {
+	var added []string
+	c.turnIPsMu.Lock()
+	for _, raw := range urls {
+		for _, addr := range turnURLsToAddresses([]string{raw}) {
+			h, _, err := splitHostPortDefault(addr, defaultTURNPort)
+			if err != nil || h == "" {
+				continue
+			}
+			if ip := net.ParseIP(h); ip != nil {
+				s := ip.String()
+				if _, ok := c.turnIPsSet[s]; !ok {
+					c.turnIPsSet[s] = struct{}{}
+					added = append(added, s)
+				}
+			}
+		}
+	}
+	for _, h := range c.cfg.TurnHosts {
+		host, _, err := splitHostPortDefault(h, "")
+		if err != nil || host == "" {
+			continue
+		}
+		if ip := net.ParseIP(host); ip != nil {
+			s := ip.String()
+			if _, ok := c.turnIPsSet[s]; !ok {
+				c.turnIPsSet[s] = struct{}{}
+				added = append(added, s)
+			}
+		}
+	}
+	c.turnIPsMu.Unlock()
+	if len(added) > 0 {
+		c.emit(Event{
+			Type:    EventEvent,
+			Name:    "turn_ips",
+			TurnIPs: added,
+		})
+	}
+}
+
+func (c *Core) snapshotTurnIPs() []string {
+	c.turnIPsMu.Lock()
+	defer c.turnIPsMu.Unlock()
+	out := make([]string, 0, len(c.turnIPsSet))
+	for ip := range c.turnIPsSet {
+		out = append(out, ip)
+	}
+	return out
+}
+
+// Start launches the tunnel worker groups, dispatcher, and optional SOCKS5 server.
+func (c *Core) Start() (<-chan Event, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	if c.events != nil {
+		return nil, errors.New("core already started")
+	}
+	if strings.TrimSpace(c.cfg.PeerAddr) == "" {
+		return nil, errors.New("peer address is required")
+	}
+	if strings.TrimSpace(c.cfg.Password) == "" {
+		return nil, errors.New("connection password is required")
+	}
+
+	mode := strings.ToLower(strings.TrimSpace(c.cfg.Mode))
+	if mode != "rawtun" && mode != "socks" {
+		mode = "vpn"
+	}
+	c.cfg.Mode = mode
+
+	if mode == "socks" {
+		if strings.TrimSpace(c.cfg.SocksAddr) == "" {
+			c.cfg.SocksAddr = "127.0.0.1:1080"
+		}
+		if c.cfg.SocksAuth && (c.cfg.SocksUser == "" || c.cfg.SocksPass == "") {
+			return nil, errors.New("SOCKS5 auth requires username and password")
+		}
+	}
+
+	if strings.TrimSpace(c.cfg.ProfileDir) != "" {
+		SetCaptchaProfileDir(c.cfg.ProfileDir)
+	}
+	if strings.TrimSpace(c.cfg.GoDNS) == "" {
+		c.cfg.GoDNS = "yandex"
+	}
+	setupGlobalResolver(c.cfg.GoDNS, c.cfg.DNSFallback)
+
+	setCaptchaMode(c.cfg.CaptchaMode)
+	activeVkAuth := setVkAuthMode(c.cfg.VkAuthMode)
+	setVkAnonPath(c.cfg.VkAnonPath)
+	resetVkAnonDisabled()
+	serverAnswersKeepalive.Store(false)
+	diagCredsReadyAt.Store(0)
+	diagCredsFailedAt.Store(0)
+	diagLastDownlink.Store(0)
+
+	hashes := ParseHashes(strings.Join(c.cfg.Hashes, ","))
+	if activeVkAuth == vkAuthModeTeams {
+		if strings.TrimSpace(c.cfg.TeamsCachePath) != "" {
+			_ = os.MkdirAll(filepath.Dir(c.cfg.TeamsCachePath), 0700)
+			setTeamsCacheFile(c.cfg.TeamsCachePath)
+		}
+		setTeamsUseTracking(true)
+		hashes = []string{teamsLinkPlaceholder}
+	} else {
+		setTeamsUseTracking(false)
+	}
+	if len(hashes) == 0 {
+		return nil, errors.New("no VK call hashes provided")
+	}
+
+	peer, err := net.ResolveUDPAddr("udp", c.cfg.PeerAddr)
+	if err != nil {
+		return nil, fmt.Errorf("resolve peer %q: %w", c.cfg.PeerAddr, err)
+	}
+
+	wrapKey, err := deriveWrapKey(c.cfg.Password)
+	if err != nil {
+		return nil, fmt.Errorf("derive wrap key: %w", err)
+	}
+
+	if mode != "rawtun" {
+		if strings.TrimSpace(c.cfg.LocalListen) == "" {
+			c.cfg.LocalListen = "127.0.0.1:9000"
+		}
+		localConn, err := listenUDP(c.cfg.LocalListen)
+		if err != nil {
+			return nil, fmt.Errorf("local UDP listen %s: %w", c.cfg.LocalListen, err)
+		}
+		if uc, ok := localConn.(*net.UDPConn); ok {
+			_ = uc.SetReadBuffer(socketBufSize)
+			_ = uc.SetWriteBuffer(socketBufSize)
+		}
+		c.localConn = localConn
+	}
+
+	c.events = make(chan Event, 512)
+	c.ctx, c.cancel = context.WithCancel(context.Background())
+
+	c.prevLogOut = log.Writer()
+	log.SetOutput(&coreLogWriter{core: c})
+
+	SetRuntimeHooks(RuntimeHooks{
+		OnCaptchaSolve: func(mode, redirectURI, sessionToken string) {
+			payload, _ := json.Marshal(map[string]string{
+				"mode":          mode,
+				"redirect_uri":  redirectURI,
+				"session_token": sessionToken,
+			})
+			c.emit(Event{Type: EventEvent, Name: "captcha_required", Data: string(payload)})
+		},
+		OnVkAuthRequired: func(link string) {
+			c.emit(Event{Type: EventEvent, Name: "vk_auth_required", Data: link})
+		},
+		OnVkAnonDisabled: func() {
+			c.emit(Event{Type: EventEvent, Name: "vk_anon_disabled"})
+		},
+		OnDiagEvent: func(ev DiagEvent) {
+			evCopy := ev
+			c.emit(Event{Type: EventDiag, Diag: &evCopy})
+		},
+	})
+
+	workers := c.cfg.Workers
+	if workers <= 0 {
+		workers = 9
+	}
+	const maxWorkers = 162
+	if workers > maxWorkers {
+		workers = maxWorkers
+	}
+	groupSize := workersPerGroup
+	if activeVkAuth == "account" {
+		workers, groupSize = accountWorkerPlan(workers, c.cfg.AccountPerHash, len(hashes))
+	} else {
+		if workers < workersPerGroup {
+			workers = workersPerGroup
+		}
+		workers = (workers / workersPerGroup) * workersPerGroup
+	}
+
+	deviceID := strings.TrimSpace(c.cfg.DeviceID)
+	if deviceID == "" {
+		deviceID = "unknown"
+	}
+
+	tp := &TurnParams{
+		Hosts:      c.cfg.TurnHosts,
+		Port:       c.cfg.TurnPort,
+		Hashes:     hashes,
+		WrapKey:    wrapKey,
+		ObfsMode:   normalizeObfsMode(c.cfg.ObfsMode),
+		NoDTLS:     c.cfg.NoDTLS || mode == "rawtun",
+		RawMode:    mode == "rawtun",
+		Transport:  normalizeTurnTransport(c.cfg.TurnTransport),
+		OnTurnURLs: c.recordTurnURLs,
+	}
+	c.recordTurnURLs(nil) // seed custom TurnHosts if provided
+
+	localPort := "9000"
+	if c.localConn != nil {
+		if _, p, err := net.SplitHostPort(c.localConn.LocalAddr().String()); err == nil && p != "" {
+			localPort = p
+		}
+	}
+
+	c.stats = NewStats()
+	if mode == "rawtun" {
+		c.disp = NewDispatcherPendingTUN(c.ctx, c.stats)
+	} else {
+		c.disp = NewDispatcher(c.ctx, c.localConn, c.stats)
+	}
+
+	diagCfg := &diagConfig{
+		TP:              tp,
+		Peer:            peer,
+		Listener:        diagTargetListener(tp),
+		Ports:           c.cfg.DiagPorts,
+		Password:        c.cfg.Password,
+		DeviceID:        deviceID,
+		TunnelReceiving: tunnelReceivingRecently,
+		Creds: func(ctx context.Context, fresh bool) (*Credentials, error) {
+			stream := 100
+			if fresh {
+				stream = 990
+				getStreamCache(stream).invalidate(stream)
+			}
+			u, p, urls, err := GetCreds(ctx, hashes[0], stream)
+			if err != nil {
+				return nil, err
+			}
+			return &Credentials{User: u, Pass: p, TurnURLs: urls, CacheStreamID: stream}, nil
+		},
+	}
+	if secret, err := parseDiagToken(c.cfg.DiagKey); err == nil && secret != nil {
+		if key, err := deriveDiagKey(secret); err == nil {
+			diagCfg.DiagKey = key
+		}
+	}
+
+	c.emit(Event{Type: EventState, Status: "connecting"})
+	log.Printf("[КЛИЕНТ] Старт: режим=%s, auth=%s, потоков=%d (группа %d), transport=%s, obfs=%s, noDTLS=%v",
+		mode, activeVkAuth, workers, groupSize, strings.ToUpper(tp.Transport), tp.ObfsMode, tp.NoDTLS)
+
+	c.wg.Add(1)
+	go func() {
+		defer c.wg.Done()
+		c.runMain(peer, tp, diagCfg, localPort, workers, groupSize, hashes, deviceID)
+	}()
+
+	return c.events, nil
+}
+
+func (c *Core) runMain(
+	peer *net.UDPAddr,
+	tp *TurnParams,
+	diagCfg *diagConfig,
+	localPort string,
+	workers, groupSize int,
+	hashes []string,
+	deviceID string,
+) {
+	defer func() {
+		if c.disp != nil {
+			c.disp.Shutdown()
+		}
+		if c.localConn != nil {
+			_ = c.localConn.Close()
+		}
+		log.SetOutput(c.prevLogOut)
+		SetRuntimeHooks(RuntimeHooks{})
+		c.closed.Store(true)
+		close(c.events)
+	}()
+
+	shutdownCh := make(chan struct{})
+	go func() {
+		<-c.ctx.Done()
+		close(shutdownCh)
+	}()
+
+	// Periodic stats emitter (1s for responsive desktop UI)
+	go func() {
+		t := time.NewTicker(1 * time.Second)
+		defer t.Stop()
+		for {
+			select {
+			case <-shutdownCh:
+				return
+			case <-t.C:
+				c.emit(Event{
+					Type:      EventStats,
+					Active:    c.stats.ActiveConnections.Load(),
+					BytesUp:   c.stats.TotalBytesUp.Load(),
+					BytesDown: c.stats.TotalBytesDown.Load(),
+				})
+			}
+		}
+	}()
+
+	go c.stats.RunLoop(shutdownCh)
+	go diagWatchdog(c.ctx, diagCfg, c.stats, &c.pauseFlag, c.cfg.DiagAuto, "")
+
+	configCh := make(chan string, 1)
+	configDone := make(chan struct{})
+	go func() {
+		defer close(configDone)
+		select {
+		case rawConf, ok := <-configCh:
+			if !ok || rawConf == "" {
+				return
+			}
+			turnIPs := c.snapshotTurnIPs()
+			if strings.HasPrefix(rawConf, "RAWCONF:") {
+				c.emit(Event{
+					Type:    EventEvent,
+					Name:    "raw_config",
+					Data:    rawConf,
+					TurnIPs: turnIPs,
+				})
+				return
+			}
+			finalConf := patchMTU(rawConf)
+			if c.cfg.Mode == "socks" {
+				dev, tnet, err := startUserspaceWireGuard(finalConf)
+				if err != nil {
+					c.emit(Event{Type: EventError, Message: fmt.Sprintf("SOCKS WireGuard failed: %v", err)})
+					c.cancel()
+					return
+				}
+				c.emit(Event{
+					Type:    EventEvent,
+					Name:    "socks_ready",
+					Data:    c.cfg.SocksAddr,
+					TurnIPs: turnIPs,
+				})
+				err = runSocks5Server(c.ctx, c.cfg.SocksAddr, tnet, c.cfg.SocksAuth, c.cfg.SocksUser, c.cfg.SocksPass)
+				dev.Close()
+				if err != nil {
+					c.emit(Event{Type: EventError, Message: fmt.Sprintf("SOCKS5 server failed: %v", err)})
+				}
+				return
+			}
+			c.emit(Event{
+				Type:    EventEvent,
+				Name:    "wg_config",
+				Data:    finalConf,
+				TurnIPs: turnIPs,
+			})
+		case <-c.ctx.Done():
+		}
+	}()
+
+	numGroups := (workers + groupSize - 1) / groupSize
+	var wg sync.WaitGroup
+	workerIDCounter := 1
+	var prevWaitReady <-chan struct{}
+
+	for g := 0; g < numGroups; g++ {
+		isFirst := g == 0
+		var myWaitReady <-chan struct{}
+		var mySignalReady chan<- struct{}
+		if g > 0 {
+			myWaitReady = prevWaitReady
+		}
+		if g < numGroups-1 {
+			ch := make(chan struct{})
+			mySignalReady = ch
+			prevWaitReady = ch
+		}
+		startIdx := g * groupSize
+		endIdx := startIdx + groupSize
+		if endIdx > workers {
+			endIdx = workers
+		}
+		thisGroupSize := endIdx - startIdx
+		if thisGroupSize <= 0 {
+			continue
+		}
+		ids := make([]int, thisGroupSize)
+		for i := range ids {
+			ids[i] = workerIDCounter
+			workerIDCounter++
+		}
+		gID := g + 1
+		var cc chan<- string
+		if isFirst {
+			cc = configCh
+		}
+		wg.Add(1)
+		go func(groupID int, isFirstGroup bool, configChan chan<- string, workerIDs []int, startHashIndex int, waitR <-chan struct{}, sigR chan<- struct{}) {
+			defer wg.Done()
+			WorkerGroup(c.ctx, groupID, startHashIndex, tp, peer, c.disp, localPort,
+				isFirstGroup, configChan, workerIDs, &c.pauseFlag, deviceID, c.cfg.Password, c.stats, waitR, sigR)
+		}(gID, isFirst, cc, ids, g, myWaitReady, mySignalReady)
+	}
+
+	wg.Wait()
+	close(configCh)
+	<-configDone
+	log.Println("[КЛИЕНТ] Все воркеры завершены")
+}
+
+// AttachRawIO attaches the Windows Wintun RawPacketIO once the TUN interface is up.
+func (c *Core) AttachRawIO(io RawPacketIO) {
+	if c.disp != nil && io != nil {
+		c.disp.AttachRawIO(io)
+	}
+}
+
+// SolveCaptcha passes a solved captcha token from the UI/WebView to core.
+func (c *Core) SolveCaptcha(token string) {
+	SubmitCaptchaResult(token)
+}
+
+// InjectTurnCreds delivers VK Account TURN credentials to waiting workers.
+func (c *Core) InjectTurnCreds(link, user, pass string, urls []string) {
+	InjectAccountTurnCreds(link, user, pass, urls)
+}
+
+// Stop cancels the session and waits for workers to exit.
+func (c *Core) Stop() {
+	c.mu.Lock()
+	cancel := c.cancel
+	localConn := c.localConn
+	c.mu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+	if localConn != nil {
+		_ = localConn.Close()
+	}
+	c.wg.Wait()
+}
+
+func patchMTU(conf string) string {
+	if strings.Contains(conf, "MTU =") {
+		return conf
+	}
+	lines := strings.Split(conf, "\n")
+	out := make([]string, 0, len(lines)+1)
+	for _, line := range lines {
+		out = append(out, line)
+		if strings.TrimSpace(line) == "[Interface]" {
+			out = append(out, "MTU = 1280")
+		}
+	}
+	return strings.Join(out, "\n")
+}
+
+type coreLogWriter struct {
+	core *Core
+}
+
+func (lw *coreLogWriter) Write(p []byte) (int, error) {
+	msg := strings.TrimRight(string(p), "\r\n")
+	if msg == "" {
+		return len(p), nil
+	}
+	level := classifyLogLevel(msg)
+	lw.core.emit(Event{Type: EventLog, Level: level, Message: msg})
+	return len(p), nil
+}
+
+func classifyLogLevel(msg string) string {
+	low := strings.ToLower(msg)
+	switch {
+	case strings.Contains(low, "fatal") || strings.Contains(low, "ошибка") || strings.Contains(low, "error") || strings.Contains(low, "denied"):
+		return "ERROR"
+	case strings.Contains(low, "warn") || strings.Contains(low, "не удалось") || strings.Contains(low, "retry") ||
+		strings.Contains(low, "квота") || strings.Contains(low, "молчит") || strings.Contains(low, "переподключ"):
+		return "WARN"
+	default:
+		return "INFO"
+	}
+}
+
+// ─── Standalone Operations: Ping, Hash Check, Diagnostics, DNS ───
+
+// PingConfig configures a standalone TURN->server latency test.
+type PingConfig struct {
+	PeerAddr       string
+	Password       string
+	Hashes         []string
+	TurnTransport  string
+	TurnHosts      []string
+	TurnPort       string
+	ObfsMode       string
+	NoDTLS         bool
+	VkAuthMode     string
+	VkAnonPath     string
+	GoDNS          string
+	DNSFallback    []string
+	TeamsCachePath string
+	ProfileDir     string
+}
+
+// Ping runs a standalone TURN + DTLS latency test against the server.
+func Ping(ctx context.Context, cfg PingConfig) (int64, error) {
+	if cfg.ProfileDir != "" {
+		SetCaptchaProfileDir(cfg.ProfileDir)
+	}
+	if cfg.GoDNS != "" {
+		setupGlobalResolver(cfg.GoDNS, cfg.DNSFallback)
+	}
+	authMode := setVkAuthMode(cfg.VkAuthMode)
+	setVkAnonPath(cfg.VkAnonPath)
+	setTeamsUseTracking(false)
+	if authMode == vkAuthModeTeams && cfg.TeamsCachePath != "" {
+		setTeamsCacheFile(cfg.TeamsCachePath)
+	}
+
+	peer, err := net.ResolveUDPAddr("udp", cfg.PeerAddr)
+	if err != nil {
+		return 0, fmt.Errorf("resolve peer: %w", err)
+	}
+	wrapKey, err := deriveWrapKey(cfg.Password)
+	if err != nil {
+		return 0, err
+	}
+
+	hashes := ParseHashes(strings.Join(cfg.Hashes, ","))
+	if authMode == vkAuthModeTeams {
+		hashes = []string{teamsLinkPlaceholder}
+	}
+	if len(hashes) == 0 {
+		return 0, errors.New("no VK hashes available")
+	}
+
+	tp := &TurnParams{
+		Hosts:     cfg.TurnHosts,
+		Port:      cfg.TurnPort,
+		Hashes:    hashes,
+		WrapKey:   wrapKey,
+		ObfsMode:  normalizeObfsMode(cfg.ObfsMode),
+		NoDTLS:    cfg.NoDTLS,
+		Transport: normalizeTurnTransport(cfg.TurnTransport),
+	}
+
+	var lastErr error
+	for _, hash := range hashes {
+		u, p, urls, credErr := GetCreds(ctx, hash, 999)
+		if credErr != nil {
+			lastErr = credErr
+			continue
+		}
+		creds := &Credentials{User: u, Pass: p, TurnURLs: urls, CacheStreamID: 999}
+		rtt, pingErr := RunPing(ctx, tp, peer, creds)
+		if pingErr == nil {
+			return rtt, nil
+		}
+		lastErr = pingErr
+	}
+	if lastErr == nil {
+		lastErr = errors.New("ping failed")
+	}
+	return 0, lastErr
+}
+
+// HashCheckResult represents the status of one VK call hash.
+type HashCheckResult struct {
+	Index   int    `json:"index"`
+	Hash    string `json:"hash"`
+	Status  string `json:"status"` // ok, dead, captcha, auth, limited, network, error
+	Message string `json:"message"`
+}
+
+// HashCheckConfig configures standalone hash verification.
+type HashCheckConfig struct {
+	Hashes      []string
+	CaptchaMode string
+	VkAuthMode  string
+	VkAnonPath  string
+	GoDNS       string
+	DNSFallback []string
+	ProfileDir  string
+}
+
+// CheckHashes validates VK call hashes without starting a tunnel.
+func CheckHashes(ctx context.Context, cfg HashCheckConfig, onProgress func(HashCheckResult)) ([]HashCheckResult, error) {
+	if cfg.ProfileDir != "" {
+		SetCaptchaProfileDir(cfg.ProfileDir)
+	}
+	if cfg.GoDNS != "" {
+		setupGlobalResolver(cfg.GoDNS, cfg.DNSFallback)
+	}
+	setCaptchaMode(cfg.CaptchaMode)
+	setVkAuthMode(cfg.VkAuthMode)
+	setVkAnonPath(cfg.VkAnonPath)
+	setTeamsUseTracking(false)
+
+	hashes := ParseHashes(strings.Join(cfg.Hashes, ","))
+	results := make([]HashCheckResult, 0, len(hashes))
+	for i, h := range hashes {
+		checkCtx, cancel := context.WithTimeout(ctx, 90*time.Second)
+		_, _, urls, err := GetCreds(checkCtx, h, 9000+i)
+		cancel()
+
+		status, msg := classifyHashCheckError(err)
+		if err == nil {
+			status = "ok"
+			msg = fmt.Sprintf("TURN доступен (%d адресов)", len(urls))
+		}
+		res := HashCheckResult{
+			Index:   i,
+			Hash:    h,
+			Status:  status,
+			Message: sanitizeHashCheckMessage(msg),
+		}
+		results = append(results, res)
+		if onProgress != nil {
+			onProgress(res)
+		}
+	}
+	return results, nil
+}
+
+func classifyHashCheckError(err error) (string, string) {
+	if err == nil {
+		return "ok", ""
+	}
+	text := strings.ToLower(err.Error())
+	switch {
+	case isVkAnonDisabledError(err):
+		return "auth", "VK отключил анонимный вход: нужен вход через аккаунт VK"
+	case strings.Contains(text, "captcha_required") || strings.Contains(text, "captcha_wait_required"):
+		return "captcha", "VK просит капчу"
+	case strings.Contains(text, "call not found") ||
+		strings.Contains(text, "joinconversationbylink") ||
+		strings.Contains(text, "missing turn_server") ||
+		strings.Contains(text, "9000") ||
+		strings.Contains(text, "callunavailable"):
+		return "dead", "Звонок не найден или закрыт"
+	case strings.Contains(text, "flood") || strings.Contains(text, "rate limit") || strings.Contains(text, "error_code:29"):
+		return "limited", "VK временно ограничил запросы"
+	case strings.Contains(text, "timeout") || strings.Contains(text, "deadline") || strings.Contains(text, "lookup") || strings.Contains(text, "network"):
+		return "network", "Сетевая ошибка"
+	default:
+		return "error", err.Error()
+	}
+}
+
+func sanitizeHashCheckMessage(message string) string {
+	message = strings.ReplaceAll(message, "\n", " ")
+	message = strings.ReplaceAll(message, "\r", " ")
+	message = strings.ReplaceAll(message, "|", "/")
+	if len(message) > 180 {
+		return message[:180]
+	}
+	return message
+}
+
+// DiagRunConfig configures a standalone multi-step connection diagnostic run.
+type DiagRunConfig struct {
+	PeerAddr       string
+	Password       string
+	DeviceID       string
+	Hashes         []string
+	Mode           string // "vpn" | "rawtun" | "socks"
+	NoDTLS         bool
+	ObfsMode       string
+	TurnTransport  string
+	TurnHosts      []string
+	TurnPort       string
+	VkAuthMode     string
+	VkAnonPath     string
+	GoDNS          string
+	DNSFallback    []string
+	TeamsCachePath string
+	ProfileDir     string
+	DiagKey        string
+	DiagPorts      map[string]int
+}
+
+// RunDiagnostics runs the full qWDTT path probe and streams DiagEvent updates.
+func RunDiagnostics(ctx context.Context, cfg DiagRunConfig, onEvent func(DiagEvent)) DiagEvent {
+	if cfg.ProfileDir != "" {
+		SetCaptchaProfileDir(cfg.ProfileDir)
+	}
+	if cfg.GoDNS != "" {
+		setupGlobalResolver(cfg.GoDNS, cfg.DNSFallback)
+	}
+	authMode := setVkAuthMode(cfg.VkAuthMode)
+	setVkAnonPath(cfg.VkAnonPath)
+	setTeamsUseTracking(false)
+	if authMode == vkAuthModeTeams && cfg.TeamsCachePath != "" {
+		setTeamsCacheFile(cfg.TeamsCachePath)
+	}
+
+	var lastVerdict DiagEvent
+	prevHooks := getRuntimeHooks()
+	SetRuntimeHooks(RuntimeHooks{
+		OnCaptchaSolve:   prevHooks.OnCaptchaSolve,
+		OnVkAuthRequired: prevHooks.OnVkAuthRequired,
+		OnVkAnonDisabled: prevHooks.OnVkAnonDisabled,
+		OnDiagEvent: func(ev DiagEvent) {
+			if ev.Ev == "verdict" {
+				lastVerdict = ev
+			}
+			if onEvent != nil {
+				onEvent(ev)
+			}
+		},
+	})
+	defer SetRuntimeHooks(prevHooks)
+
+	peer, err := net.ResolveUDPAddr("udp", cfg.PeerAddr)
+	if err != nil {
+		v := DiagEvent{
+			Ev:    "verdict",
+			Code:  "config",
+			Sev:   "error",
+			Title: "Некорректный адрес сервера",
+			Text:  err.Error(),
+		}
+		if onEvent != nil {
+			onEvent(v)
+		}
+		return v
+	}
+	wrapKey, err := deriveWrapKey(cfg.Password)
+	if err != nil {
+		v := DiagEvent{
+			Ev:    "verdict",
+			Code:  "config",
+			Sev:   "error",
+			Title: "Не указан пароль профиля",
+			Text:  err.Error(),
+		}
+		if onEvent != nil {
+			onEvent(v)
+		}
+		return v
+	}
+
+	hashes := ParseHashes(strings.Join(cfg.Hashes, ","))
+	if authMode == vkAuthModeTeams {
+		hashes = []string{teamsLinkPlaceholder}
+	}
+	if len(hashes) == 0 {
+		v := DiagEvent{
+			Ev:    "verdict",
+			Code:  "config",
+			Sev:   "error",
+			Title: "Нет VK-хешей",
+			Text:  "Укажите хеш звонка или включите режим VK Teams.",
+		}
+		if onEvent != nil {
+			onEvent(v)
+		}
+		return v
+	}
+
+	mode := strings.ToLower(strings.TrimSpace(cfg.Mode))
+	tp := &TurnParams{
+		Hosts:     cfg.TurnHosts,
+		Port:      cfg.TurnPort,
+		Hashes:    hashes,
+		WrapKey:   wrapKey,
+		ObfsMode:  normalizeObfsMode(cfg.ObfsMode),
+		NoDTLS:    cfg.NoDTLS || mode == "rawtun",
+		RawMode:   mode == "rawtun",
+		Transport: normalizeTurnTransport(cfg.TurnTransport),
+	}
+
+	dcfg := &diagConfig{
+		TP:       tp,
+		Peer:     peer,
+		Listener: diagTargetListener(tp),
+		Ports:    cfg.DiagPorts,
+		Password: cfg.Password,
+		DeviceID: cfg.DeviceID,
+		Creds: func(ctx context.Context, fresh bool) (*Credentials, error) {
+			stream := 100
+			if fresh {
+				stream = 990
+				getStreamCache(stream).invalidate(stream)
+			}
+			u, p, urls, err := GetCreds(ctx, hashes[0], stream)
+			if err != nil {
+				return nil, err
+			}
+			return &Credentials{User: u, Pass: p, TurnURLs: urls, CacheStreamID: stream}, nil
+		},
+	}
+	if secret, err := parseDiagToken(cfg.DiagKey); err == nil && secret != nil {
+		if key, err := deriveDiagKey(secret); err == nil {
+			dcfg.DiagKey = key
+		}
+	}
+
+	runDiagnostics(ctx, dcfg, "manual")
+	return lastVerdict
+}
+
+// ProbeGoDNS configures the Go resolver with the given preset/URL and resolves login.vk.ru.
+func ProbeGoDNS(ctx context.Context, goDNSArg string, fallback []string) (addrs []string, durationMs int64, err error) {
+	if strings.TrimSpace(goDNSArg) == "" {
+		goDNSArg = "yandex"
+	}
+	ups := buildDNSUpstreams(goDNSArg, fallback)
+	if len(ups) == 0 {
+		return nil, 0, errors.New("no DNS servers available")
+	}
+	chain := newDNSChain("probe", ups)
+	r := &net.Resolver{
+		PreferGo: true,
+		Dial: func(dctx context.Context, _, _ string) (net.Conn, error) {
+			return &chainConn{chain: chain, ctx: dctx}, nil
+		},
+	}
+	t0 := time.Now()
+	resolved, err := r.LookupHost(ctx, "login.vk.ru")
+	return resolved, time.Since(t0).Milliseconds(), err
+}
+
+// ParseTurnHosts parses comma/space-separated custom TURN host entries.
+func ParseTurnHosts(s string) []string {
+	return parseTurnHosts(s)
+}

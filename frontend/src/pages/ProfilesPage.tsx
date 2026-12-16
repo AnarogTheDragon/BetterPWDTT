@@ -1,0 +1,771 @@
+import { useMemo, useState } from "react";
+import {
+  IconActivity,
+  IconArrowDown,
+  IconArrowUp,
+  IconCheck,
+  IconClipboardPlus,
+  IconEdit,
+  IconEye,
+  IconEyeOff,
+  IconFolderPlus,
+  IconLink,
+  IconPlus,
+  IconQrcode,
+  IconRefresh,
+  IconSearch,
+  IconTrash,
+} from "@tabler/icons-react";
+import {
+  api,
+  Profile,
+  ProfileGroup,
+  Settings,
+  ShareLinksResult,
+  Subscription,
+  TunnelStatus,
+} from "../lib/api";
+import { formatTimestamp } from "../lib/format";
+import { Lang, useT } from "../lib/i18n";
+import { ModalDialog } from "../components/ModalDialog";
+import { QrPreviewModal } from "../components/QrPreviewModal";
+import { ServerFlag } from "../components/ServerFlag";
+
+interface ProfilesPageProps {
+  lang: Lang;
+  settings: Settings;
+  profiles: Profile[];
+  groups: ProfileGroup[];
+  subscriptions: Subscription[];
+  tunnel: TunnelStatus;
+  onRefresh: () => Promise<void>;
+  onToast: (msg: string) => void;
+  importOpen: boolean;
+  setImportOpen: (v: boolean) => void;
+  initialImportText: string;
+}
+
+const emptyProfile = (): Profile => ({
+  id: "",
+  name: "",
+  groupId: "default",
+  serverAddr: "",
+  password: "",
+  hashes: [],
+  workers: 1,
+  rawPort: 0,
+  directPort: 0,
+  diagKey: "",
+  adminPort: 56002,
+  adminPin: "",
+  modeOverride: "",
+  obfsOverride: "",
+  noDtlsOverride: "",
+  subscriptionId: "",
+  sortOrder: 0,
+  lastLatencyMs: 0,
+  createdAt: 0,
+  updatedAt: 0,
+});
+
+export function ProfilesPage({
+  lang,
+  settings,
+  profiles,
+  groups,
+  subscriptions,
+  tunnel,
+  onRefresh,
+  onToast,
+  importOpen,
+  setImportOpen,
+  initialImportText,
+}: ProfilesPageProps) {
+  const t = useT(lang);
+  const [query, setQuery] = useState("");
+  const [selectedGroup, setSelectedGroup] = useState("all");
+  const [pingingAll, setPingingAll] = useState(false);
+
+  // Add/Edit Profile Modal
+  const [editOpen, setEditOpen] = useState(false);
+  const [draft, setDraft] = useState<Profile>(emptyProfile);
+  const [hashesText, setHashesText] = useState("");
+  const [showPass, setShowPass] = useState(false);
+  const [saving, setSaving] = useState(false);
+
+  // Import URI / Subscription Modal
+  const [importPayload, setImportPayload] = useState("");
+  const [subUrl, setSubUrl] = useState("");
+  const [subName, setSubName] = useState("");
+  const [importing, setImporting] = useState(false);
+
+  // Group Modal
+  const [groupOpen, setGroupOpen] = useState(false);
+  const [newGroupName, setNewGroupName] = useState("");
+
+  // Share / QR Modal
+  const [shareLinks, setShareLinks] = useState<ShareLinksResult | null>(null);
+  const [shareTitle, setShareTitle] = useState("");
+
+  const filtered = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    return profiles.filter((p) => {
+      if (selectedGroup !== "all" && p.groupId !== selectedGroup) return false;
+      if (!q) return true;
+      return (
+        p.name.toLowerCase().includes(q) ||
+        p.serverAddr.toLowerCase().includes(q)
+      );
+    });
+  }, [profiles, query, selectedGroup]);
+
+  const openEditModal = (p?: Profile) => {
+    const item = p ? { ...p } : { ...emptyProfile(), groupId: selectedGroup !== "all" ? selectedGroup : "default" };
+    setDraft(item);
+    setHashesText((item.hashes ?? []).join("\n"));
+    setShowPass(false);
+    setEditOpen(true);
+  };
+
+  const handleSaveProfile = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSaving(true);
+    try {
+      const hashes = hashesText
+        .split(/[\n,\s]+/)
+        .map((s) => s.trim())
+        .filter(Boolean);
+      await api.profiles.SaveProfile({ ...draft, hashes });
+      setEditOpen(false);
+      await onRefresh();
+      onToast("Профиль сохранён");
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : String(err));
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleDeleteProfile = async (p: Profile) => {
+    try {
+      await api.profiles.DeleteProfile(p.id);
+      await onRefresh();
+      onToast(`Удалён профиль: ${p.name}`);
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  const handleMove = async (id: string, dir: -1 | 1) => {
+    const idx = profiles.findIndex((p) => p.id === id);
+    if (idx < 0 || idx + dir < 0 || idx + dir >= profiles.length) return;
+    const next = [...profiles];
+    const [item] = next.splice(idx, 1);
+    next.splice(idx + dir, 0, item);
+    await api.profiles.ReorderProfiles(next.map((p) => p.id));
+    await onRefresh();
+  };
+
+  const handlePingAll = async () => {
+    if (pingingAll) return;
+    setPingingAll(true);
+    try {
+      await api.diagnostics.PingAllProfiles();
+      await onRefresh();
+      onToast("Замер задержек завершён");
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : String(err));
+    } finally {
+      setPingingAll(false);
+    }
+  };
+
+  const handleShareProfile = async (p: Profile) => {
+    try {
+      const [qwdttUri, wdttUri, confJson] = await Promise.all([
+        api.profiles.ExportProfileQWDTT(p.id),
+        api.profiles.ExportProfileWDTT(p.id, 56001, 1080),
+        api.profiles.ExportProfileConfJSON(p.id),
+      ]);
+      setShareTitle(`Экспорт · ${p.name}`);
+      setShareLinks({ qwdttUri, wdttUri, confJson });
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  const handleImportSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const raw = (importPayload || initialImportText).trim();
+    const sub = subUrl.trim();
+    if (!raw && !sub) return;
+    setImporting(true);
+    try {
+      if (sub) {
+        const res = await api.profiles.ImportSubscription(sub, subName.trim());
+        onToast(`Подписка: +${res.added} / обновлено ${res.updated}`);
+      } else {
+        const gid = selectedGroup !== "all" ? selectedGroup : "default";
+        const res = await api.profiles.ParseAndImportURI(raw, gid);
+        onToast(`Импортировано: +${res.added} / обновлено ${res.updated}`);
+      }
+      setImportPayload("");
+      setSubUrl("");
+      setSubName("");
+      setImportOpen(false);
+      await onRefresh();
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : String(err));
+    } finally {
+      setImporting(false);
+    }
+  };
+
+  const handleCreateGroup = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!newGroupName.trim()) return;
+    try {
+      await api.profiles.SaveGroup({
+        id: "",
+        name: newGroupName.trim(),
+        subscriptionId: "",
+        subscriptionUrl: "",
+        collapsed: false,
+        sortOrder: groups.length,
+      });
+      setNewGroupName("");
+      setGroupOpen(false);
+      await onRefresh();
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  return (
+    <div>
+      <div className="page-header">
+        <div>
+          <h1 className="page-title">{t("navProfiles")}</h1>
+          <p className="page-subtitle">
+            Профили, группы, подписки qwdtt://, wdtt:// и .conf JSON
+          </p>
+        </div>
+        <div className="row-actions">
+          <button type="button" className="btn" onClick={() => setGroupOpen(true)}>
+            <IconFolderPlus size={16} /> Группа
+          </button>
+          <button type="button" className="btn" onClick={() => setImportOpen(true)}>
+            <IconClipboardPlus size={16} /> {t("importLink")}
+          </button>
+          <button
+            type="button"
+            className="btn"
+            disabled={pingingAll || profiles.length === 0}
+            onClick={handlePingAll}
+          >
+            <IconActivity size={16} />
+            {pingingAll ? "Пинг..." : "Пинг всех"}
+          </button>
+          <button type="button" className="btn btn-primary" onClick={() => openEditModal()}>
+            <IconPlus size={16} /> Новый профиль
+          </button>
+        </div>
+      </div>
+
+      <div className="card">
+        <div
+          style={{
+            display: "flex",
+            flexWrap: "wrap",
+            gap: 10,
+            justifyContent: "space-between",
+            alignItems: "center",
+          }}
+        >
+          <div className="row-actions">
+            <button
+              type="button"
+              className={`btn ${selectedGroup === "all" ? "btn-primary" : ""}`}
+              onClick={() => setSelectedGroup("all")}
+            >
+              Все ({profiles.length})
+            </button>
+            {groups.map((g) => (
+              <button
+                key={g.id}
+                type="button"
+                className={`btn ${selectedGroup === g.id ? "btn-primary" : ""}`}
+                onClick={() => setSelectedGroup(g.id)}
+              >
+                {g.name}
+              </button>
+            ))}
+          </div>
+
+          <search style={{ inlineSize: "min(280px, 100%)" }}>
+            <div className="input-with-toggle">
+              <IconSearch size={16} style={{ color: "var(--text-muted)", flexShrink: 0 }} />
+              <input
+                type="search"
+                className="input"
+                aria-label="Поиск профиля"
+                placeholder="Поиск по названию или IP..."
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+              />
+            </div>
+          </search>
+        </div>
+      </div>
+
+      {subscriptions.length > 0 && (
+        <div className="card">
+          <div className="card-title">
+            <span>Подписки ({subscriptions.length})</span>
+          </div>
+          <div className="row-actions" style={{ justifyContent: "space-between" }}>
+            {subscriptions.map((sub) => (
+              <div
+                key={sub.id}
+                className="stat-tile"
+                style={{
+                  flex: "1 1 280px",
+                  display: "flex",
+                  justifyContent: "space-between",
+                  alignItems: "center",
+                  gap: 10,
+                }}
+              >
+                <div style={{ minInlineSize: 0 }}>
+                  <div style={{ fontWeight: 600 }}>{sub.name}</div>
+                  <div className="field-hint mono" style={{ overflow: "hidden", textOverflow: "ellipsis" }}>
+                    {sub.url} · {sub.profileCount} проф. · {formatTimestamp(sub.updatedAt)}
+                  </div>
+                </div>
+                <div className="row-actions">
+                  <button
+                    type="button"
+                    className="btn btn-icon"
+                    title="Обновить подписку"
+                    onClick={async () => {
+                      try {
+                        const r = await api.profiles.RefreshSubscription(sub.id);
+                        await onRefresh();
+                        onToast(`Обновлено: +${r.added} / ${r.updated}`);
+                      } catch (err) {
+                        onToast(err instanceof Error ? err.message : String(err));
+                      }
+                    }}
+                  >
+                    <IconRefresh size={15} />
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-icon btn-danger"
+                    title="Удалить подписку"
+                    onClick={async () => {
+                      await api.profiles.DeleteSubscription(sub.id);
+                      await onRefresh();
+                    }}
+                  >
+                    <IconTrash size={15} />
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
+      <div className="card">
+        {filtered.length === 0 ? (
+          <p style={{ color: "var(--text-muted)", margin: 0 }}>
+            Профили не найдены. Нажмите <b>Импорт ссылки / JSON</b> или создайте профиль вручную.
+          </p>
+        ) : (
+          <div className="table-wrapper">
+            <table className="data-table">
+              <thead>
+                <tr>
+                  <th>Профиль</th>
+                  <th>Сервер</th>
+                  <th>Порты / Потоки</th>
+                  <th>Пинг</th>
+                  <th>Действия</th>
+                </tr>
+              </thead>
+              <tbody>
+                {filtered.map((p) => {
+                  const isActive = p.id === settings.activeProfileId;
+                  const isConnectedProfile =
+                    tunnel.state === "connected" && tunnel.profileId === p.id;
+                  return (
+                    <tr key={p.id}>
+                      <th>
+                        <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+                          <ServerFlag name={p.name} />
+                          <div>
+                            <div style={{ fontWeight: 600 }}>
+                              {p.name}{" "}
+                              {isConnectedProfile ? (
+                                <span className="badge ok">Подключён</span>
+                              ) : isActive ? (
+                                <span className="badge accent">Активный</span>
+                              ) : null}
+                            </div>
+                            <div className="field-hint">
+                              {(p.hashes ?? []).length > 0
+                                ? `${(p.hashes ?? []).length} VK хеш(ей)`
+                                : "VK Teams / Без хеша"}
+                            </div>
+                          </div>
+                        </div>
+                      </th>
+                      <td data-label="Сервер" className="mono">
+                        {p.serverAddr}
+                      </td>
+                      <td data-label="Порты / Потоки">
+                        <span className="badge">{p.workers} поток(а)</span>{" "}
+                        {p.directPort > 0 && <span className="badge">Direct:{p.directPort}</span>}{" "}
+                        {p.rawPort > 0 && <span className="badge">Raw:{p.rawPort}</span>}
+                      </td>
+                      <td data-label="Пинг">
+                        {p.lastLatencyMs > 0 ? (
+                          <span className="badge ok">{p.lastLatencyMs} мс</span>
+                        ) : p.lastLatencyMs < 0 ? (
+                          <span className="badge err">ошибка</span>
+                        ) : (
+                          <span className="badge">—</span>
+                        )}
+                      </td>
+                      <td data-label="Действия">
+                        <div className="row-actions">
+                          <button
+                            type="button"
+                            className="btn btn-primary"
+                            onClick={async () => {
+                              await api.profiles.SetActiveProfile(p.id);
+                              await api.tunnel.Connect(p.id);
+                            }}
+                          >
+                            <IconCheck size={15} /> Подкл.
+                          </button>
+                          <button
+                            type="button"
+                            className="btn btn-icon"
+                            title="Поделиться / QR"
+                            onClick={() => handleShareProfile(p)}
+                          >
+                            <IconQrcode size={15} />
+                          </button>
+                          <button
+                            type="button"
+                            className="btn btn-icon"
+                            title="Редактировать"
+                            onClick={() => openEditModal(p)}
+                          >
+                            <IconEdit size={15} />
+                          </button>
+                          <button
+                            type="button"
+                            className="btn btn-icon"
+                            title="Выше"
+                            onClick={() => handleMove(p.id, -1)}
+                          >
+                            <IconArrowUp size={15} />
+                          </button>
+                          <button
+                            type="button"
+                            className="btn btn-icon"
+                            title="Ниже"
+                            onClick={() => handleMove(p.id, 1)}
+                          >
+                            <IconArrowDown size={15} />
+                          </button>
+                          <button
+                            type="button"
+                            className="btn btn-icon btn-danger"
+                            title="Удалить"
+                            onClick={() => handleDeleteProfile(p)}
+                          >
+                            <IconTrash size={15} />
+                          </button>
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </div>
+
+      {/* Add / Edit Profile Modal */}
+      <ModalDialog
+        open={editOpen}
+        onClose={() => setEditOpen(false)}
+        title={draft.id ? `Редактировать · ${draft.name}` : "Новый профиль"}
+      >
+        <form className="form-stack" onSubmit={handleSaveProfile}>
+          <div className="grid-2">
+            <div className="field">
+              <label htmlFor="prof-name">Название</label>
+              <input
+                id="prof-name"
+                className="input"
+                placeholder="Frankfurt #1"
+                value={draft.name}
+                onChange={(e) => setDraft({ ...draft, name: e.target.value })}
+              />
+            </div>
+            <div className="field">
+              <label htmlFor="prof-group">Группа</label>
+              <select
+                id="prof-group"
+                className="select"
+                value={draft.groupId}
+                onChange={(e) => setDraft({ ...draft, groupId: e.target.value })}
+              >
+                {groups.map((g) => (
+                  <option key={g.id} value={g.id}>
+                    {g.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+          </div>
+
+          <div className="field">
+            <label htmlFor="prof-addr">Адрес сервера (IP:порт DTLS)</label>
+            <input
+              id="prof-addr"
+              className="input mono"
+              required
+              autoCapitalize="none"
+              spellCheck={false}
+              placeholder="203.0.113.10:56000"
+              value={draft.serverAddr}
+              onChange={(e) => setDraft({ ...draft, serverAddr: e.target.value })}
+            />
+          </div>
+
+          <div className="field">
+            <label htmlFor="prof-pass">Пароль подключения</label>
+            <div className="input-with-toggle">
+              <input
+                id="prof-pass"
+                className="input mono"
+                required
+                type={showPass ? "text" : "password"}
+                value={draft.password}
+                onChange={(e) => setDraft({ ...draft, password: e.target.value })}
+              />
+              <button
+                type="button"
+                className="btn btn-icon"
+                aria-pressed={showPass}
+                aria-label="Показать пароль"
+                onClick={() => setShowPass(!showPass)}
+              >
+                {showPass ? <IconEyeOff size={16} /> : <IconEye size={16} />}
+              </button>
+            </div>
+          </div>
+
+          <div className="field">
+            <label htmlFor="prof-hashes">VK хеши звонков (через запятую или с новой строки)</label>
+            <textarea
+              id="prof-hashes"
+              className="textarea"
+              placeholder="Для VK Teams можно оставить пустым"
+              spellCheck={false}
+              value={hashesText}
+              onChange={(e) => setHashesText(e.target.value)}
+            />
+          </div>
+
+          <div className="grid-3">
+            <div className="field">
+              <label htmlFor="prof-workers">Потоков</label>
+              <input
+                id="prof-workers"
+                type="number"
+                min={1}
+                max={64}
+                className="input"
+                value={draft.workers}
+                onChange={(e) =>
+                  setDraft({ ...draft, workers: Number(e.target.value) || 1 })
+                }
+              />
+            </div>
+            <div className="field">
+              <label htmlFor="prof-direct">Direct порт (0 = выкл.)</label>
+              <input
+                id="prof-direct"
+                type="number"
+                min={0}
+                max={65535}
+                className="input"
+                value={draft.directPort}
+                onChange={(e) =>
+                  setDraft({ ...draft, directPort: Number(e.target.value) || 0 })
+                }
+              />
+            </div>
+            <div className="field">
+              <label htmlFor="prof-raw">Raw порт (0 = выкл.)</label>
+              <input
+                id="prof-raw"
+                type="number"
+                min={0}
+                max={65535}
+                className="input"
+                value={draft.rawPort}
+                onChange={(e) =>
+                  setDraft({ ...draft, rawPort: Number(e.target.value) || 0 })
+                }
+              />
+            </div>
+          </div>
+
+          <div className="grid-2">
+            <div className="field">
+              <label htmlFor="prof-dk">Ключ диагностики (dk=)</label>
+              <input
+                id="prof-dk"
+                className="input mono"
+                spellCheck={false}
+                value={draft.diagKey}
+                onChange={(e) => setDraft({ ...draft, diagKey: e.target.value })}
+              />
+            </div>
+            <div className="field">
+              <label htmlFor="prof-mode-ovr">Режим профиля</label>
+              <select
+                id="prof-mode-ovr"
+                className="select"
+                value={draft.modeOverride}
+                onChange={(e) =>
+                  setDraft({ ...draft, modeOverride: e.target.value })
+                }
+              >
+                <option value="">Из глобальных настроек</option>
+                <option value="vpn">VPN (WireGuard)</option>
+                <option value="rawtun">Raw-IP TUN</option>
+                <option value="socks">SOCKS5</option>
+              </select>
+            </div>
+          </div>
+
+          <div className="row-actions" style={{ justifyContent: "flex-end" }}>
+            <button type="button" className="btn" onClick={() => setEditOpen(false)}>
+              {t("cancelBtn")}
+            </button>
+            <button type="submit" className="btn btn-primary" disabled={saving}>
+              {saving ? "Сохранение..." : t("saveBtn")}
+            </button>
+          </div>
+        </form>
+      </ModalDialog>
+
+      {/* Import URI / Subscription Modal */}
+      <ModalDialog
+        open={importOpen}
+        onClose={() => setImportOpen(false)}
+        title="Импорт ссылок qwdtt:// / wdtt:// / Подписки"
+      >
+        <form className="form-stack" onSubmit={handleImportSubmit}>
+          <div className="field">
+            <label htmlFor="imp-text">Вставьте ссылку qwdtt://, wdtt://, JSON или Base64</label>
+            <textarea
+              id="imp-text"
+              className="textarea"
+              spellCheck={false}
+              placeholder="qwdtt://config?name=...&peer=...&pass=..."
+              value={importPayload || initialImportText}
+              onChange={(e) => setImportPayload(e.target.value)}
+            />
+          </div>
+
+          <div className="card" style={{ padding: 12 }}>
+            <div className="card-title" style={{ marginBottom: 8 }}>
+              <span>
+                <IconLink size={15} /> Или URL подписки HTTP/HTTPS
+              </span>
+            </div>
+            <div className="grid-2">
+              <div className="field">
+                <label htmlFor="imp-sub-url">URL подписки</label>
+                <input
+                  id="imp-sub-url"
+                  className="input mono"
+                  type="url"
+                  placeholder="https://example.com/sub"
+                  value={subUrl}
+                  onChange={(e) => setSubUrl(e.target.value)}
+                />
+              </div>
+              <div className="field">
+                <label htmlFor="imp-sub-name">Имя группы подписки</label>
+                <input
+                  id="imp-sub-name"
+                  className="input"
+                  placeholder="Моя подписка"
+                  value={subName}
+                  onChange={(e) => setSubName(e.target.value)}
+                />
+              </div>
+            </div>
+          </div>
+
+          <div className="row-actions" style={{ justifyContent: "flex-end" }}>
+            <button type="button" className="btn" onClick={() => setImportOpen(false)}>
+              {t("cancelBtn")}
+            </button>
+            <button type="submit" className="btn btn-primary" disabled={importing}>
+              {importing ? "Импорт..." : "Импортировать"}
+            </button>
+          </div>
+        </form>
+      </ModalDialog>
+
+      {/* New Group Modal */}
+      <ModalDialog
+        open={groupOpen}
+        onClose={() => setGroupOpen(false)}
+        title="Новая группа профилей"
+      >
+        <form className="form-stack" onSubmit={handleCreateGroup}>
+          <div className="field">
+            <label htmlFor="grp-name">Название группы</label>
+            <input
+              id="grp-name"
+              className="input"
+              required
+              autoFocus
+              value={newGroupName}
+              onChange={(e) => setNewGroupName(e.target.value)}
+            />
+          </div>
+          <div className="row-actions" style={{ justifyContent: "flex-end" }}>
+            <button type="button" className="btn" onClick={() => setGroupOpen(false)}>
+              {t("cancelBtn")}
+            </button>
+            <button type="submit" className="btn btn-primary">
+              Создать
+            </button>
+          </div>
+        </form>
+      </ModalDialog>
+
+      <QrPreviewModal
+        open={Boolean(shareLinks)}
+        onClose={() => setShareLinks(null)}
+        title={shareTitle}
+        links={shareLinks}
+      />
+    </div>
+  );
+}

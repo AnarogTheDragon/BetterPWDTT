@@ -1,0 +1,19 @@
+# Build outputs & Wails artifacts
+bin/
+.task/
+*.syso
+*.exe
+!assets/*.dll
+
+# Frontend dependencies & generated build output
+frontend/node_modules/
+frontend/dist/*
+!frontend/dist/.gitkeep
+
+# Local / OS / editor temporary files
+.DS_Store
+Thumbs.db
+*.log
+*.tmp
+.env
+.env.*

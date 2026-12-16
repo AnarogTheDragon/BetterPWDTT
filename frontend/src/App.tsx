@@ -1,0 +1,407 @@
+import { useCallback, useEffect, useState } from "react";
+import {
+  IconActivity,
+  IconBolt,
+  IconListDetails,
+  IconRoute,
+  IconServer,
+  IconSettings,
+  IconTerminal2,
+} from "@tabler/icons-react";
+import {
+  api,
+  AppInfo,
+  LogEntry,
+  ManagedServer,
+  onEvent,
+  Profile,
+  ProfileGroup,
+  Settings,
+  Subscription,
+  TunnelStatus,
+  VKAuthState,
+} from "./lib/api";
+import { Lang, useT } from "./lib/i18n";
+import { ConnectPage } from "./pages/ConnectPage";
+import { ProfilesPage } from "./pages/ProfilesPage";
+import { ServersPage } from "./pages/ServersPage";
+import { DiagnosticsPage } from "./pages/DiagnosticsPage";
+import { BypassPage } from "./pages/BypassPage";
+import { LogsPage } from "./pages/LogsPage";
+import { SettingsPage } from "./pages/SettingsPage";
+
+type PageKey =
+  | "connect"
+  | "profiles"
+  | "servers"
+  | "diagnostics"
+  | "bypass"
+  | "logs"
+  | "settings";
+
+const fallbackSettings: Settings = {
+  theme: "dark",
+  language: "ru",
+  minimizeToTray: true,
+  startMinimized: false,
+  autoStart: false,
+  autoConnect: false,
+  activeProfileId: "",
+  activeGroupId: "default",
+  mode: "vpn",
+  noDtls: false,
+  obfsMode: "audio",
+  turnTransport: "udp",
+  turnHosts: "",
+  turnPort: "",
+  vkAuthMode: "teams",
+  vkAnonPath: "vkcalls",
+  captchaMode: "auto",
+  workers: 1,
+  accountPerHash: 2,
+  goDns: "yandex",
+  dnsFallback: ["77.88.8.8", "1.1.1.1"],
+  customDns: "",
+  socksAddr: "127.0.0.1:1080",
+  socksAuth: false,
+  socksUser: "",
+  socksPass: "",
+  setSystemProxy: false,
+  diagAuto: true,
+  defaultDirectPort: 56003,
+  defaultRawPort: 56004,
+  bypassMode: "all",
+  bypassRules: "",
+  updateCheckEnabled: false,
+  updateRepo: "",
+  lastUpdateCheckAt: 0,
+};
+
+const fallbackTunnel: TunnelStatus = {
+  state: "disconnected",
+  profileId: "",
+  profileName: "",
+  serverAddr: "",
+  mode: "vpn",
+  vkAuthMode: "teams",
+  activeWorkers: 0,
+  bytesUp: 0,
+  bytesDown: 0,
+  upBps: 0,
+  downBps: 0,
+  connectedSince: 0,
+};
+
+const fallbackVkAuth: VKAuthState = {
+  loggedIn: false,
+  lastLoginAt: 0,
+  captchaPending: false,
+  captchaMode: "",
+  accountJoinPending: false,
+  accountJoinLink: "",
+};
+
+export function App() {
+  const [page, setPage] = useState<PageKey>("connect");
+  const [settings, setSettings] = useState<Settings>(fallbackSettings);
+  const [appInfo, setAppInfo] = useState<AppInfo | null>(null);
+  const [profiles, setProfiles] = useState<Profile[]>([]);
+  const [groups, setGroups] = useState<ProfileGroup[]>([]);
+  const [subscriptions, setSubscriptions] = useState<Subscription[]>([]);
+  const [servers, setServers] = useState<ManagedServer[]>([]);
+  const [tunnel, setTunnel] = useState<TunnelStatus>(fallbackTunnel);
+  const [vkAuth, setVkAuth] = useState<VKAuthState>(fallbackVkAuth);
+  const [logs, setLogs] = useState<LogEntry[]>([]);
+
+  const [importOpen, setImportOpen] = useState(false);
+  const [initialImportText, setInitialImportText] = useState("");
+  const [toasts, setToasts] = useState<Array<{ id: number; text: string }>>([]);
+
+  const lang: Lang = settings.language === "en" ? "en" : "ru";
+  const t = useT(lang);
+
+  const pushToast = useCallback((text: string) => {
+    const id = Date.now() + Math.floor(Math.random() * 1000);
+    setToasts((prev) => [...prev.slice(-3), { id, text }]);
+    setTimeout(() => {
+      setToasts((prev) => prev.filter((item) => item.id !== id));
+    }, 3800);
+  }, []);
+
+  // Apply color-scheme attribute cleanly for light-dark() CSS tokens
+  useEffect(() => {
+    const theme = settings.theme || "dark";
+    document.documentElement.setAttribute("data-theme", theme);
+    document.documentElement.lang = lang;
+  }, [settings.theme, lang]);
+
+  const loadProfilesAndSubs = useCallback(async () => {
+    const [p, g, sub] = await Promise.all([
+      api.profiles.ListProfiles(),
+      api.profiles.ListGroups(),
+      api.profiles.ListSubscriptions(),
+    ]);
+    setProfiles(p ?? []);
+    setGroups(g ?? []);
+    setSubscriptions(sub ?? []);
+  }, []);
+
+  const loadServers = useCallback(async () => {
+    const list = await api.servers.ListServers();
+    setServers(list ?? []);
+  }, []);
+
+  const refreshAppInfo = useCallback(async () => {
+    const info = await api.settings.GetAppInfo();
+    setAppInfo(info);
+  }, []);
+
+  // Initial hydration
+  useEffect(() => {
+    let active = true;
+    (async () => {
+      try {
+        const [st, info, tun, vk, logHist, pendingDeepLink] = await Promise.all([
+          api.settings.GetSettings(),
+          api.settings.GetAppInfo(),
+          api.tunnel.GetStatus(),
+          api.auth.GetVKAuthState(),
+          api.tunnel.GetLogs(),
+          api.profiles.ConsumePendingDeepLink(),
+        ]);
+        if (!active) return;
+        if (st) setSettings(st);
+        if (info) setAppInfo(info);
+        if (tun) setTunnel(tun);
+        if (vk) setVkAuth(vk);
+        if (logHist) setLogs(logHist);
+        await Promise.all([loadProfilesAndSubs(), loadServers()]);
+        if (pendingDeepLink) {
+          setInitialImportText(pendingDeepLink);
+          setImportOpen(true);
+          setPage("profiles");
+        }
+      } catch {
+        // Allows pure frontend tests without Wails runtime
+      }
+    })();
+    return () => {
+      active = false;
+    };
+  }, [loadProfilesAndSubs, loadServers]);
+
+  // Live backend event subscriptions
+  useEffect(() => {
+    const offs = [
+      onEvent<Settings>("settings:changed", (s) => s && setSettings(s)),
+      onEvent<Profile[]>("profiles:changed", (p) => p && setProfiles(p)),
+      onEvent<ProfileGroup[]>("groups:changed", (g) => g && setGroups(g)),
+      onEvent<ManagedServer[]>("servers:changed", (s) => s && setServers(s)),
+      onEvent<TunnelStatus>("tunnel:state", (st) => st && setTunnel(st)),
+      onEvent<TunnelStatus>("tunnel:stats", (st) => st && setTunnel(st)),
+      onEvent<VKAuthState>("vk:auth_state", (v) => v && setVkAuth(v)),
+      onEvent<LogEntry>("tunnel:log", (entry) => {
+        if (!entry) return;
+        setLogs((prev) => [...prev.slice(-999), entry]);
+      }),
+      onEvent<boolean>("tunnel:logs_cleared", () => setLogs([])),
+      onEvent<{ message?: string }>("vk:anon_disabled", (ev) => {
+        pushToast(
+          ev?.message ||
+            "VK отключил анонимный вход — переключитесь на VK Teams или Аккаунт VK.",
+        );
+      }),
+      onEvent<string>("app:deeplink", (uri) => {
+        if (!uri) return;
+        setInitialImportText(uri);
+        setImportOpen(true);
+        setPage("profiles");
+      }),
+    ];
+    return () => {
+      offs.forEach((off) => off());
+    };
+  }, [pushToast]);
+
+  // Global paste shortcut for qwdtt:// / wdtt:// outside text inputs
+  useEffect(() => {
+    const onPaste = (e: ClipboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === "INPUT" ||
+          target.tagName === "TEXTAREA" ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
+      const txt = e.clipboardData?.getData("text")?.trim() ?? "";
+      if (/^(qwdtt|wdtt):\/\//i.test(txt)) {
+        e.preventDefault();
+        setInitialImportText(txt);
+        setImportOpen(true);
+        setPage("profiles");
+      }
+    };
+    window.addEventListener("paste", onPaste);
+    return () => window.removeEventListener("paste", onPaste);
+  }, []);
+
+  const handleUpdateSettings = async (next: Settings) => {
+    const saved = await api.settings.SaveSettings(next);
+    setSettings(saved);
+  };
+
+  const navItems: Array<{ key: PageKey; label: string; icon: React.ReactNode }> = [
+    { key: "connect", label: t("navConnect"), icon: <IconBolt size={18} /> },
+    { key: "profiles", label: t("navProfiles"), icon: <IconListDetails size={18} /> },
+    { key: "servers", label: t("navServers"), icon: <IconServer size={18} /> },
+    { key: "diagnostics", label: t("navDiagnostics"), icon: <IconActivity size={18} /> },
+    { key: "bypass", label: t("navBypass"), icon: <IconRoute size={18} /> },
+    { key: "logs", label: t("navLogs"), icon: <IconTerminal2 size={18} /> },
+    { key: "settings", label: t("navSettings"), icon: <IconSettings size={18} /> },
+  ];
+
+  return (
+    <div className="app-shell">
+      <aside className="sidebar" aria-label="Боковое меню">
+        <div className="brand">
+          <div className="brand-mark" aria-hidden="true">
+            BP
+          </div>
+          <div className="brand-meta">
+            <div className="brand-title">{t("appName")}</div>
+            <div className="brand-sub">qWDTT · Wails v3</div>
+          </div>
+        </div>
+
+        <nav className="nav-list" aria-label="Разделы">
+          {navItems.map((item) => (
+            <button
+              key={item.key}
+              type="button"
+              className="nav-btn"
+              aria-current={page === item.key ? "page" : undefined}
+              onClick={() => setPage(item.key)}
+            >
+              {item.icon}
+              <span className="nav-label">{item.label}</span>
+            </button>
+          ))}
+        </nav>
+
+        <div className="sidebar-footer">
+          <span className="status-pill">
+            <span className={`status-dot ${tunnel.state}`} />
+            <span className="sidebar-footer-text">
+              {tunnel.state === "connected"
+                ? tunnel.profileName || t("statusConnected")
+                : tunnel.state === "connecting"
+                  ? t("statusConnecting")
+                  : t("statusDisconnected")}
+            </span>
+          </span>
+          <span className="sidebar-footer-text mono" style={{ paddingInline: 4 }}>
+            v{appInfo?.version ?? "2.0.0"}
+          </span>
+        </div>
+      </aside>
+
+      <main className="main-area">
+        {page === "connect" && (
+          <ConnectPage
+            lang={lang}
+            settings={settings}
+            profiles={profiles}
+            tunnel={tunnel}
+            vkAuth={vkAuth}
+            onUpdateSettings={handleUpdateSettings}
+            onOpenImport={() => {
+              setImportOpen(true);
+              setPage("profiles");
+            }}
+            onToast={pushToast}
+          />
+        )}
+
+        {page === "profiles" && (
+          <ProfilesPage
+            lang={lang}
+            settings={settings}
+            profiles={profiles}
+            groups={groups}
+            subscriptions={subscriptions}
+            tunnel={tunnel}
+            onRefresh={loadProfilesAndSubs}
+            onToast={pushToast}
+            importOpen={importOpen}
+            setImportOpen={setImportOpen}
+            initialImportText={initialImportText}
+          />
+        )}
+
+        {page === "servers" && (
+          <ServersPage
+            lang={lang}
+            servers={servers}
+            onRefresh={loadServers}
+            onToast={pushToast}
+          />
+        )}
+
+        {page === "diagnostics" && (
+          <DiagnosticsPage
+            lang={lang}
+            settings={settings}
+            profiles={profiles}
+            onToast={pushToast}
+          />
+        )}
+
+        {page === "bypass" && (
+          <BypassPage
+            lang={lang}
+            settings={settings}
+            onUpdateSettings={handleUpdateSettings}
+            onToast={pushToast}
+          />
+        )}
+
+        {page === "logs" && (
+          <LogsPage
+            lang={lang}
+            logs={logs}
+            onClearLogs={async () => {
+              await api.tunnel.ClearLogs();
+            }}
+            onToast={pushToast}
+          />
+        )}
+
+        {page === "settings" && (
+          <SettingsPage
+            lang={lang}
+            settings={settings}
+            appInfo={appInfo}
+            vkAuth={vkAuth}
+            onUpdateSettings={handleUpdateSettings}
+            onRefreshAppInfo={refreshAppInfo}
+            onToast={pushToast}
+          />
+        )}
+      </main>
+
+      {toasts.length > 0 && (
+        <div className="toast-rack" aria-live="polite">
+          {toasts.map((item) => (
+            <div key={item.id} className="toast">
+              {item.text}
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
+export default App;

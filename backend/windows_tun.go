@@ -1,0 +1,586 @@
+//go:build windows
+
+package backend
+
+import (
+	"bufio"
+	"bytes"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"sync"
+
+	"betterpwdtt/core"
+
+	"golang.org/x/sys/windows"
+	"golang.zx2c4.com/wireguard/conn"
+	"golang.zx2c4.com/wireguard/device"
+	"golang.zx2c4.com/wireguard/tun"
+)
+
+const (
+	wintunAdapterName = "BetterPWDTT"
+	wintunStaticGUID  = "{59B518DA-F85C-4DF7-BEE7-4B29E3063C43}"
+	defaultTunMTU     = 1280
+)
+
+var (
+	wintunDLLData []byte
+	wintunOnce    sync.Once
+)
+
+// InitWintun registers the embedded wintun.dll payload.
+func InitWintun(dll []byte) {
+	wintunDLLData = dll
+}
+
+func ensureWintunDLL() error {
+	if len(wintunDLLData) == 0 {
+		return errors.New("wintun.dll not embedded")
+	}
+	exe, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	dst := filepath.Join(filepath.Dir(exe), "wintun.dll")
+	if existing, err := os.ReadFile(dst); err == nil && bytes.Equal(existing, wintunDLLData) {
+		return nil
+	}
+	return os.WriteFile(dst, wintunDLLData, 0o644)
+}
+
+var vkBaseExcludeCIDRs = []string{
+	"87.240.128.0/18", "87.240.192.0/19", "90.156.0.0/16",
+	"93.186.224.0/21", "95.142.192.0/21", "95.163.0.0/16",
+	"95.213.0.0/18", "155.212.192.0/20", "185.16.28.0/22",
+	"194.67.64.0/18", "195.82.146.0/23", "213.180.193.0/24",
+	"77.88.0.0/18", "8.8.8.0/24", "1.1.1.0/24",
+	// RFC1918 LAN safety so local router/LAN shares remain reachable
+	"10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16",
+}
+
+type persistedRoutesState struct {
+	Iface         string   `json:"iface"`
+	Gateway       string   `json:"gateway"`
+	ExcludeCIDRs  []string `json:"excludeCidrs"`
+	TunnelCIDRs   []string `json:"tunnelCidrs"`
+}
+
+func routesStatePath() string {
+	return filepath.Join(ConfigDir(), "routes_state.json")
+}
+
+// WintunRawBridge adapts Wintun tun.Device for core.Dispatcher raw-IP mode.
+type WintunRawBridge struct {
+	dev     tun.Device
+	readMu  sync.Mutex
+	writeMu sync.Mutex
+
+	batchSize int
+	bufs      [][]byte
+	sizes     []int
+	pending   int
+	cursor    int
+	closed    bool
+}
+
+func newWintunRawBridge(dev tun.Device) *WintunRawBridge {
+	bs := dev.BatchSize()
+	if bs < 1 {
+		bs = 1
+	}
+	bufs := make([][]byte, bs)
+	for i := range bufs {
+		bufs[i] = make([]byte, 2048)
+	}
+	return &WintunRawBridge{
+		dev:       dev,
+		batchSize: bs,
+		bufs:      bufs,
+		sizes:     make([]int, bs),
+	}
+}
+
+func (b *WintunRawBridge) Desc() string { return "wintun-raw:" + wintunAdapterName }
+
+func (b *WintunRawBridge) ReadPacket(dst []byte) (int, error) {
+	b.readMu.Lock()
+	defer b.readMu.Unlock()
+	if b.closed {
+		return 0, os.ErrClosed
+	}
+	for b.cursor >= b.pending {
+		n, err := b.dev.Read(b.bufs, b.sizes, 0)
+		if err != nil {
+			return 0, err
+		}
+		b.pending = n
+		b.cursor = 0
+	}
+	sz := b.sizes[b.cursor]
+	if sz > len(dst) {
+		sz = len(dst)
+	}
+	copy(dst, b.bufs[b.cursor][:sz])
+	b.cursor++
+	return sz, nil
+}
+
+func (b *WintunRawBridge) WritePacket(pkt []byte) error {
+	b.writeMu.Lock()
+	defer b.writeMu.Unlock()
+	if b.closed {
+		return os.ErrClosed
+	}
+	_, err := b.dev.Write([][]byte{pkt}, 0)
+	return err
+}
+
+func (b *WintunRawBridge) Close() {
+	b.readMu.Lock()
+	b.closed = true
+	b.readMu.Unlock()
+}
+
+// WindowsTunManager manages Wintun interface, wireguard-go, and Windows routes for VPN & RawTUN modes.
+type WindowsTunManager struct {
+	mu                  sync.Mutex
+	activeTun           tun.Device
+	activeWG            *device.Device
+	activeRaw           *WintunRawBridge
+	physGW              string
+	activeExcludeCIDRs  []string
+	activeTunnelCIDRs   []string
+	excludeSet          map[string]bool
+}
+
+func NewWindowsTunManager() *WindowsTunManager {
+	return &WindowsTunManager{
+		excludeSet: map[string]bool{},
+	}
+}
+
+// ApplyWG brings up Wintun + wireguard-go and installs split-default + bypass routes.
+func (m *WindowsTunManager) ApplyWG(conf string, turnIPs, bypassCIDRs []string, whitelist bool, logf func(string)) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.teardownLocked()
+
+	if err := ensureWintunDLL(); err != nil {
+		return fmt.Errorf("extract wintun.dll: %w", err)
+	}
+
+	addr, dnsCSV, mtuVal, wgConf := parseWGQuickConfig(conf)
+	if addr == "" {
+		return errors.New("Address missing in WireGuard config")
+	}
+	if mtuVal <= 0 {
+		mtuVal = defaultTunMTU
+	}
+
+	guid, _ := windows.GUIDFromString(wintunStaticGUID)
+	logf(fmt.Sprintf("Создание Wintun адаптера %q (MTU %d)...", wintunAdapterName, mtuVal))
+	tunDev, err := tun.CreateTUNWithRequestedGUID(wintunAdapterName, &guid, mtuVal)
+	if err != nil {
+		return fmt.Errorf("create Wintun TUN: %w", err)
+	}
+	m.activeTun = tunDev
+
+	logger := &device.Logger{
+		Verbosef: func(string, ...interface{}) {},
+		Errorf:   func(format string, args ...interface{}) { logf(fmt.Sprintf(format, args...)) },
+	}
+	dev := device.NewDevice(tunDev, conn.NewDefaultBind(), logger)
+	m.activeWG = dev
+
+	if err := dev.IpcSetOperation(strings.NewReader(wgConfToUAPI(wgConf))); err != nil {
+		m.teardownLocked()
+		return fmt.Errorf("WireGuard IpcSet: %w", err)
+	}
+	if err := dev.Up(); err != nil {
+		m.teardownLocked()
+		return fmt.Errorf("WireGuard Up: %w", err)
+	}
+
+	if err := m.configureInterfaceAndRoutesLocked(addr, dnsCSV, mtuVal, turnIPs, bypassCIDRs, whitelist, logf); err != nil {
+		m.teardownLocked()
+		return err
+	}
+	logf("WireGuard туннель поднят")
+	return nil
+}
+
+// ApplyRaw brings up Wintun without WireGuard and returns a RawPacketIO bridge for core.Dispatcher.
+func (m *WindowsTunManager) ApplyRaw(rawConf string, turnIPs, bypassCIDRs []string, whitelist bool, logf func(string)) (core.RawPacketIO, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.teardownLocked()
+
+	if err := ensureWintunDLL(); err != nil {
+		return nil, fmt.Errorf("extract wintun.dll: %w", err)
+	}
+
+	trimmed := strings.TrimPrefix(strings.TrimSpace(rawConf), "RAWCONF:")
+	parts := strings.Split(trimmed, "|")
+	if len(parts) != 3 {
+		return nil, fmt.Errorf("invalid RAWCONF: %q", rawConf)
+	}
+	ipAddr := strings.TrimSpace(parts[0])
+	dnsCSV := strings.TrimSpace(parts[1])
+	mtuVal, err := strconv.Atoi(strings.TrimSpace(parts[2]))
+	if err != nil || mtuVal <= 0 {
+		mtuVal = defaultTunMTU
+	}
+
+	guid, _ := windows.GUIDFromString(wintunStaticGUID)
+	logf(fmt.Sprintf("Создание Raw Wintun адаптера %q (%s, MTU %d)...", wintunAdapterName, ipAddr, mtuVal))
+	tunDev, err := tun.CreateTUNWithRequestedGUID(wintunAdapterName, &guid, mtuVal)
+	if err != nil {
+		return nil, fmt.Errorf("create Wintun TUN: %w", err)
+	}
+	m.activeTun = tunDev
+
+	if err := m.configureInterfaceAndRoutesLocked(ipAddr+"/16", dnsCSV, mtuVal, turnIPs, bypassCIDRs, whitelist, logf); err != nil {
+		m.teardownLocked()
+		return nil, err
+	}
+
+	bridge := newWintunRawBridge(tunDev)
+	m.activeRaw = bridge
+	logf(fmt.Sprintf("Raw-IP туннель активен (IP %s)", ipAddr))
+	return bridge, nil
+}
+
+func (m *WindowsTunManager) configureInterfaceAndRoutesLocked(
+	cidrAddr, dnsCSV string,
+	mtuVal int,
+	turnIPs, userBypassCIDRs []string,
+	whitelist bool,
+	logf func(string),
+) error {
+	host, mask, err := parseCIDRMask(cidrAddr)
+	if err != nil || host == "" {
+		return fmt.Errorf("invalid tunnel IP %q", cidrAddr)
+	}
+
+	// Discover physical gateway before touching tunnel routes
+	gw, _ := DiscoverWindowsDNSAndGateway()
+	m.physGW = gw
+	if gw != "" {
+		logf(fmt.Sprintf("Физический шлюз: %s", gw))
+	}
+
+	if out, err := runHiddenCmd("netsh", "interface", "ip", "set", "address",
+		"name="+wintunAdapterName, "source=static", host, mask); err != nil {
+		return fmt.Errorf("set interface IP: %w (%s)", err, out)
+	}
+	_, _ = runHiddenCmd("netsh", "interface", "ipv4", "set", "subinterface",
+		wintunAdapterName, fmt.Sprintf("mtu=%d", mtuVal), "store=active")
+	_, _ = runHiddenCmd("netsh", "interface", "ip", "set", "interface",
+		"interface="+wintunAdapterName, "metric=5")
+
+	// Apply DNS servers on Wintun adapter
+	dnsList := parseDNSList(dnsCSV)
+	if len(dnsList) > 0 {
+		_, _ = runHiddenCmd("netsh", "interface", "ip", "set", "dnsservers",
+			"name="+wintunAdapterName, "source=static", "address="+dnsList[0], "register=none", "validate=no")
+		for i := 1; i < len(dnsList); i++ {
+			_, _ = runHiddenCmd("netsh", "interface", "ip", "add", "dnsservers",
+				"name="+wintunAdapterName, "address="+dnsList[i], fmt.Sprintf("index=%d", i+1), "validate=no")
+		}
+	}
+
+	// Install physical-gateway bypass routes for TURN relays, VK CIDRs, and user bypasses
+	m.excludeSet = map[string]bool{}
+	var excludes []string
+	if gw != "" {
+		candidates := make([]string, 0, len(turnIPs)+len(vkBaseExcludeCIDRs)+len(userBypassCIDRs))
+		for _, ip := range turnIPs {
+			if parsed := net.ParseIP(strings.TrimSpace(ip)); parsed != nil && parsed.To4() != nil {
+				candidates = append(candidates, parsed.String()+"/32")
+			}
+		}
+		candidates = append(candidates, vkBaseExcludeCIDRs...)
+		if !whitelist {
+			candidates = append(candidates, userBypassCIDRs...)
+		}
+		for _, c := range candidates {
+			c = strings.TrimSpace(c)
+			if c == "" || m.excludeSet[c] {
+				continue
+			}
+			rIP, rMask, rErr := parseCIDRMask(c)
+			if rErr != nil {
+				continue
+			}
+			if _, err := runHiddenCmd("route", "add", rIP, "mask", rMask, gw); err == nil {
+				m.excludeSet[c] = true
+				excludes = append(excludes, c)
+			}
+		}
+	}
+	m.activeExcludeCIDRs = excludes
+
+	// Install tunnel routes (split default 0.0.0.0/1 + 128.0.0.0/1, or whitelist-only CIDRs)
+	var tunnelTargets []string
+	if whitelist {
+		for _, c := range userBypassCIDRs {
+			if _, _, err := parseCIDRMask(c); err == nil {
+				tunnelTargets = append(tunnelTargets, c)
+			}
+		}
+	} else {
+		tunnelTargets = []string{"0.0.0.0/1", "128.0.0.0/1"}
+	}
+
+	var appliedTunnel []string
+	for _, cidr := range tunnelTargets {
+		if out, err := runHiddenCmd("netsh", "interface", "ip", "add", "route", cidr, wintunAdapterName, "metric=5"); err != nil {
+			logf(fmt.Sprintf("Предупреждение маршрута %s: %v (%s)", cidr, err, out))
+		} else {
+			appliedTunnel = append(appliedTunnel, cidr)
+		}
+	}
+	m.activeTunnelCIDRs = appliedTunnel
+	m.saveRoutesStateLocked()
+	return nil
+}
+
+// AddDynamicExcludeIPs adds /32 bypass routes via physical gateway for newly discovered TURN/peer IPs.
+func (m *WindowsTunManager) AddDynamicExcludeIPs(ips []string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.activeTun == nil || m.physGW == "" {
+		return
+	}
+	changed := false
+	for _, raw := range ips {
+		parsed := net.ParseIP(strings.TrimSpace(raw))
+		if parsed == nil || parsed.To4() == nil {
+			continue
+		}
+		cidr := parsed.String() + "/32"
+		if m.excludeSet[cidr] {
+			continue
+		}
+		if _, err := runHiddenCmd("route", "add", parsed.String(), "mask", "255.255.255.255", m.physGW); err == nil {
+			m.excludeSet[cidr] = true
+			m.activeExcludeCIDRs = append(m.activeExcludeCIDRs, cidr)
+			changed = true
+		}
+	}
+	if changed {
+		m.saveRoutesStateLocked()
+	}
+}
+
+// Teardown removes routes and closes Wintun / WireGuard / RawBridge cleanly.
+func (m *WindowsTunManager) Teardown() {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.teardownLocked()
+}
+
+func (m *WindowsTunManager) teardownLocked() {
+	for _, cidr := range m.activeExcludeCIDRs {
+		if ip, mask, err := parseCIDRMask(cidr); err == nil && ip != "" {
+			if m.physGW != "" {
+				_, _ = runHiddenCmd("route", "delete", ip, "mask", mask, m.physGW)
+			} else {
+				_, _ = runHiddenCmd("route", "delete", ip)
+			}
+		}
+	}
+	m.activeExcludeCIDRs = nil
+	m.excludeSet = map[string]bool{}
+	m.physGW = ""
+
+	for _, cidr := range m.activeTunnelCIDRs {
+		_, _ = runHiddenCmd("netsh", "interface", "ip", "delete", "route", cidr, wintunAdapterName)
+	}
+	m.activeTunnelCIDRs = nil
+
+	if m.activeRaw != nil {
+		m.activeRaw.Close()
+		m.activeRaw = nil
+	}
+	if m.activeWG != nil {
+		m.activeWG.Close()
+		m.activeWG = nil
+	}
+	if m.activeTun != nil {
+		_ = m.activeTun.Close()
+		m.activeTun = nil
+	}
+	_ = os.Remove(routesStatePath())
+}
+
+func (m *WindowsTunManager) saveRoutesStateLocked() {
+	data, _ := json.Marshal(persistedRoutesState{
+		Iface:        wintunAdapterName,
+		Gateway:      m.physGW,
+		ExcludeCIDRs: m.activeExcludeCIDRs,
+		TunnelCIDRs:  m.activeTunnelCIDRs,
+	})
+	_ = AtomicWrite(routesStatePath(), data, 0o600)
+}
+
+// CleanupStaleRoutes cleans routes left behind by an unclean process exit.
+func CleanupStaleRoutes(logf func(string)) {
+	raw, err := os.ReadFile(routesStatePath())
+	if err != nil {
+		return
+	}
+	var st persistedRoutesState
+	if json.Unmarshal(raw, &st) == nil {
+		for _, cidr := range st.ExcludeCIDRs {
+			if ip, mask, err := parseCIDRMask(cidr); err == nil && ip != "" {
+				if st.Gateway != "" {
+					_, _ = runHiddenCmd("route", "delete", ip, "mask", mask, st.Gateway)
+				} else {
+					_, _ = runHiddenCmd("route", "delete", ip)
+				}
+			}
+		}
+		for _, cidr := range st.TunnelCIDRs {
+			_, _ = runHiddenCmd("netsh", "interface", "ip", "delete", "route", cidr, st.Iface)
+		}
+		if logf != nil {
+			logf("Очищены незакрытые маршруты прошлой сессии")
+		}
+	}
+	_ = os.Remove(routesStatePath())
+}
+
+// ─── Config & CIDR Helpers ───
+
+func parseDNSList(csv string) []string {
+	var out []string
+	for _, p := range strings.Split(csv, ",") {
+		p = strings.TrimSpace(p)
+		if ip := net.ParseIP(p); ip != nil && ip.To4() != nil {
+			out = append(out, ip.String())
+		}
+	}
+	if len(out) == 0 {
+		return []string{"1.1.1.1", "1.0.0.1"}
+	}
+	return out
+}
+
+func parseWGQuickConfig(conf string) (addr, dnsCSV string, mtu int, wgConf string) {
+	var out strings.Builder
+	sc := bufio.NewScanner(strings.NewReader(conf))
+	for sc.Scan() {
+		line := sc.Text()
+		trimmed := strings.TrimSpace(line)
+		if parts := strings.SplitN(trimmed, "=", 2); len(parts) == 2 {
+			k := strings.ToLower(strings.TrimSpace(parts[0]))
+			v := strings.TrimSpace(parts[1])
+			switch k {
+			case "address":
+				addr = v
+				continue
+			case "dns":
+				dnsCSV = v
+				continue
+			case "mtu":
+				mtu, _ = strconv.Atoi(v)
+				continue
+			}
+		}
+		out.WriteString(line + "\n")
+	}
+	wgConf = out.String()
+	return
+}
+
+func wgConfToUAPI(wgConf string) string {
+	var sb strings.Builder
+	inPeer := false
+	for _, line := range strings.Split(wgConf, "\n") {
+		trimmed := strings.TrimSpace(line)
+		if trimmed == "" || strings.HasPrefix(trimmed, "#") {
+			continue
+		}
+		if trimmed == "[Interface]" {
+			inPeer = false
+			continue
+		}
+		if trimmed == "[Peer]" {
+			if inPeer {
+				sb.WriteString("\n")
+			}
+			inPeer = true
+			continue
+		}
+		parts := strings.SplitN(trimmed, "=", 2)
+		if len(parts) != 2 {
+			continue
+		}
+		key := strings.ToLower(strings.TrimSpace(parts[0]))
+		val := strings.TrimSpace(parts[1])
+		switch key {
+		case "privatekey":
+			sb.WriteString("private_key=" + b64KeyToHex(val) + "\n")
+		case "listenport":
+			sb.WriteString("listen_port=" + val + "\n")
+		case "publickey":
+			sb.WriteString("public_key=" + b64KeyToHex(val) + "\n")
+		case "presharedkey":
+			sb.WriteString("preshared_key=" + b64KeyToHex(val) + "\n")
+		case "endpoint":
+			sb.WriteString("endpoint=" + val + "\n")
+		case "allowedips":
+			for _, c := range strings.Split(val, ",") {
+				if c = strings.TrimSpace(c); c != "" {
+					sb.WriteString("allowed_ip=" + c + "\n")
+				}
+			}
+		case "persistentkeepalive":
+			sb.WriteString("persistent_keepalive_interval=" + val + "\n")
+		}
+	}
+	sb.WriteString("\n")
+	return sb.String()
+}
+
+func b64KeyToHex(b64 string) string {
+	raw, err := base64.StdEncoding.DecodeString(b64)
+	if err != nil {
+		return b64
+	}
+	return hex.EncodeToString(raw)
+}
+
+func parseCIDRMask(cidr string) (ip, mask string, err error) {
+	parts := strings.SplitN(strings.TrimSpace(cidr), "/", 2)
+	if len(parts) != 2 {
+		parsed := net.ParseIP(parts[0])
+		if parsed == nil || parsed.To4() == nil {
+			return "", "", fmt.Errorf("invalid IP %q", cidr)
+		}
+		return parsed.String(), "255.255.255.255", nil
+	}
+	parsed := net.ParseIP(parts[0])
+	if parsed == nil || parsed.To4() == nil {
+		return "", "", fmt.Errorf("invalid IPv4 %q", parts[0])
+	}
+	prefix, err := strconv.Atoi(parts[1])
+	if err != nil || prefix < 0 || prefix > 32 {
+		return "", "", fmt.Errorf("invalid prefix %q", parts[1])
+	}
+	var m uint32
+	if prefix > 0 {
+		m = ^uint32(0) << (32 - prefix)
+	}
+	mask = fmt.Sprintf("%d.%d.%d.%d", m>>24, (m>>16)&0xff, (m>>8)&0xff, m&0xff)
+	return parsed.String(), mask, nil
+}
