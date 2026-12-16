@@ -125,8 +125,9 @@ func main() {
 			backend.HandleAuthRawMessage(authSvc, w, message, originInfo)
 		},
 		OnShutdown: func() {
-			_ = tunnelSvc.Disconnect()
+			quitting.Store(true)
 			authSvc.CancelPendingChallenges()
+			_ = tunnelSvc.Disconnect()
 		},
 	})
 
@@ -149,27 +150,45 @@ func main() {
 
 	// Use RegisterHook on Common.WindowClosing so e.Cancel() runs synchronously
 	// BEFORE Wails' built-in WindowClosing destructor listener runs and destroys mainWin.
-	attachWindowClosingHook(mainWin, func() bool {
-		return !quitting.Load() && settingsSvc.GetSettings().MinimizeToTray
-	}, func() {
-		if quitting.CompareAndSwap(false, true) {
+	var shutdownStarted atomic.Bool
+	shutdownFinished := make(chan struct{})
+	performShutdown := func() {
+		if shutdownStarted.CompareAndSwap(false, true) {
+			defer close(shutdownFinished)
+			quitting.Store(true)
+			authSvc.CancelPendingChallenges()
+			_ = tunnelSvc.Disconnect()
+		}
+		<-shutdownFinished
+	}
+	uninstallSigHandler := backend.InstallShutdownSignalHandler(func() {
+		performShutdown()
+		app.Quit()
+	})
+	defer uninstallSigHandler()
+
+	var quitOnce atomic.Bool
+	shutdownAndQuit := func() {
+		if quitOnce.CompareAndSwap(false, true) {
+			quitting.Store(true)
+			mainWin.Hide()
 			go func() {
-				_ = tunnelSvc.Disconnect()
+				performShutdown()
 				app.Quit()
 			}()
 		}
-	})
+	}
+
+	attachWindowClosingHook(mainWin, func() bool {
+		return !quitting.Load() && settingsSvc.GetSettings().MinimizeToTray
+	}, shutdownAndQuit)
 
 	tray := app.SystemTray.New()
 	tray.SetIcon(trayIconICO)
 	tray.SetLabel("BetterPWDTT")
 	tray.SetTooltip(trayText(initialSettings.Language, "tt_off"))
 
-	trayMenu, openItem, exitItem := buildTrayMenu(app.NewMenu, initialSettings.Language, showMainWindow, func() {
-		quitting.Store(true)
-		_ = tunnelSvc.Disconnect()
-		app.Quit()
-	})
+	trayMenu, openItem, exitItem := buildTrayMenu(app.NewMenu, initialSettings.Language, showMainWindow, shutdownAndQuit)
 	tray.SetMenu(trayMenu)
 	tray.OnClick(showMainWindow)
 	tray.OnDoubleClick(showMainWindow)
@@ -218,15 +237,18 @@ type closeHookTarget interface {
 	Hide() application.Window
 }
 
-// attachWindowClosingHook cancels window destruction synchronously when MinimizeToTray is active.
+// attachWindowClosingHook cancels immediate window destruction and hides the window so either
+// minimize-to-tray keeps running or onQuit completes tunnel teardown before app.Quit exits.
 func attachWindowClosingHook(win closeHookTarget, shouldMinimizeToTray func() bool, onQuit func()) func() {
 	return win.RegisterHook(events.Common.WindowClosing, func(e *application.WindowEvent) {
+		e.Cancel()
+		win.Hide()
 		if shouldMinimizeToTray() {
-			e.Cancel()
-			win.Hide()
 			return
 		}
-		onQuit()
+		if onQuit != nil {
+			onQuit()
+		}
 	})
 }
 

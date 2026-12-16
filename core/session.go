@@ -171,6 +171,12 @@ func RunSession(
 	if err != nil {
 		return false, err
 	}
+	// Immediately close underlying TURN socket when ctx cancels so blocking tc.Listen()/Allocate()
+	// calls never stall Disconnect/Alt+F4 waiting on STUN transaction timeouts.
+	stopTurnOnCancel := context.AfterFunc(ctx, func() {
+		_ = turnConnCloser.Close()
+	})
+	defer stopTurnOnCancel()
 	defer turnConnCloser.Close()
 
 	log.Printf("[СЕССИЯ #%d] TURN %s (%s)", sessionID, strings.ToUpper(target.Transport), turnAddr)

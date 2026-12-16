@@ -79,11 +79,24 @@ func routesStatePath() string {
 	return filepath.Join(ConfigDir(), "routes_state.json")
 }
 
+func readPersistedRoutesState() (*persistedRoutesState, bool) {
+	b, err := os.ReadFile(routesStatePath())
+	if err != nil {
+		return nil, false
+	}
+	var st persistedRoutesState
+	if err := json.Unmarshal(b, &st); err != nil {
+		return &persistedRoutesState{}, true
+	}
+	return &st, true
+}
+
 // WintunRawBridge adapts Wintun tun.Device for core.Dispatcher raw-IP mode.
 type WintunRawBridge struct {
 	dev     tun.Device
 	readMu  sync.Mutex
 	writeMu sync.Mutex
+	closeMu sync.Mutex
 
 	batchSize int
 	bufs      [][]byte
@@ -91,6 +104,13 @@ type WintunRawBridge struct {
 	pending   int
 	cursor    int
 	closed    bool
+}
+
+func (b *WintunRawBridge) isClosed() bool {
+	b.closeMu.Lock()
+	c := b.closed
+	b.closeMu.Unlock()
+	return c
 }
 
 func newWintunRawBridge(dev tun.Device) *WintunRawBridge {
@@ -113,12 +133,18 @@ func newWintunRawBridge(dev tun.Device) *WintunRawBridge {
 func (b *WintunRawBridge) Desc() string { return "wintun-raw:" + wintunAdapterName }
 
 func (b *WintunRawBridge) ReadPacket(dst []byte) (int, error) {
+	if b.isClosed() {
+		return 0, os.ErrClosed
+	}
 	b.readMu.Lock()
 	defer b.readMu.Unlock()
-	if b.closed {
+	if b.isClosed() {
 		return 0, os.ErrClosed
 	}
 	for b.cursor >= b.pending {
+		if b.isClosed() {
+			return 0, os.ErrClosed
+		}
 		n, err := b.dev.Read(b.bufs, b.sizes, 0)
 		if err != nil {
 			return 0, err
@@ -136,9 +162,12 @@ func (b *WintunRawBridge) ReadPacket(dst []byte) (int, error) {
 }
 
 func (b *WintunRawBridge) WritePacket(pkt []byte) error {
+	if b.isClosed() {
+		return os.ErrClosed
+	}
 	b.writeMu.Lock()
 	defer b.writeMu.Unlock()
-	if b.closed {
+	if b.isClosed() {
 		return os.ErrClosed
 	}
 	_, err := b.dev.Write([][]byte{pkt}, 0)
@@ -146,9 +175,9 @@ func (b *WintunRawBridge) WritePacket(pkt []byte) error {
 }
 
 func (b *WintunRawBridge) Close() {
-	b.readMu.Lock()
+	b.closeMu.Lock()
 	b.closed = true
-	b.readMu.Unlock()
+	b.closeMu.Unlock()
 }
 
 // WindowsTunManager manages Wintun interface, wireguard-go, and Windows routes for VPN & RawTUN modes.
@@ -286,13 +315,13 @@ func (m *WindowsTunManager) configureInterfaceAndRoutesLocked(
 	}
 
 	if out, err := runHiddenCmd("netsh", "interface", "ip", "set", "address",
-		"name="+wintunAdapterName, "source=static", host, mask); err != nil {
+		"name="+wintunAdapterName, "source=static", host, mask, "store=active"); err != nil {
 		return fmt.Errorf("set interface IP: %w (%s)", err, out)
 	}
 	_, _ = runHiddenCmd("netsh", "interface", "ipv4", "set", "subinterface",
 		wintunAdapterName, fmt.Sprintf("mtu=%d", mtuVal), "store=active")
 	_, _ = runHiddenCmd("netsh", "interface", "ip", "set", "interface",
-		"interface="+wintunAdapterName, "metric=5")
+		"interface="+wintunAdapterName, "metric=5", "store=active")
 
 	// Apply DNS servers on Wintun adapter (user customDns overrides server-pushed DNS)
 	dnsList := resolveTunnelDNSList(dnsCSV, customDNS)
@@ -351,10 +380,12 @@ func (m *WindowsTunManager) configureInterfaceAndRoutesLocked(
 		tunnelTargets = []string{"0.0.0.0/1", "128.0.0.0/1"}
 	}
 
+	m.activeTunnelCIDRs = append([]string(nil), tunnelTargets...)
+	m.saveRoutesStateLocked()
 	var appliedTunnel []string
 	for _, cidr := range tunnelTargets {
-		if out, err := runHiddenCmd("netsh", "interface", "ip", "add", "route", cidr, wintunAdapterName, "metric=5"); err != nil {
-			logf(fmt.Sprintf("Предупреждение маршрута %s: %v (%s)", cidr, err, out))
+		if out, err := runHiddenCmd("netsh", "interface", "ip", "add", "route", cidr, wintunAdapterName, "metric=5", "store=active"); err != nil {
+			logf(fmt.Sprintf("Route warning %s: %v (%s)", cidr, err, out))
 		} else {
 			appliedTunnel = append(appliedTunnel, cidr)
 		}
@@ -395,31 +426,15 @@ func (m *WindowsTunManager) AddDynamicExcludeIPs(ips []string) {
 }
 
 // Teardown removes routes and closes Wintun / WireGuard / RawBridge cleanly.
-func (m *WindowsTunManager) Teardown() {
+// CloseDevices immediately closes Wintun/WireGuard device handles so any blocked packet readers
+// exit cleanly before waiting for worker shutdown.
+func (m *WindowsTunManager) CloseDevices() {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	m.teardownLocked()
+	m.closeDevicesLocked()
 }
 
-func (m *WindowsTunManager) teardownLocked() {
-	for _, cidr := range m.activeExcludeCIDRs {
-		if ip, mask, err := parseCIDRMask(cidr); err == nil && ip != "" {
-			if m.physGW != "" {
-				_, _ = runHiddenCmdQuiet("route", "delete", ip, "mask", mask, m.physGW)
-			} else {
-				_, _ = runHiddenCmdQuiet("route", "delete", ip)
-			}
-		}
-	}
-	m.activeExcludeCIDRs = nil
-	m.excludeSet = map[string]bool{}
-	m.physGW = ""
-
-	for _, cidr := range m.activeTunnelCIDRs {
-		_, _ = runHiddenCmdQuiet("netsh", "interface", "ip", "delete", "route", cidr, wintunAdapterName)
-	}
-	m.activeTunnelCIDRs = nil
-
+func (m *WindowsTunManager) closeDevicesLocked() {
 	if m.activeRaw != nil {
 		m.activeRaw.Close()
 		m.activeRaw = nil
@@ -432,6 +447,21 @@ func (m *WindowsTunManager) teardownLocked() {
 		_ = m.activeTun.Close()
 		m.activeTun = nil
 	}
+}
+
+func (m *WindowsTunManager) Teardown() {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.teardownLocked()
+}
+
+func (m *WindowsTunManager) teardownLocked() {
+	m.closeDevicesLocked()
+	resetBetterPWDTTAdapterConfig(wintunAdapterName, m.physGW, m.activeExcludeCIDRs, m.activeTunnelCIDRs, nil)
+	m.activeExcludeCIDRs = nil
+	m.excludeSet = map[string]bool{}
+	m.physGW = ""
+	m.activeTunnelCIDRs = nil
 	_ = os.Remove(routesStatePath())
 }
 

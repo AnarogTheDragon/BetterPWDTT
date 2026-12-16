@@ -1,12 +1,12 @@
 {
 	"fixed": {
-		"file_version": "2.0.8",
-		"product_version": "2.0.8"
+		"file_version": "2.0.9",
+		"product_version": "2.0.9"
 	},
 	"info": {
 		"0409": {
-			"FileVersion": "2.0.8",
-			"ProductVersion": "2.0.8",
+			"FileVersion": "2.0.9",
+			"ProductVersion": "2.0.9",
 			"CompanyName": "BetterPWDTT",
 			"FileDescription": "BetterPWDTT — Windows Desktop qWDTT VPN & Proxy Client",
 			"LegalCopyright": "BetterPWDTT Contributors",

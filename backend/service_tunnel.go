@@ -46,11 +46,12 @@ const maxLogEntries = 2000
 
 // TunnelService manages core.Core, Windows Wintun/routes, system SOCKS proxy, logs, and stats.
 type TunnelService struct {
-	mu       sync.Mutex
-	settings *SettingsService
-	profiles *ProfilesService
-	auth     *AuthService
-	tun      *WindowsTunManager
+	mu           sync.Mutex
+	disconnectMu sync.Mutex
+	settings     *SettingsService
+	profiles     *ProfilesService
+	auth         *AuthService
+	tun          *WindowsTunManager
 
 	activeCore *core.Core
 	status     TunnelStatus
@@ -84,10 +85,7 @@ func (s *TunnelService) ServiceStartup(_ context.Context, _ application.ServiceO
 	if s.settings != nil {
 		core.SetVerboseLogging(s.settings.GetSettings().VerboseLogs)
 	}
-	CleanupStaleRoutes(func(msg string) {
-		s.AppendLog("INFO", msg)
-	})
-	CleanupStaleSystemProxy()
+	s.CleanupDirtySession("startup")
 
 	if s.settings != nil && s.settings.GetSettings().AutoConnect {
 		st := s.settings.GetSettings()
@@ -262,8 +260,23 @@ func (s *TunnelService) Connect(profileID string) error {
 		SocksPass:      st.SocksPass,
 	})
 
+	s.CleanupDirtySession("pre-connect")
+	physGW, _ := DiscoverWindowsDNSAndGateway()
+	var socksGuardAddr string
+	if mode == "socks" {
+		socksGuardAddr = st.SocksAddr
+	}
+	_ = writeActiveSessionGuard(activeSessionState{
+		Mode:         mode,
+		Gateway:      physGW,
+		Iface:        wintunAdapterName,
+		SocksProxy:   socksGuardAddr,
+		ExcludeCIDRs: append([]string(nil), bypassCIDRs...),
+	})
+
 	eventsCh, err := coreInst.Start()
 	if err != nil {
+		clearActiveSessionGuard()
 		s.mu.Lock()
 		s.status.State = "error"
 		s.status.Error = err.Error()
@@ -500,10 +513,69 @@ func (s *TunnelService) markConnected() {
 	emitEvent("tunnel:state", snap)
 }
 
+// CleanupDirtySession inspects persistent session, route, proxy, and adapter state from an
+// unclean prior termination (e.g. crash, Task Manager kill, or abrupt OS close) and restores clean
+// system networking before starting any tunnel. Returns true if dirty state was found and cleaned.
+func (s *TunnelService) CleanupDirtySession(trigger string) bool {
+	guard, hasGuard := readActiveSessionGuard()
+	routesState, hasRoutesFile := readPersistedRoutesState()
+	hasSysproxy := fileExists(filepath.Join(ConfigDir(), "sysproxy_state.json"))
+	hasLiveAdapterRoutes := hasBetterPWDTTRoutes(wintunAdapterName)
+
+	if !hasGuard && !hasRoutesFile && !hasSysproxy && !hasLiveAdapterRoutes {
+		return false
+	}
+
+	if hasGuard && guard != nil && guard.PID != 0 && guard.PID != os.Getpid() && isOtherBetterPWDTTProcessAlive(guard.PID) {
+		s.AppendLog("WARN", fmt.Sprintf("Detected another active BetterPWDTT instance (PID %d) during %s check; skipping forced cleanup", guard.PID, trigger))
+		return false
+	}
+
+	var gateway string
+	var excludeCIDRs []string
+	var tunnelCIDRs []string
+	if routesState != nil {
+		gateway = routesState.Gateway
+		excludeCIDRs = append(excludeCIDRs, routesState.ExcludeCIDRs...)
+		tunnelCIDRs = append(tunnelCIDRs, routesState.TunnelCIDRs...)
+	}
+	if guard != nil {
+		if gateway == "" {
+			gateway = guard.Gateway
+		}
+		excludeCIDRs = append(excludeCIDRs, guard.ExcludeCIDRs...)
+		tunnelCIDRs = append(tunnelCIDRs, guard.TunnelCIDRs...)
+	}
+
+	s.AppendLog("WARN", fmt.Sprintf("Detected unclean previous shutdown (%s); cleaning up leftover tunnel adapter, routes, and system proxy", trigger))
+
+	if s.tun != nil {
+		s.tun.CloseDevices()
+	}
+	CleanupStaleRoutes(func(msg string) {
+		s.AppendLog("INFO", msg)
+	})
+	resetBetterPWDTTAdapterConfig(wintunAdapterName, gateway, excludeCIDRs, tunnelCIDRs, func(msg string) {
+		s.AppendLog("INFO", msg)
+	})
+	CleanupStaleSystemProxy()
+	clearActiveSessionGuard()
+	return true
+}
+
 func (s *TunnelService) Disconnect() error {
+	s.disconnectMu.Lock()
+	defer s.disconnectMu.Unlock()
+
 	s.mu.Lock()
 	c := s.activeCore
 	cancel := s.sessionCancel
+	logF := s.logFile
+	wasActive := c != nil || cancel != nil || (s.status.State != "" && s.status.State != "disconnected" && s.status.State != "error")
+	s.activeCore = nil
+	s.sessionCancel = nil
+	s.sessionCtx = nil
+	s.logFile = nil
 	s.mu.Unlock()
 
 	if s.auth != nil {
@@ -512,10 +584,52 @@ func (s *TunnelService) Disconnect() error {
 	if cancel != nil {
 		cancel()
 	}
-	if c != nil {
-		c.Stop()
+	if s.tun != nil {
+		// Close Wintun/WireGuard handles before stopping core so dispatcher packet readers wake immediately.
+		s.tun.CloseDevices()
 	}
-	s.tun.Teardown()
+	if c != nil {
+		if !c.StopTimeout(4 * time.Second) {
+			s.AppendLog("WARN", "Core workers did not exit cleanly within 4s; forcing route and adapter cleanup")
+		}
+	}
+	if s.tun != nil {
+		s.tun.Teardown()
+	}
+	if guard, ok := readActiveSessionGuard(); ok && guard != nil && guard.PID != os.Getpid() {
+		s.CleanupDirtySession("disconnect")
+	} else if routesState, hasRoutes := readPersistedRoutesState(); hasRoutes || hasBetterPWDTTRoutes(wintunAdapterName) {
+		var gw string
+		var ex, tunCIDRs []string
+		if routesState != nil {
+			gw = routesState.Gateway
+			ex = routesState.ExcludeCIDRs
+			tunCIDRs = routesState.TunnelCIDRs
+		}
+		CleanupStaleRoutes(func(msg string) {
+			s.AppendLog("INFO", msg)
+		})
+		resetBetterPWDTTAdapterConfig(wintunAdapterName, gw, ex, tunCIDRs, func(msg string) {
+			s.AppendLog("INFO", msg)
+		})
+	}
+	CleanupStaleSystemProxy()
+	clearActiveSessionGuard()
+	if logF != nil {
+		_ = logF.Close()
+	}
+
+	if wasActive {
+		s.mu.Lock()
+		s.status.State = "disconnected"
+		s.status.Error = ""
+		s.status.ActiveWorkers = 0
+		s.status.UpBps = 0
+		s.status.DownBps = 0
+		s.status.ConnectedSince = 0
+		s.mu.Unlock()
+		emitEvent("tunnel:state", s.GetStatus())
+	}
 	return nil
 }
 

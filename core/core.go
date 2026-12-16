@@ -523,6 +523,35 @@ func (c *Core) InjectTurnCreds(link, user, pass string, urls []string) {
 
 // Stop cancels the session and waits for workers to exit.
 func (c *Core) Stop() {
+	c.beginStop()
+	c.wg.Wait()
+}
+
+// StopTimeout cancels the session and waits up to timeout for all core goroutines to finish.
+// Returns true if everything exited cleanly before timeout.
+func (c *Core) StopTimeout(timeout time.Duration) bool {
+	c.beginStop()
+	if timeout <= 0 {
+		c.wg.Wait()
+		return true
+	}
+	done := make(chan struct{})
+	go func() {
+		c.wg.Wait()
+		close(done)
+	}()
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+	select {
+	case <-done:
+		return true
+	case <-timer.C:
+		VerboseErrorf("[CORE] shutdown timed out after %s waiting for workers to exit", timeout)
+		return false
+	}
+}
+
+func (c *Core) beginStop() {
 	c.mu.Lock()
 	cancel := c.cancel
 	localConn := c.localConn
@@ -533,7 +562,6 @@ func (c *Core) Stop() {
 	if localConn != nil {
 		_ = localConn.Close()
 	}
-	c.wg.Wait()
 }
 
 func patchMTU(conf string) string {

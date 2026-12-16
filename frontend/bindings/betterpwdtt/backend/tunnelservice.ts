@@ -18,6 +18,15 @@ export function AppendLog(level: string, msg: string): $CancellablePromise<void>
     return $Call.ByID(3509317558, level, msg);
 }
 
+/**
+ * CleanupDirtySession inspects persistent session, route, proxy, and adapter state from an
+ * unclean prior termination (e.g. crash, Task Manager kill, or abrupt OS close) and restores clean
+ * system networking before starting any tunnel. Returns true if dirty state was found and cleaned.
+ */
+export function CleanupDirtySession(trigger: string): $CancellablePromise<boolean> {
+    return $Call.ByID(1037079236, trigger);
+}
+
 export function ClearLogs(): $CancellablePromise<void> {
     return $Call.ByID(2941772706);
 }

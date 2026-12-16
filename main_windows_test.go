@@ -36,7 +36,8 @@ func TestWindowClosingHookCancelsDestroyWhenMinimizeToTrayEnabled(t *testing.T) 
 		t.Fatal("expected window to be hidden after WindowClosing with MinimizeToTray enabled")
 	}
 
-	// Verify hook forwards quit callback when MinimizeToTray is false (use isolated target to avoid nil globalApplication close)
+	// Verify hook cancels immediate destroy, hides the window, and invokes onQuit when MinimizeToTray is false
+	// so tunnel teardown completes safely before app.Quit exits the process.
 	var cancelObserved bool
 	var hidden bool
 	stub := &stubCloseTarget{}
@@ -45,7 +46,7 @@ func TestWindowClosingHookCancelsDestroyWhenMinimizeToTrayEnabled(t *testing.T) 
 	stub.hook(ev)
 	cancelObserved = ev.IsCancelled()
 	hidden = stub.hid
-	if cancelObserved || hidden || quitCalled != 1 {
+	if !cancelObserved || !hidden || quitCalled != 1 {
 		t.Fatalf("unexpected non-tray close behavior: cancelled=%v hidden=%v quitCalled=%d", cancelObserved, hidden, quitCalled)
 	}
 }
