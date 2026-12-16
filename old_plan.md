@@ -1,3 +1,14 @@
+# [OUTDATED] BetterPWDTT Initial Implementation Plan (`v2.0.0` Archive)
+
+> [!WARNING]
+> **OUTDATED — Historical Reference Only (Initial First Release `v2.0.0`)**
+>
+> This document is the original bootstrap planning document from before BetterPWDTT's first release (`v2.0.0`) and is **intentionally archived here as outdated**. Do not spend time maintaining or treating this file as current specification — subsequent releases (`v2.0.1`–`v2.0.8+`) changed build configuration (`build/config.yml` + `Taskfile.yml` instead of `wails.yaml`), Go DNS / DoH presets & physical-NIC binding, Connect sliders & instant auto-save Settings, subscription quotas/device counters, tray behavior, immutable `device_id` protections, hardcoded GitHub release checks, and verbose debug logging.
+>
+> For current documentation, features, architecture, and build instructions, see **[README.md](./README.md)**.
+
+---
+
 # BetterPWDTT Implementation Plan
 
 ## Goal Description
