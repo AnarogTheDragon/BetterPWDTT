@@ -315,3 +315,31 @@ func TestDialDNSContextLoopbackUDP(t *testing.T) {
 		t.Fatalf("invalid loopback DNS reply: %v", err)
 	}
 }
+
+func TestVerboseDebugLoggingAndClassification(t *testing.T) {
+	prev := IsVerboseLogging()
+	defer func() {
+		SetVerboseLogging(prev)
+		SetDebugLogSink(nil)
+	}()
+
+	var captured []string
+	SetDebugLogSink(func(msg string) {
+		captured = append(captured, msg)
+	})
+
+	SetVerboseLogging(false)
+	DebugLogf("[DNS] should be suppressed when verbose is off")
+	if len(captured) != 0 {
+		t.Fatalf("expected 0 debug logs when disabled, got %v", captured)
+	}
+
+	SetVerboseLogging(true)
+	DebugLogf("[HTTP] POST %s failed: error=500", safeURLForLog("https://api.vk.ru/method/test?access_token=SECRET"))
+	if len(captured) != 1 || captured[0] != "[DEBUG] [HTTP] POST https://api.vk.ru/method/test failed: error=500" {
+		t.Fatalf("unexpected debug output: %v", captured)
+	}
+	if lvl := classifyLogLevel(captured[0]); lvl != "DEBUG" {
+		t.Fatalf("expected DEBUG level even when message contains error=, got %s", lvl)
+	}
+}

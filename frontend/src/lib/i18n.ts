@@ -295,6 +295,7 @@ const en = {
   bugReportSaved: "Bug report saved to",
   bugReportBtn: "Save Bug Report (redacted)",
   autoScrollLabel: "Auto-scroll",
+  verboseLogsShortLabel: "Verbose debug logs",
   logsFilterAria: "Filter logs",
   logsFilterPlaceholder: "Filter messages...",
   logsEmpty: "No matching log entries.",
@@ -420,6 +421,12 @@ const en = {
   autoConnectLabel: "Auto-connect active profile on launch",
   autoConnectHint:
     "Protected by startup crash-loop guard: automatically pauses if two consecutive startups terminate abnormally.",
+  verboseLogsLabel: "Enable verbose debug logging (heavy)",
+  verboseLogsHint:
+    "Off by default. When enabled, emits detailed DEBUG logs for every DNS, HTTP, port/socket, OS/Wintun process error, dead worker, and worker restart attempt.",
+  autoScrollSettingLabel: "Remember auto-scroll in Logs",
+  autoScrollSettingHint:
+    "Automatically scrolls the Logs view to the newest entries and remembers your choice across restarts.",
   registerUriBtn: "Register qwdtt:// & wdtt:// Handlers",
   uriActiveSuffix: "(registered)",
   uriRegisteredToast: "qwdtt:// and wdtt:// URI handlers registered in Windows",
@@ -743,6 +750,7 @@ const ru: Record<keyof typeof en, string> = {
   bugReportSaved: "Отчёт сохранён:",
   bugReportBtn: "Баг-репорт (без секретов)",
   autoScrollLabel: "Автопрокрутка",
+  verboseLogsShortLabel: "Подробные debug-логи",
   logsFilterAria: "Фильтр логов",
   logsFilterPlaceholder: "Фильтр по тексту...",
   logsEmpty: "Логи отсутствуют.",
@@ -866,6 +874,12 @@ const ru: Record<keyof typeof en, string> = {
   autoConnectLabel: "Автоподключение активного профиля при старте",
   autoConnectHint:
     "Защищено от цикла крашей: если два запуска подряд завершились аварийно, автоподключение отключится автоматически.",
+  verboseLogsLabel: "Подробные отладочные логи (большой объём)",
+  verboseLogsHint:
+    "По умолчанию выключено. Записывает детальные DEBUG-события для каждой ошибки DNS, HTTP, портов/сокетов, процессов Windows/Wintun, смертей и перезапусков воркеров.",
+  autoScrollSettingLabel: "Автопрокрутка в журнале логов",
+  autoScrollSettingHint:
+    "Автоматически прокручивает экран логов к новым записям и сохраняет состояние между перезапусками.",
   registerUriBtn: "Зарегистрировать qwdtt:// и wdtt://",
   uriActiveSuffix: "(активно)",
   uriRegisteredToast: "Обработчики qwdtt:// и wdtt:// зарегистрированы в Windows",

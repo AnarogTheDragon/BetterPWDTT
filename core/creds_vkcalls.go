@@ -161,6 +161,7 @@ func getVKCredsViaVKCallsPath(ctx context.Context, link string, streamID int) (s
 
 		httpResp, err := client.Do(req)
 		if err != nil {
+			DebugLogf("[HTTP/VKCalls] %s (%s) transport error: %v", step, safeURLForLog(url), err)
 			return nil, newVKCallsFailure(step, vkCallsFailureNetwork, fmt.Errorf("request failed: %w", err))
 		}
 		defer func() {
@@ -171,13 +172,16 @@ func getVKCredsViaVKCallsPath(ctx context.Context, link string, streamID int) (s
 
 		body, err := io.ReadAll(httpResp.Body)
 		if err != nil {
+			DebugLogf("[HTTP/VKCalls] %s (%s) HTTP %d read error: %v", step, safeURLForLog(url), httpResp.StatusCode, err)
 			return nil, newVKCallsFailure(step, vkCallsFailureNetwork, fmt.Errorf("read response: %w", err))
 		}
 
 		var resp map[string]interface{}
 		if err := json.Unmarshal(body, &resp); err != nil {
+			DebugLogf("[HTTP/VKCalls] %s (%s) HTTP %d invalid JSON (%d bytes): %v", step, safeURLForLog(url), httpResp.StatusCode, len(body), err)
 			return nil, newVKCallsFailure(step, vkCallsFailureDecode, fmt.Errorf("unmarshal JSON: %w, body: %s", err, truncateVKCallsLog(string(body), 200)))
 		}
+		DebugLogf("[HTTP/VKCalls] %s (%s) -> HTTP %d (%d bytes)", step, safeURLForLog(url), httpResp.StatusCode, len(body))
 		return resp, nil
 	}
 

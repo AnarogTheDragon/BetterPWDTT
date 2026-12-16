@@ -858,6 +858,7 @@ table.data-table tbody tr:last-child th {
 }
 
 .log-time { color: var(--text-subtle); }
+.log-lvl-DEBUG { color: light-dark(#7c3aed, #c084fc); font-weight: 600; }
 .log-lvl-ERROR { color: var(--err); font-weight: 700; }
 .log-lvl-WARN { color: var(--warn); font-weight: 700; }
 .log-lvl-INFO { color: var(--accent); font-weight: 600; }

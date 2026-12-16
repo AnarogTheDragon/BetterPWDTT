@@ -224,8 +224,10 @@ func (c *Core) Start() (<-chan Event, error) {
 		}
 		localConn, err := listenUDP(c.cfg.LocalListen)
 		if err != nil {
+			DebugLogf("[PORT] local UDP listen %s failed: %v", c.cfg.LocalListen, err)
 			return nil, fmt.Errorf("local UDP listen %s: %w", c.cfg.LocalListen, err)
 		}
+		DebugLogf("[PORT] local UDP listener bound %s -> %s", c.cfg.LocalListen, localConn.LocalAddr())
 		if uc, ok := localConn.(*net.UDPConn); ok {
 			_ = uc.SetReadBuffer(socketBufSize)
 			_ = uc.SetWriteBuffer(socketBufSize)
@@ -237,6 +239,7 @@ func (c *Core) Start() (<-chan Event, error) {
 	c.ctx, c.cancel = context.WithCancel(context.Background())
 
 	c.prevLogOut = log.Writer()
+	coreLogWriterActive.Store(true)
 	log.SetOutput(&coreLogWriter{core: c})
 
 	SetRuntimeHooks(RuntimeHooks{
@@ -366,6 +369,7 @@ func (c *Core) runMain(
 		if c.localConn != nil {
 			_ = c.localConn.Close()
 		}
+		coreLogWriterActive.Store(false)
 		log.SetOutput(c.prevLogOut)
 		SetRuntimeHooks(RuntimeHooks{})
 		c.closed.Store(true)
@@ -564,6 +568,8 @@ func (lw *coreLogWriter) Write(p []byte) (int, error) {
 func classifyLogLevel(msg string) string {
 	low := strings.ToLower(msg)
 	switch {
+	case strings.HasPrefix(low, "[debug]") || strings.HasPrefix(low, "debug:"):
+		return "DEBUG"
 	case strings.Contains(low, "fatal") || strings.Contains(low, "ошибка") || strings.Contains(low, "error") || strings.Contains(low, "denied"):
 		return "ERROR"
 	case strings.Contains(low, "warn") || strings.Contains(low, "не удалось") || strings.Contains(low, "retry") ||

@@ -254,6 +254,7 @@ func resolveHostsIPv4(ctx context.Context, hosts []string, dnsServers []string) 
 				defer cancel()
 				addrs, err := res.LookupIPAddr(lctx, host)
 				if err != nil {
+					core.DebugLogf("[DNS/Bypass] lookup %q failed: %v", host, err)
 					return
 				}
 				mu.Lock()

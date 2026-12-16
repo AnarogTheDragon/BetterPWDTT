@@ -196,8 +196,12 @@ func (m *WindowsTunManager) ApplyWG(conf string, turnIPs, bypassCIDRs []string, 
 	m.activeTun = tunDev
 
 	logger := &device.Logger{
-		Verbosef: func(string, ...interface{}) {},
-		Errorf:   func(format string, args ...interface{}) { logf(fmt.Sprintf(format, args...)) },
+		Verbosef: func(format string, args ...interface{}) {
+			if core.IsVerboseLogging() {
+				logf("[DEBUG] [WG] " + fmt.Sprintf(format, args...))
+			}
+		},
+		Errorf: func(format string, args ...interface{}) { logf(fmt.Sprintf(format, args...)) },
 	}
 	dev := device.NewDevice(tunDev, conn.NewDefaultBind(), logger)
 	m.activeWG = dev
@@ -326,6 +330,8 @@ func (m *WindowsTunManager) configureInterfaceAndRoutesLocked(
 			if _, err := runHiddenCmd("route", "add", rIP, "mask", rMask, gw); err == nil {
 				m.excludeSet[c] = true
 				excludes = append(excludes, c)
+			} else {
+				core.DebugLogf("[ROUTE] exclude route add %s/%s via %s failed: %v", rIP, rMask, gw, err)
 			}
 		}
 	}

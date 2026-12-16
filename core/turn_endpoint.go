@@ -137,19 +137,24 @@ func dialTURNConn(ctx context.Context, t turnTarget) (net.PacketConn, io.Closer,
 		d := net.Dialer{Timeout: turnDialTimeout}
 		c, err := d.DialContext(ctx, "tcp", t.Addr)
 		if err != nil {
+			DebugLogf("[PORT/TURN] TCP dial %s failed: %v", t.Addr, err)
 			return nil, nil, fmt.Errorf("подключение TURN TCP: %w", err)
 		}
+		DebugLogf("[PORT/TURN] TCP connected %s -> %s", c.LocalAddr(), c.RemoteAddr())
 		return turn.NewSTUNConn(c), c, nil
 	}
 	resolved, err := net.ResolveUDPAddr("udp", t.Addr)
 	if err != nil {
+		DebugLogf("[DNS/TURN] UDP resolve %s failed: %v", t.Addr, err)
 		return nil, nil, fmt.Errorf("резолв TURN: %w", err)
 	}
 	c, err := net.DialUDP("udp", nil, resolved)
 	if err != nil {
+		DebugLogf("[PORT/TURN] UDP dial %s (%s) failed: %v", t.Addr, resolved, err)
 		return nil, nil, fmt.Errorf("подключение TURN UDP: %w", err)
 	}
 	_ = c.SetReadBuffer(socketBufSize)
 	_ = c.SetWriteBuffer(socketBufSize)
+	DebugLogf("[PORT/TURN] UDP bound %s -> %s", c.LocalAddr(), resolved)
 	return &connectedUDPConn{c}, c, nil
 }

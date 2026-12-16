@@ -19,6 +19,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"betterpwdtt/core"
 )
 
 const (
@@ -38,6 +40,8 @@ type Settings struct {
 	StartMinimized bool   `json:"startMinimized"` // launch hidden to tray
 	AutoStart      bool   `json:"autoStart"`      // Windows Task Scheduler logon trigger
 	AutoConnect    bool   `json:"autoConnect"`    // connect last active profile on startup
+	VerboseLogs    bool   `json:"verboseLogs"`    // opt-in heavy debug logs (DNS, HTTP, ports, workers, OS)
+	LogsAutoScroll bool   `json:"logsAutoScroll"` // remember Logs viewer auto-scroll toggle
 
 	ActiveProfileID string `json:"activeProfileId"`
 	ActiveGroupID   string `json:"activeGroupId"`
@@ -128,6 +132,8 @@ func DefaultSettings() Settings {
 		StartMinimized:     false,
 		AutoStart:          false,
 		AutoConnect:        false,
+		VerboseLogs:        false,
+		LogsAutoScroll:     true,
 		Mode:               "vpn",
 		NoDTLS:             false,
 		ObfsMode:           "audio",
@@ -633,6 +639,13 @@ func strictDecodeSettingsBytes(raw []byte) (Settings, error) {
 	if dec.More() {
 		return Settings{}, errors.New("trailing garbage after JSON object")
 	}
+	// Preserve LogsAutoScroll=true default for pre-v2.0.6 settings files that omit the key.
+	var rawKeys map[string]json.RawMessage
+	if json.Unmarshal(trimmed, &rawKeys) == nil {
+		if _, hasAutoScroll := rawKeys["logsAutoScroll"]; !hasAutoScroll {
+			disk.LogsAutoScroll = true
+		}
+	}
 	if encPass := disk.SocksPass; encPass != "" {
 		plain, err := UnprotectString(encPass)
 		if err != nil {
@@ -754,6 +767,7 @@ func (s *SettingsService) ensureLoadedLocked() {
 	}
 
 	s.settings.AutoStart = IsAutoStartEnabled()
+	core.SetVerboseLogging(s.settings.VerboseLogs)
 	s.loaded = true
 }
 
@@ -840,6 +854,7 @@ func (s *SettingsService) SaveSettings(next Settings) (Settings, error) {
 		}
 	}
 	s.settings = normalized
+	core.SetVerboseLogging(s.settings.VerboseLogs)
 	if prevBypass != normalized.BypassRules {
 		ClearBypassResolveCache()
 	}
@@ -860,7 +875,23 @@ func (s *SettingsService) ResetSettings() (Settings, error) {
 	def.ActiveGroupID = s.settings.ActiveGroupID
 	def.AutoStart = s.settings.AutoStart
 	s.settings = def
+	core.SetVerboseLogging(s.settings.VerboseLogs)
 	ClearBypassResolveCache()
+	if err := s.persistLocked(); err != nil {
+		return s.settings, err
+	}
+	emitEvent("settings:changed", s.settings)
+	return s.settings, nil
+}
+
+// SetLogPreferences updates VerboseLogs and LogsAutoScroll atomically without overwriting draft settings.
+func (s *SettingsService) SetLogPreferences(verboseLogs, logsAutoScroll bool) (Settings, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.ensureLoadedLocked()
+	s.settings.VerboseLogs = verboseLogs
+	s.settings.LogsAutoScroll = logsAutoScroll
+	core.SetVerboseLogging(verboseLogs)
 	if err := s.persistLocked(); err != nil {
 		return s.settings, err
 	}

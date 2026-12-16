@@ -98,3 +98,10 @@ export function SetActiveSelection(profileID: string, groupID: string): $Cancell
 export function SetAutoStart(enabled: boolean): $CancellablePromise<void> {
     return $Call.ByID(3402535694, enabled);
 }
+
+/**
+ * SetLogPreferences updates VerboseLogs and LogsAutoScroll atomically without overwriting draft settings.
+ */
+export function SetLogPreferences(verboseLogs: boolean, logsAutoScroll: boolean): $CancellablePromise<$models.Settings> {
+    return $Call.ByID(1491683353, verboseLogs, logsAutoScroll);
+}

@@ -965,6 +965,32 @@ export function SettingsPage({
             </label>
             <span className="field-hint">{t("autoConnectHint")}</span>
           </div>
+
+          <div className="field">
+            <label className="checkbox-row" htmlFor="set-verbose-logs">
+              <input
+                id="set-verbose-logs"
+                type="checkbox"
+                checked={draft.verboseLogs}
+                onChange={(e) => setDraft({ ...draft, verboseLogs: e.target.checked })}
+              />
+              <span>{t("verboseLogsLabel")}</span>
+            </label>
+            <span className="field-hint">{t("verboseLogsHint")}</span>
+          </div>
+
+          <div className="field">
+            <label className="checkbox-row" htmlFor="set-logs-autoscroll">
+              <input
+                id="set-logs-autoscroll"
+                type="checkbox"
+                checked={draft.logsAutoScroll}
+                onChange={(e) => setDraft({ ...draft, logsAutoScroll: e.target.checked })}
+              />
+              <span>{t("autoScrollSettingLabel")}</span>
+            </label>
+            <span className="field-hint">{t("autoScrollSettingHint")}</span>
+          </div>
         </div>
 
         <div className="row-actions">

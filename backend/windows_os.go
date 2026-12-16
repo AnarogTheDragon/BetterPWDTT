@@ -13,6 +13,7 @@ import (
 	"syscall"
 	"unsafe"
 
+	"betterpwdtt/core"
 	"golang.org/x/sys/windows"
 	"golang.org/x/sys/windows/registry"
 )
@@ -33,8 +34,16 @@ func hideWindow(cmd *exec.Cmd) {
 func runHiddenCmd(name string, args ...string) (string, error) {
 	cmd := exec.Command(name, args...)
 	hideWindow(cmd)
-	out, err := cmd.CombinedOutput()
-	return strings.TrimSpace(string(out)), err
+	rawOut, err := cmd.CombinedOutput()
+	out := strings.TrimSpace(string(rawOut))
+	if core.IsVerboseLogging() {
+		if err != nil {
+			core.DebugLogf("[PROC] %s %s failed (%v): %q", name, strings.Join(args, " "), err, out)
+		} else {
+			core.DebugLogf("[PROC] %s %s ok", name, strings.Join(args, " "))
+		}
+	}
+	return out, err
 }
 
 // SetAutoStart creates or removes a UAC-free elevated logon scheduled task for BetterPWDTT.

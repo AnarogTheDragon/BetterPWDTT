@@ -48,6 +48,8 @@ const fallbackSettings: Settings = {
   startMinimized: false,
   autoStart: false,
   autoConnect: false,
+  verboseLogs: false,
+  logsAutoScroll: true,
   activeProfileId: "",
   activeGroupId: "default",
   mode: "vpn",
@@ -222,7 +224,7 @@ export function App() {
       onEvent<VKAuthState>("vk:auth_state", (v) => v && setVkAuth(v)),
       onEvent<LogEntry>("tunnel:log", (entry) => {
         if (!entry) return;
-        setLogs((prev) => [...prev.slice(-999), entry]);
+        setLogs((prev) => [...prev.slice(-1999), entry]);
       }),
       onEvent<boolean>("tunnel:logs_cleared", () => setLogs([])),
       onEvent<{ message?: string }>("vk:anon_disabled", (ev) => {
@@ -272,6 +274,16 @@ export function App() {
   const handleResetSettings = async () => {
     const reset = await api.settings.ResetSettings();
     setSettings(reset);
+  };
+
+  const handleUpdateLogPrefs = async (verboseLogs: boolean, logsAutoScroll: boolean) => {
+    setSettings((prev) => ({ ...prev, verboseLogs, logsAutoScroll }));
+    try {
+      const saved = await api.settings.SetLogPreferences(verboseLogs, logsAutoScroll);
+      if (saved) setSettings(saved);
+    } catch {
+      // Allows pure frontend tests without Wails runtime while keeping live state
+    }
   };
 
   const navItems: Array<{ key: PageKey; label: string; icon: React.ReactNode }> = [
@@ -411,6 +423,9 @@ export function App() {
           <LogsPage
             lang={lang}
             logs={logs}
+            verboseLogs={settings.verboseLogs}
+            autoScroll={settings.logsAutoScroll}
+            onUpdateLogPrefs={handleUpdateLogPrefs}
             onClearLogs={async () => {
               await api.tunnel.ClearLogs();
             }}

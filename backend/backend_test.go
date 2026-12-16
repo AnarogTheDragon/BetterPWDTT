@@ -18,6 +18,8 @@ import (
 	"testing"
 	"time"
 
+	"betterpwdtt/core"
+
 	"github.com/wailsapp/wails/v3/pkg/application"
 )
 
@@ -657,5 +659,62 @@ func TestTunnelDNSLeakPreventionAndCustomOverride(t *testing.T) {
 	merged := mergeDNSLists([]string{"192.168.1.1", "77.88.8.8"}, []string{"77.88.8.8", "1.1.1.1", ""})
 	if !reflect.DeepEqual(merged, []string{"192.168.1.1", "77.88.8.8", "1.1.1.1"}) {
 		t.Fatalf("mergeDNSLists mismatch: %v", merged)
+	}
+}
+
+func TestVerboseLogsAndAutoScrollPersistence(t *testing.T) {
+	setupTempAppData(t)
+	defer core.SetVerboseLogging(false)
+
+	svc := NewSettingsService()
+	initial := svc.GetSettings()
+	if initial.VerboseLogs {
+		t.Fatal("VerboseLogs must be false by default")
+	}
+	if !initial.LogsAutoScroll {
+		t.Fatal("LogsAutoScroll must be true by default")
+	}
+	if core.IsVerboseLogging() {
+		t.Fatal("core verbose logging should be false on default load")
+	}
+
+	// Legacy settings JSON without logsAutoScroll must still default LogsAutoScroll=true
+	legacy, err := strictDecodeSettingsBytes([]byte(`{"theme":"dark","language":"en"}`))
+	if err != nil {
+		t.Fatalf("strictDecodeSettingsBytes failed: %v", err)
+	}
+	if !legacy.LogsAutoScroll || legacy.VerboseLogs {
+		t.Fatalf("unexpected legacy defaults: logsAutoScroll=%v verboseLogs=%v", legacy.LogsAutoScroll, legacy.VerboseLogs)
+	}
+
+	// Update log preferences and confirm persistence across fresh service instance
+	if _, err := svc.SetLogPreferences(true, false); err != nil {
+		t.Fatalf("SetLogPreferences failed: %v", err)
+	}
+	if !core.IsVerboseLogging() {
+		t.Fatal("expected core.IsVerboseLogging() to flip true immediately")
+	}
+
+	svc2 := NewSettingsService()
+	reloaded := svc2.GetSettings()
+	if !reloaded.VerboseLogs || reloaded.LogsAutoScroll {
+		t.Fatalf("expected persisted verboseLogs=true, logsAutoScroll=false, got %+v", reloaded)
+	}
+
+	// TunnelService.AppendLog upgrades INFO messages with [DEBUG] prefix cleanly to DEBUG
+	tun := NewTunnelService(svc2, nil, nil)
+	tun.AppendLog("INFO", "[DEBUG] [DNS] test failure detail")
+	logs := tun.GetLogs()
+	if len(logs) == 0 || logs[len(logs)-1].Level != "DEBUG" {
+		t.Fatalf("expected DEBUG level for [DEBUG] message, got %+v", logs)
+	}
+
+	// Reset restores VerboseLogs=false and LogsAutoScroll=true
+	reset, err := svc2.ResetSettings()
+	if err != nil {
+		t.Fatalf("ResetSettings failed: %v", err)
+	}
+	if reset.VerboseLogs || !reset.LogsAutoScroll || core.IsVerboseLogging() {
+		t.Fatalf("unexpected state after ResetSettings: %+v coreVerbose=%v", reset, core.IsVerboseLogging())
 	}
 }

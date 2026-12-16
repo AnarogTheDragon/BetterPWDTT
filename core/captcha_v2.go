@@ -659,6 +659,7 @@ func (s *captchaV2Session) doRaw(
 
 	resp, err := s.client.Do(req)
 	if err != nil {
+		DebugLogf("[HTTP/Captcha] %s %s transport error: %v", method, safeURLForLog(endpoint), err)
 		return nil, err
 	}
 	defer func() {
@@ -666,7 +667,13 @@ func (s *captchaV2Session) doRaw(
 			log.Printf("[КАПЧА] v2: ошибка закрытия ответа: %v", closeErr)
 		}
 	}()
-	return io.ReadAll(resp.Body)
+	raw, readErr := io.ReadAll(resp.Body)
+	if readErr != nil {
+		DebugLogf("[HTTP/Captcha] %s %s HTTP %d read error: %v", method, safeURLForLog(endpoint), resp.StatusCode, readErr)
+		return nil, readErr
+	}
+	DebugLogf("[HTTP/Captcha] %s %s -> HTTP %d (%d bytes)", method, safeURLForLog(endpoint), resp.StatusCode, len(raw))
+	return raw, nil
 }
 
 func captchaV2EncodeForm(values [][2]string) string {

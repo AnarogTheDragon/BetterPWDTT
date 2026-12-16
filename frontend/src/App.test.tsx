@@ -126,6 +126,8 @@ describe("App English default, explanations & settings validation", () => {
           startMinimized: false,
           autoStart: false,
           autoConnect: false,
+          verboseLogs: false,
+          logsAutoScroll: true,
           activeProfileId: "p-de",
           activeGroupId: "sub-1",
           mode: "vpn",
@@ -240,5 +242,77 @@ describe("App English default, explanations & settings validation", () => {
       screen.getByRole("button", { name: /Unbind this PC from server slot/i }),
     ).toBeInTheDocument();
     spy.mockRestore();
+  });
+
+  it("remembers verbose debug logging and auto-scroll state across tabs and persists via backend", async () => {
+    const prefSpy = vi.spyOn(api.settings, "SetLogPreferences").mockResolvedValue({
+      ...({
+        theme: "dark",
+        language: "en",
+        minimizeToTray: true,
+        startMinimized: false,
+        autoStart: false,
+        autoConnect: false,
+        verboseLogs: true,
+        logsAutoScroll: false,
+        activeProfileId: "",
+        activeGroupId: "default",
+        mode: "vpn",
+        noDtls: false,
+        obfsMode: "audio",
+        turnTransport: "udp",
+        turnHosts: "",
+        turnPort: "",
+        vkAuthMode: "teams",
+        vkAnonPath: "vkcalls",
+        captchaMode: "auto",
+        workers: 1,
+        accountPerHash: 2,
+        goDns: "yandex",
+        dnsFallback: ["77.88.8.8", "1.1.1.1"],
+        customDns: "",
+        socksAddr: "127.0.0.1:1080",
+        socksAuth: false,
+        socksUser: "",
+        socksPass: "",
+        setSystemProxy: false,
+        diagAuto: true,
+        defaultDirectPort: 56003,
+        defaultRawPort: 56004,
+        bypassMode: "all",
+        bypassRules: "",
+        updateCheckEnabled: false,
+        updateRepo: "AnarogTheDragon/BetterPWDTT",
+        lastUpdateCheckAt: 0,
+      } as const),
+    });
+
+    render(<App />);
+    fireEvent.click(screen.getByRole("button", { name: "Logs" }));
+
+    expect(screen.getByRole("button", { name: "DEBUG" })).toBeInTheDocument();
+    const autoScrollCb = screen.getByLabelText("Auto-scroll") as HTMLInputElement;
+    const verboseCb = screen.getByLabelText("Verbose debug logs") as HTMLInputElement;
+    expect(autoScrollCb.checked).toBe(true);
+    expect(verboseCb.checked).toBe(false);
+
+    fireEvent.click(autoScrollCb);
+    expect(prefSpy).toHaveBeenCalledWith(false, false);
+
+    fireEvent.click(verboseCb);
+    expect(prefSpy).toHaveBeenLastCalledWith(true, false);
+
+    // Switch away to Settings and verify Settings reflects the remembered state, then switch back to Logs
+    fireEvent.click(screen.getByRole("button", { name: "Settings" }));
+    const settingsVerbose = screen.getByLabelText(/Enable verbose debug logging/i) as HTMLInputElement;
+    const settingsAutoScroll = screen.getByLabelText(/Remember auto-scroll in Logs/i) as HTMLInputElement;
+    expect(settingsVerbose.checked).toBe(true);
+    expect(settingsAutoScroll.checked).toBe(false);
+
+    fireEvent.click(screen.getByRole("button", { name: "Logs" }));
+    expect((screen.getByLabelText("Auto-scroll") as HTMLInputElement).checked).toBe(false);
+    expect((screen.getByLabelText("Verbose debug logs") as HTMLInputElement).checked).toBe(true);
+
+    prefSpy.mockRestore();
   });
 });

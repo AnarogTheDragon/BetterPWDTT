@@ -11,15 +11,25 @@ import { Lang, useT } from "../lib/i18n";
 interface LogsPageProps {
   lang: Lang;
   logs: LogEntry[];
+  verboseLogs: boolean;
+  autoScroll: boolean;
+  onUpdateLogPrefs: (verboseLogs: boolean, autoScroll: boolean) => Promise<void>;
   onClearLogs: () => Promise<void>;
   onToast: (msg: string) => void;
 }
 
-export function LogsPage({ lang, logs, onClearLogs, onToast }: LogsPageProps) {
+export function LogsPage({
+  lang,
+  logs,
+  verboseLogs,
+  autoScroll,
+  onUpdateLogPrefs,
+  onClearLogs,
+  onToast,
+}: LogsPageProps) {
   const t = useT(lang);
   const [filterText, setFilterText] = useState("");
   const [levelFilter, setLevelFilter] = useState("ALL");
-  const [autoScroll, setAutoScroll] = useState(true);
   const boxRef = useRef<HTMLDivElement>(null);
 
   const visibleLogs = useMemo(() => {
@@ -94,7 +104,7 @@ export function LogsPage({ lang, logs, onClearLogs, onToast }: LogsPageProps) {
           }}
         >
           <div className="row-actions">
-            {["ALL", "INFO", "WARN", "ERROR"].map((lvl) => (
+            {["ALL", "DEBUG", "INFO", "WARN", "ERROR"].map((lvl) => (
               <button
                 key={lvl}
                 type="button"
@@ -108,9 +118,25 @@ export function LogsPage({ lang, logs, onClearLogs, onToast }: LogsPageProps) {
               <input
                 type="checkbox"
                 checked={autoScroll}
-                onChange={(e) => setAutoScroll(e.target.checked)}
+                onChange={(e) => {
+                  void onUpdateLogPrefs(verboseLogs, e.target.checked);
+                }}
               />
               <span>{t("autoScrollLabel")}</span>
+            </label>
+            <label
+              className="checkbox-row"
+              style={{ marginInlineStart: 6 }}
+              title={t("verboseLogsHint")}
+            >
+              <input
+                type="checkbox"
+                checked={verboseLogs}
+                onChange={(e) => {
+                  void onUpdateLogPrefs(e.target.checked, autoScroll);
+                }}
+              />
+              <span>{t("verboseLogsShortLabel")}</span>
             </label>
           </div>
 

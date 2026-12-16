@@ -113,12 +113,14 @@ const dtlsHandshakeTimeout = 20 * time.Second
 // (по умолчанию в pion 1 с).
 const dtlsFlightInterval = 500 * time.Millisecond
 
-// NullLoggerFactory подавляет логи pion
+// NullLoggerFactory подавляет шум pion в обычном режиме, а при VerboseLogs шлёт Warn/Error в DEBUG.
 type NullLoggerFactory struct{}
 
-func (n *NullLoggerFactory) NewLogger(_ string) logging.LeveledLogger { return &NullLogger{} }
+func (n *NullLoggerFactory) NewLogger(scope string) logging.LeveledLogger {
+	return &NullLogger{scope: scope}
+}
 
-type NullLogger struct{}
+type NullLogger struct{ scope string }
 
 func (n *NullLogger) Trace(_ string)                    {}
 func (n *NullLogger) Tracef(_ string, _ ...interface{}) {}
@@ -126,10 +128,18 @@ func (n *NullLogger) Debug(_ string)                    {}
 func (n *NullLogger) Debugf(_ string, _ ...interface{}) {}
 func (n *NullLogger) Info(_ string)                     {}
 func (n *NullLogger) Infof(_ string, _ ...interface{})  {}
-func (n *NullLogger) Warn(_ string)                     {}
-func (n *NullLogger) Warnf(_ string, _ ...interface{})  {}
-func (n *NullLogger) Error(_ string)                    {}
-func (n *NullLogger) Errorf(_ string, _ ...interface{}) {}
+func (n *NullLogger) Warn(msg string) {
+	DebugLogf("[PION/%s] WARN: %s", n.scope, msg)
+}
+func (n *NullLogger) Warnf(format string, args ...interface{}) {
+	DebugLogf("[PION/%s] WARN: "+format, append([]interface{}{n.scope}, args...)...)
+}
+func (n *NullLogger) Error(msg string) {
+	DebugLogf("[PION/%s] ERROR: %s", n.scope, msg)
+}
+func (n *NullLogger) Errorf(format string, args ...interface{}) {
+	DebugLogf("[PION/%s] ERROR: "+format, append([]interface{}{n.scope}, args...)...)
+}
 
 func RunSession(
 	ctx context.Context,
@@ -193,6 +203,7 @@ func RunSession(
 	defer tc.Close()
 
 	if err = tc.Listen(); err != nil {
+		DebugLogf("[SESSION #%d] TURN Listen on %s (%s) failed: %v", sessionID, turnAddr, target.Transport, err)
 		return false, fmt.Errorf("TURN Listen: %w", err)
 	}
 
@@ -214,6 +225,7 @@ func RunSession(
 
 	relay, err := tc.Allocate()
 	if err != nil {
+		DebugLogf("[SESSION #%d] TURN Allocate on %s (%s) failed: %v", sessionID, turnAddr, target.Transport, err)
 		if isAuthError(err) {
 			handleAuthError(creds.CacheStreamID)
 		}
@@ -313,6 +325,9 @@ func RunSession(
 			for {
 				n, _, readErr := relay.ReadFrom(buf)
 				if readErr != nil {
+					if sessCtx.Err() == nil {
+						DebugLogf("[SESSION #%d] relay.ReadFrom error (%s): %v", sessionID, relay.LocalAddr(), readErr)
+					}
 					return
 				}
 				payload := buf[:n]
@@ -341,6 +356,9 @@ func RunSession(
 					log.Printf("[СЕССИЯ #%d] Первый пакет от relay %s (%d байт)", sessionID, relay.LocalAddr(), len(payload))
 				}
 				if _, writeErr := pipeA.WriteTo(payload, peer); writeErr != nil {
+					if sessCtx.Err() == nil {
+						DebugLogf("[SESSION #%d] pipeA.WriteTo %s failed: %v", sessionID, peer, writeErr)
+					}
 					return
 				}
 			}
@@ -354,6 +372,9 @@ func RunSession(
 			for {
 				n, _, readErr := pipeA.ReadFrom(b)
 				if readErr != nil {
+					if sessCtx.Err() == nil {
+						DebugLogf("[SESSION #%d] pipeA.ReadFrom failed: %v", sessionID, readErr)
+					}
 					return
 				}
 				out := b[:n]
@@ -371,6 +392,9 @@ func RunSession(
 					log.Printf("[СЕССИЯ #%d] Первый пакет в relay %s (%d байт)", sessionID, relay.LocalAddr(), len(out))
 				}
 				if _, writeErr := relay.WriteTo(out, peer); writeErr != nil {
+					if sessCtx.Err() == nil {
+						DebugLogf("[SESSION #%d] relay.WriteTo %s failed: %v", sessionID, peer, writeErr)
+					}
 					return
 				}
 			}
@@ -414,6 +438,7 @@ func RunSession(
 
 		if err != nil {
 			dtlsConn.Close()
+			DebugLogf("[SESSION #%d] DTLS handshake %s via %s failed: %v", sessionID, peer, turnAddr, err)
 			if useWrap {
 				errStr := strings.ToLower(err.Error())
 				if strings.Contains(errStr, "deadline") || strings.Contains(errStr, "timeout") {
@@ -696,9 +721,11 @@ func RunSession(
 	log.Printf("[СЕССИЯ #%d] Завершена", sessionID)
 	select {
 	case sessionErr := <-sessionErrCh:
+		DebugLogf("[SESSION #%d] exiting with error: %v", sessionID, sessionErr)
 		return configDelivered, sessionErr
 	default:
 	}
+	DebugLogf("[SESSION #%d] exited cleanly (ctxErr=%v)", sessionID, ctx.Err())
 	return configDelivered, nil
 }
 

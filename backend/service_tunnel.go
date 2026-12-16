@@ -42,7 +42,7 @@ type LogEntry struct {
 	Message string `json:"message"`
 }
 
-const maxLogEntries = 1000
+const maxLogEntries = 2000
 
 // TunnelService manages core.Core, Windows Wintun/routes, system SOCKS proxy, logs, and stats.
 type TunnelService struct {
@@ -78,6 +78,12 @@ func NewTunnelService(settings *SettingsService, profiles *ProfilesService, auth
 
 func (s *TunnelService) ServiceStartup(_ context.Context, _ application.ServiceOptions) error {
 	_, _ = EnsureAppDirs()
+	core.SetDebugLogSink(func(msg string) {
+		s.AppendLog("DEBUG", msg)
+	})
+	if s.settings != nil {
+		core.SetVerboseLogging(s.settings.GetSettings().VerboseLogs)
+	}
 	CleanupStaleRoutes(func(msg string) {
 		s.AppendLog("INFO", msg)
 	})
@@ -103,6 +109,9 @@ func (s *TunnelService) AppendLog(level, msg string) {
 	msg = strings.TrimSpace(msg)
 	if msg == "" {
 		return
+	}
+	if level == "INFO" && strings.HasPrefix(strings.ToLower(msg), "[debug]") {
+		level = "DEBUG"
 	}
 	entry := LogEntry{
 		Time:    time.Now().Format("15:04:05.000"),
@@ -149,6 +158,7 @@ func (s *TunnelService) Connect(profileID string) error {
 		return errors.New("services not initialized")
 	}
 	st := s.settings.GetSettings()
+	core.SetVerboseLogging(st.VerboseLogs)
 	if strings.TrimSpace(profileID) == "" {
 		profileID = st.ActiveProfileID
 	}
@@ -213,6 +223,8 @@ func (s *TunnelService) Connect(profileID string) error {
 	}
 	s.mu.Unlock()
 	emitEvent("tunnel:state", s.GetStatus())
+	core.DebugLogf("[TUN] connect profile=%s mode=%s peer=%s obfs=%s noDTLS=%v turnTransport=%s goDns=%s customDns=%q socksAddr=%s bypass=%s workers=%d",
+		p.ID, mode, peerAddr, obfs, noDTLS, st.TurnTransport, st.GoDNS, st.CustomDNS, st.SocksAddr, st.BypassMode, workers)
 
 	dnsFallback := effectiveDNSFallback(st.DNSFallback)
 

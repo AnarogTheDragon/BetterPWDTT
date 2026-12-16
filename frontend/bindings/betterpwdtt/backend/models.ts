@@ -253,6 +253,16 @@ export interface Settings {
      * connect last active profile on startup
      */
     "autoConnect": boolean;
+
+    /**
+     * opt-in heavy debug logs (DNS, HTTP, ports, workers, OS)
+     */
+    "verboseLogs": boolean;
+
+    /**
+     * remember Logs viewer auto-scroll toggle
+     */
+    "logsAutoScroll": boolean;
     "activeProfileId": string;
     "activeGroupId": string;
 
