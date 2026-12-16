@@ -94,6 +94,16 @@ Set-Location server; go test -v ./...
 Set-Location frontend; npm ci; npm run lint; npm test; npm run build
 ```
 
+Or run the bundled helper scripts from the repo root:
+
+```powershell
+# Run server, backend, frontend checks and build bin\BetterPWDTT.exe (-Core also runs full VK/TURN core suite)
+.\scripts\verify.ps1 -Build
+
+# Bump version across project manifests, verify+build, commit, tag, push & publish a GitHub Release
+.\scripts\release.ps1 -Version 2.0.1
+```
+
 ---
 
 ## Acknowledgements
