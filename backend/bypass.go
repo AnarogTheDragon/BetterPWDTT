@@ -10,6 +10,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"betterpwdtt/core"
 )
 
 const (
@@ -234,8 +236,7 @@ func resolveHostsIPv4(ctx context.Context, hosts []string, dnsServers []string) 
 		resolvers = append(resolvers, &net.Resolver{
 			PreferGo: true,
 			Dial: func(dctx context.Context, network, _ string) (net.Conn, error) {
-				d := net.Dialer{Timeout: 2500 * time.Millisecond}
-				return d.DialContext(dctx, "udp", target)
+				return core.DialDNSContext(dctx, "udp", target, 2500*time.Millisecond, nil)
 			},
 		})
 	}

@@ -14,7 +14,7 @@ import (
 
 func goDNSIsDoH(arg string) bool {
 	arg = strings.ToLower(strings.TrimSpace(arg))
-	return strings.HasPrefix(arg, "doh:") || strings.HasPrefix(arg, "doh-")
+	return strings.HasPrefix(arg, "doh:") || strings.HasPrefix(arg, "doh-") || strings.HasPrefix(arg, "https://")
 }
 
 func goDoHEndpointsForPreset(preset string) []string {
@@ -29,6 +29,16 @@ func goDoHEndpointsForPreset(preset string) []string {
 			"https://8.8.8.8/dns-query",
 			"https://dns.google/dns-query",
 		}
+	case "doh-adguard":
+		return []string{
+			"https://94.140.14.14/dns-query",
+			"https://dns.adguard-dns.com/dns-query",
+		}
+	case "doh-quad9":
+		return []string{
+			"https://9.9.9.9/dns-query",
+			"https://dns.quad9.net/dns-query",
+		}
 	default:
 		return []string{
 			"https://77.88.8.8/dns-query",
@@ -39,10 +49,14 @@ func goDoHEndpointsForPreset(preset string) []string {
 
 func goDoHEndpointsForArg(arg string) []string {
 	arg = strings.TrimSpace(arg)
-	if strings.HasPrefix(arg, "doh:") {
-		raw := strings.TrimPrefix(arg, "doh:")
+	low := strings.ToLower(arg)
+	if strings.HasPrefix(low, "doh:") || strings.HasPrefix(low, "https://") {
+		raw := arg
+		if strings.HasPrefix(low, "doh:") {
+			raw = arg[4:]
+		}
 		var out []string
-		for _, part := range strings.Split(raw, ",") {
+		for _, part := range strings.FieldsFunc(raw, func(r rune) bool { return r == ',' || r == ' ' || r == '\t' }) {
 			part = strings.TrimSpace(part)
 			if part == "" {
 				continue
@@ -97,6 +111,10 @@ func dohHostHeader(endpoint string) string {
 		return "dns.google"
 	case "77.88.8.8", "77.88.8.1":
 		return "common.dot.dns.yandex.net"
+	case "94.140.14.14", "94.140.15.15":
+		return "dns.adguard-dns.com"
+	case "9.9.9.9", "149.112.112.112":
+		return "dns.quad9.net"
 	default:
 		return ""
 	}
@@ -117,18 +135,14 @@ func dohEndpointLabel(endpoint string) string {
 	return host
 }
 
-func newDoHBootstrapDialer() *net.Dialer {
-	return &net.Dialer{
-		Timeout:   5 * time.Second,
-		KeepAlive: 30 * time.Second,
-		Resolver: &net.Resolver{
-			PreferGo: false, // системный DNS, не DoH — иначе рекурсия
-		},
+func newDoHBootstrapResolver() *net.Resolver {
+	return &net.Resolver{
+		PreferGo: false, // системный DNS, не DoH — иначе рекурсия
 	}
 }
 
 func newDoHHTTPClient() *http.Client {
-	bootstrap := newDoHBootstrapDialer()
+	bootstrapResolver := newDoHBootstrapResolver()
 	transport := &http2.Transport{
 		DialTLSContext: func(ctx context.Context, network, addr string, cfg *tls.Config) (net.Conn, error) {
 			host, _, err := net.SplitHostPort(addr)
@@ -145,7 +159,7 @@ func newDoHHTTPClient() *http.Client {
 				cfg = cfg.Clone()
 			}
 			cfg.ServerName = serverName
-			conn, err := bootstrap.DialContext(ctx, network, addr)
+			conn, err := DialDNSContext(ctx, network, addr, 5*time.Second, bootstrapResolver)
 			if err != nil {
 				return nil, err
 			}

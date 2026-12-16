@@ -257,6 +257,27 @@ func DiscoverWindowsDNSAndGateway() (gateway string, dnsServers []string) {
 	return gateway, dnsServers
 }
 
+func mergeDNSLists(primary, secondary []string) []string {
+	seen := map[string]bool{}
+	out := make([]string, 0, len(primary)+len(secondary))
+	for _, list := range [][]string{primary, secondary} {
+		for _, item := range list {
+			s := strings.TrimSpace(item)
+			if s == "" || seen[s] {
+				continue
+			}
+			seen[s] = true
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
+func effectiveDNSFallback(configured []string) []string {
+	_, physDNS := DiscoverWindowsDNSAndGateway()
+	return mergeDNSLists(physDNS, configured)
+}
+
 func sockaddrToIPv4(sa *syscall.RawSockaddrAny) string {
 	if sa == nil || sa.Addr.Family != windows.AF_INET {
 		return ""

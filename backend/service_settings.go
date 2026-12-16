@@ -168,12 +168,18 @@ func bootGuardPath() string {
 }
 
 var allowedGoDNSPresets = map[string]bool{
-	"yandex":     true,
-	"cloudflare": true,
-	"google":     true,
-	"adguard":    true,
-	"quad9":      true,
-	"system":     true,
+	"operator":       true,
+	"system":         true,
+	"yandex":         true,
+	"cloudflare":     true,
+	"google":         true,
+	"adguard":        true,
+	"quad9":          true,
+	"doh-yandex":     true,
+	"doh-cloudflare": true,
+	"doh-google":     true,
+	"doh-adguard":    true,
+	"doh-quad9":      true,
 }
 
 func containsControlChars(s string) bool {
@@ -202,17 +208,54 @@ func isValidHostPort(addr string) bool {
 	return err == nil && port >= 1 && port <= 65535
 }
 
+func isValidHTTPSDoHURL(raw string) bool {
+	s := strings.TrimSpace(raw)
+	if !strings.HasPrefix(strings.ToLower(s), "https://") {
+		return false
+	}
+	u, err := url.Parse(s)
+	return err == nil && u.Hostname() != ""
+}
+
 func isValidGoDNSValue(val string) bool {
 	v := strings.TrimSpace(val)
 	if v == "" || containsControlChars(v) {
 		return false
 	}
-	if allowedGoDNSPresets[strings.ToLower(v)] {
+	low := strings.ToLower(v)
+	if allowedGoDNSPresets[low] {
 		return true
 	}
-	if strings.HasPrefix(strings.ToLower(v), "https://") {
-		u, err := url.Parse(v)
-		return err == nil && u.Hostname() != ""
+	if strings.HasPrefix(low, "custom:") {
+		rest := strings.TrimSpace(v[7:])
+		if rest == "" {
+			return false
+		}
+		count := 0
+		for _, tok := range strings.FieldsFunc(rest, func(r rune) bool { return r == ',' || r == ' ' || r == '\t' || r == ';' }) {
+			if !isValidDNSEntry(tok) {
+				return false
+			}
+			count++
+		}
+		return count > 0
+	}
+	if strings.HasPrefix(low, "doh:") {
+		rest := strings.TrimSpace(v[4:])
+		if rest == "" {
+			return false
+		}
+		count := 0
+		for _, tok := range strings.FieldsFunc(rest, func(r rune) bool { return r == ',' || r == ' ' || r == '\t' }) {
+			if !isValidHTTPSDoHURL(tok) {
+				return false
+			}
+			count++
+		}
+		return count > 0
+	}
+	if strings.HasPrefix(low, "https://") {
+		return isValidHTTPSDoHURL(v)
 	}
 	if ip := net.ParseIP(v); ip != nil {
 		return true

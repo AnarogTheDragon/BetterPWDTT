@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/binary"
 	"net"
+	"net/netip"
 	"reflect"
 	"sync/atomic"
 	"testing"
@@ -245,6 +246,31 @@ func TestBuildDNSUpstreams(t *testing.T) {
 	if ups := buildDNSUpstreams("yandex", nil); len(ups) != 2 {
 		t.Fatalf("no network DNS: only the preset; got %+v", ups)
 	}
+
+	// AdGuard & Quad9 UDP presets
+	if ups := buildDNSUpstreams("adguard", nil); len(ups) != 2 || ups[0].addr != "94.140.14.14:53" || ups[1].addr != "94.140.15.15:53" {
+		t.Fatalf("adguard preset mismatch: %+v", ups)
+	}
+	if ups := buildDNSUpstreams("quad9", nil); len(ups) != 2 || ups[0].addr != "9.9.9.9:53" || ups[1].addr != "149.112.112.112:53" {
+		t.Fatalf("quad9 preset mismatch: %+v", ups)
+	}
+
+	// AdGuard & Quad9 DoH presets + bare https URL + bare custom IP + system alias + bare network fallback IPs
+	if ups := buildDNSUpstreams("doh-adguard", nil); len(ups) != 2 || ups[0].kind != "doh" || ups[0].addr != "https://94.140.14.14/dns-query" {
+		t.Fatalf("doh-adguard mismatch: %+v", ups)
+	}
+	if ups := buildDNSUpstreams("doh-quad9", nil); len(ups) != 2 || ups[0].kind != "doh" || ups[0].addr != "https://9.9.9.9/dns-query" {
+		t.Fatalf("doh-quad9 mismatch: %+v", ups)
+	}
+	if ups := buildDNSUpstreams("https://custom.dns.example/query", nil); len(ups) != 1 || ups[0].kind != "doh" || ups[0].addr != "https://custom.dns.example/query" {
+		t.Fatalf("bare https DoH URL mismatch: %+v", ups)
+	}
+	if ups := buildDNSUpstreams("1.2.3.4", []string{"77.88.8.8"}); len(ups) != 2 || ups[0].addr != "1.2.3.4:53" || ups[1].addr != "77.88.8.8:53" || !ups[1].backup {
+		t.Fatalf("bare UDP IP + bare fallback normalization mismatch: %+v", ups)
+	}
+	if ups := buildDNSUpstreams("system", []string{"10.0.0.1"}); len(ups) < 2 || !ups[0].network || ups[0].addr != "10.0.0.1:53" {
+		t.Fatalf("system alias mismatch: %+v", ups)
+	}
 }
 
 func TestValidateDNSReply(t *testing.T) {
@@ -262,5 +288,30 @@ func TestValidateDNSReply(t *testing.T) {
 	nx[3] = 0x83 // NXDOMAIN — нормальный ответ
 	if err := validateDNSReply(q, nx); err != nil {
 		t.Fatalf("NXDOMAIN must be accepted: %v", err)
+	}
+}
+
+func TestResolveSocksWGDNSOverride(t *testing.T) {
+	srv := []netip.Addr{netip.MustParseAddr("8.8.8.8")}
+	if got := resolveSocksWGDNS(srv, ""); len(got) != 1 || got[0].String() != "8.8.8.8" {
+		t.Fatalf("expected server DNS preserved when custom blank, got %v", got)
+	}
+	if got := resolveSocksWGDNS(srv, "9.9.9.9, 149.112.112.112"); len(got) != 2 || got[0].String() != "9.9.9.9" || got[1].String() != "149.112.112.112" {
+		t.Fatalf("expected custom DNS override, got %v", got)
+	}
+	if got := resolveSocksWGDNS(nil, "not-an-ip"); len(got) != 1 || got[0].String() != "1.1.1.1" {
+		t.Fatalf("expected 1.1.1.1 fallback when custom invalid and server empty, got %v", got)
+	}
+}
+
+func TestDialDNSContextLoopbackUDP(t *testing.T) {
+	srv := startFakeDNS(t, "answer", "93.184.216.34")
+	q := dnsQueryA(0x1357, "vk.ru")
+	resp, err := udpDNSExchange(context.Background(), srv.addr(), q)
+	if err != nil {
+		t.Fatalf("udpDNSExchange to loopback failed: %v", err)
+	}
+	if err := validateDNSReply(q, resp); err != nil {
+		t.Fatalf("invalid loopback DNS reply: %v", err)
 	}
 }

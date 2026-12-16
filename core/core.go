@@ -35,6 +35,7 @@ type Config struct {
 	CaptchaMode    string // "auto" | "rjs" | "wv"
 	GoDNS          string
 	DNSFallback    []string
+	TunnelDNS      string
 	TeamsCachePath string
 	ProfileDir     string
 	DiagKey        string
@@ -420,7 +421,7 @@ func (c *Core) runMain(
 			}
 			finalConf := patchMTU(rawConf)
 			if c.cfg.Mode == "socks" {
-				dev, tnet, err := startUserspaceWireGuard(finalConf)
+				dev, tnet, err := startUserspaceWireGuard(finalConf, c.cfg.TunnelDNS)
 				if err != nil {
 					c.emit(Event{Type: EventError, Message: fmt.Sprintf("SOCKS WireGuard failed: %v", err)})
 					c.cancel()
@@ -589,6 +590,7 @@ type PingConfig struct {
 	VkAnonPath     string
 	GoDNS          string
 	DNSFallback    []string
+	TunnelDNS      string
 	TeamsCachePath string
 	ProfileDir     string
 }
@@ -764,6 +766,7 @@ type DiagRunConfig struct {
 	VkAnonPath     string
 	GoDNS          string
 	DNSFallback    []string
+	TunnelDNS      string
 	TeamsCachePath string
 	ProfileDir     string
 	DiagKey        string
@@ -889,6 +892,25 @@ func RunDiagnostics(ctx context.Context, cfg DiagRunConfig, onEvent func(DiagEve
 
 	runDiagnostics(ctx, dcfg, "manual")
 	return lastVerdict
+}
+
+// DescribeGoDNS returns the human-readable provider label and formatted upstream summary.
+func DescribeGoDNS(goDNSArg string, fallback []string) (label string, upstreams []string) {
+	if strings.TrimSpace(goDNSArg) == "" {
+		goDNSArg = "yandex"
+	}
+	ups := buildDNSUpstreams(goDNSArg, fallback)
+	out := make([]string, 0, len(ups))
+	for _, u := range ups {
+		if u.backup {
+			continue
+		}
+		out = append(out, u.String())
+	}
+	if len(out) == 0 && len(ups) > 0 {
+		out = append(out, ups[0].String())
+	}
+	return goDNSLabel(goDNSArg), out
 }
 
 // ProbeGoDNS configures the Go resolver with the given preset/URL and resolves login.vk.ru.

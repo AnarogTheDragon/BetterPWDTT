@@ -182,8 +182,7 @@ func (c *dnsChain) exchange(ctx context.Context, u dnsUpstream, query []byte) ([
 }
 
 func udpDNSExchange(ctx context.Context, addr string, query []byte) ([]byte, error) {
-	d := net.Dialer{Timeout: dnsUDPTimeout}
-	conn, err := d.DialContext(ctx, "udp", addr)
+	conn, err := DialDNSContext(ctx, "udp", addr, dnsUDPTimeout, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -210,8 +209,7 @@ func udpDNSExchange(ctx context.Context, addr string, query []byte) ([]byte, err
 }
 
 func tcpDNSExchange(ctx context.Context, addr string, query []byte) ([]byte, error) {
-	d := net.Dialer{Timeout: dnsTCPTimeout}
-	conn, err := d.DialContext(ctx, "tcp", addr)
+	conn, err := DialDNSContext(ctx, "tcp", addr, dnsTCPTimeout, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -364,20 +362,21 @@ func buildDNSUpstreams(arg string, network []string) []dnsUpstream {
 			ups = append(ups, dnsUpstream{kind: kind, addr: a, network: isNetwork, backup: backup})
 		}
 	}
+	normNetwork := parseDNSFallback(strings.Join(network, ","))
 	arg = strings.TrimSpace(arg)
 	switch {
-	case strings.EqualFold(arg, "operator"):
+	case strings.EqualFold(arg, "operator") || strings.EqualFold(arg, "system"):
 		// DNS сети — основной, Яндекс — запасной. Если сеть не сообщила
 		// адреса, Яндекс становится основным.
-		add("udp", network, true, false)
-		add("udp", goDNSServersForPreset("yandex"), false, len(network) > 0)
+		add("udp", normNetwork, true, false)
+		add("udp", goDNSServersForPreset("yandex"), false, len(normNetwork) > 0)
 		return ups
 	case goDNSIsDoH(arg):
 		add("doh", goDoHEndpointsForArg(arg), false, false)
 	default:
 		add("udp", goDNSServersForArg(arg), false, false)
 	}
-	add("udp", network, true, true)
+	add("udp", normNetwork, true, true)
 	return ups
 }
 

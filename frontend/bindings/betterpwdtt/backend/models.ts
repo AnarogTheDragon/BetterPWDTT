@@ -51,6 +51,8 @@ export interface BypassBuildResult {
 export interface DNSProbeResult {
     "target": string;
     "goDns": string;
+    "label"?: string;
+    "upstreams"?: string[] | null;
     "addrs": string[] | null;
     "durationMs": number;
     "error"?: string;

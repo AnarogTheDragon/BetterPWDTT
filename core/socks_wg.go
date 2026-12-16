@@ -84,17 +84,11 @@ func parseWgQuick(conf string) (*wgQuickConfig, error) {
 					cfg.addresses = append(cfg.addresses, prefix.Addr())
 				}
 			case "dns":
-				for _, part := range strings.Split(val, ",") {
-					part = strings.TrimSpace(part)
-					if part == "" {
-						continue
-					}
-					addr, err := netip.ParseAddr(part)
-					if err != nil {
-						return nil, fmt.Errorf("DNS %q: %w", part, err)
-					}
-					cfg.dns = append(cfg.dns, addr)
+				parsedDNS, err := parseWgDNSList(val)
+				if err != nil {
+					return nil, err
 				}
+				cfg.dns = append(cfg.dns, parsedDNS...)
 			case "mtu":
 				mtu, err := strconv.Atoi(val)
 				if err != nil || mtu < 576 {
@@ -158,12 +152,39 @@ func (c *wgQuickConfig) ipcRequest() string {
 	return b.String()
 }
 
+func parseWgDNSList(csv string) ([]netip.Addr, error) {
+	var out []netip.Addr
+	for _, part := range strings.Split(csv, ",") {
+		part = strings.TrimSpace(part)
+		if part == "" {
+			continue
+		}
+		addr, err := netip.ParseAddr(part)
+		if err != nil {
+			return nil, fmt.Errorf("DNS %q: %w", part, err)
+		}
+		out = append(out, addr)
+	}
+	return out, nil
+}
+
+func resolveSocksWGDNS(serverDNS []netip.Addr, customDNSCSV string) []netip.Addr {
+	if custom, err := parseWgDNSList(customDNSCSV); err == nil && len(custom) > 0 {
+		return custom
+	}
+	if len(serverDNS) > 0 {
+		return serverDNS
+	}
+	return []netip.Addr{netip.MustParseAddr("1.1.1.1")}
+}
+
 // startUserspaceWireGuard поднимает WG через netstack (без VpnService / kernel TUN).
-func startUserspaceWireGuard(conf string) (*device.Device, *netstack.Net, error) {
+func startUserspaceWireGuard(conf, customDNS string) (*device.Device, *netstack.Net, error) {
 	cfg, err := parseWgQuick(conf)
 	if err != nil {
 		return nil, nil, err
 	}
+	cfg.dns = resolveSocksWGDNS(cfg.dns, customDNS)
 	tunDev, tnet, err := netstack.CreateNetTUN(cfg.addresses, cfg.dns, cfg.mtu)
 	if err != nil {
 		return nil, nil, fmt.Errorf("CreateNetTUN: %w", err)
@@ -177,6 +198,6 @@ func startUserspaceWireGuard(conf string) (*device.Device, *netstack.Net, error)
 		dev.Close()
 		return nil, nil, fmt.Errorf("Up: %w", err)
 	}
-	log.Printf("[SOCKS] WireGuard поднят: адрес %v, сервер %s", cfg.addresses, cfg.endpoint)
+	log.Printf("[SOCKS] WireGuard поднят: адрес %v, DNS %v, сервер %s", cfg.addresses, cfg.dns, cfg.endpoint)
 	return dev, tnet, nil
 }

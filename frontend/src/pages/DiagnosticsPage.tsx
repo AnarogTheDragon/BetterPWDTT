@@ -15,6 +15,10 @@ import {
   Profile,
   Settings,
 } from "../lib/api";
+import {
+  DNS_PROVIDER_OPTIONS,
+  formatDnsProviderOption,
+} from "../lib/dnsPresets";
 import { Lang, useT } from "../lib/i18n";
 
 interface DiagnosticsPageProps {
@@ -354,12 +358,16 @@ export function DiagnosticsPage({
                 onChange={(e) => setDnsTarget(e.target.value)}
               />
               <datalist id="dns-presets-list">
-                <option value="yandex" />
-                <option value="cloudflare" />
-                <option value="google" />
-                <option value="adguard" />
-                <option value="quad9" />
-                <option value="system" />
+                {DNS_PROVIDER_OPTIONS.filter(
+                  (o) => o.value !== "custom" && o.value !== "doh",
+                ).map((o) => {
+                  const fmt = formatDnsProviderOption(o, lang);
+                  return (
+                    <option key={o.value} value={o.value}>
+                      {fmt.label} ({fmt.detail})
+                    </option>
+                  );
+                })}
               </datalist>
               <button type="submit" className="btn btn-primary" disabled={probingDns}>
                 <IconWorldSearch size={16} />

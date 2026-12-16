@@ -357,9 +357,15 @@ const en = {
   turnTransportLabel: "TURN Relay Transport",
   turnTransportHint:
     "UDP gives lowest latency and best speed. Switch to TCP only if your ISP or corporate firewall drops all external UDP.",
-  goDnsLabel: "Go Internal DNS / DoH",
+  goDnsLabel: "DNS for VK (Resolver / DoH)",
   goDnsHint:
-    "Used internally to resolve VK endpoints safely (yandex, cloudflare, google, adguard, quad9, system, or https:// DoH URL). Helps fix DNS poisoning or 'lookup failed' errors.",
+    "Resolves login.vk.ru and api.vk.me on connection. If the selected DNS does not respond, your network / fallback DNS is used.",
+  dnsGroupUdp: "UDP · port 53",
+  dnsGroupDoh: "DoH · HTTPS",
+  dnsCustomUdpLabel: "Custom UDP DNS Server(s)",
+  dnsCustomDohLabel: "Custom DoH Endpoint URL(s)",
+  dnsCheckBtn: "Check DNS",
+  dnsReachablePrefix: "Reachable:",
   dnsFallbackLabel: "Fallback DNS Servers (comma-separated)",
   dnsFallbackHint:
     "Plain IP / host:port resolvers used if the primary Go DoH endpoint times out (e.g. 77.88.8.8, 1.1.1.1).",
@@ -447,7 +453,7 @@ const en = {
   errPortsSame: "Direct port and Raw port cannot be the same.",
   errSocksAddr: "Enter a valid host:port address (e.g. 127.0.0.1:1080).",
   errSocksCreds: "Username and password are required when SOCKS5 auth is enabled.",
-  errGoDns: "Use a valid preset (yandex, cloudflare, google, adguard, quad9, system), IP, or https:// DoH URL.",
+  errGoDns: "Select a DNS preset or enter a valid custom IP / host:port / https:// DoH URL.",
   errCustomDns: "Custom DNS must contain comma-separated IPv4 addresses (e.g. 1.1.1.1, 8.8.8.8).",
   errTurnPort: "TURN port must be empty or between 1 and 65535.",
 } as const;
@@ -798,9 +804,15 @@ const ru: Record<keyof typeof en, string> = {
   turnTransportLabel: "Транспорт TURN-релея",
   turnTransportHint:
     "UDP даёт минимальный пинг и максимальную скорость. Переключите на TCP только если ваш провайдер или корпоративный фаервол полностью блокирует UDP.",
-  goDnsLabel: "Внутренний Go DNS / DoH",
+  goDnsLabel: "DNS для VK (провайдер / DoH)",
   goDnsHint:
-    "Резолвит адреса VK внутри клиента (yandex, cloudflare, google, adguard, quad9, system или https:// DoH URL). Помогает при блокировке/подмене DNS провайдером.",
+    "Резолв login.vk.ru и api.vk.me при подключении. Если выбранный DNS не отвечает, используется DNS вашей сети / резервный.",
+  dnsGroupUdp: "UDP · порт 53",
+  dnsGroupDoh: "DoH · HTTPS",
+  dnsCustomUdpLabel: "Свой UDP DNS (IP или host:port)",
+  dnsCustomDohLabel: "Свой DoH URL (https://...)",
+  dnsCheckBtn: "Проверить DNS",
+  dnsReachablePrefix: "Доступен:",
   dnsFallbackLabel: "Резервные DNS (через запятую)",
   dnsFallbackHint:
     "Обычные IP / host:port резолверы на случай таймаута основного DoH (например: 77.88.8.8, 1.1.1.1).",
@@ -886,7 +898,7 @@ const ru: Record<keyof typeof en, string> = {
   errPortsSame: "Direct порт и Raw порт не могут совпадать.",
   errSocksAddr: "Укажите корректный адрес host:port (например, 127.0.0.1:1080).",
   errSocksCreds: "Для авторизации SOCKS5 укажите логин и пароль.",
-  errGoDns: "Укажите пресет (yandex, cloudflare, google, adguard, quad9, system), IP или https:// URL.",
+  errGoDns: "Выберите провайдер DNS или укажите корректный IP / host:port / https:// URL.",
   errCustomDns: "Укажите IPv4-адреса через запятую (например, 1.1.1.1, 8.8.8.8).",
   errTurnPort: "Порт TURN должен быть пустым или в диапазоне 1..65535.",
 };

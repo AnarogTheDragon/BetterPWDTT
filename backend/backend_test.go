@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -594,5 +595,67 @@ func TestSubscriptionMetadataHashesAndBatchDeviceStatus(t *testing.T) {
 	subs2 := profiles.ListSubscriptions()
 	if subs2[1].Name != "Darkbit VPN" || subs2[1].DownloadBytes != 512*1024*1024 || subs2[1].TotalBytes != 2048*1024*1024 {
 		t.Fatalf("expected Profile-Title decode & MB fallback bytes, got %+v", subs2[1])
+	}
+}
+
+func TestGoDNSPresetsValidationAndDescriptions(t *testing.T) {
+	setupTempAppData(t)
+	settings := NewSettingsService()
+	base := settings.GetSettings()
+
+	valid := []string{
+		"operator", "system", "yandex", "cloudflare", "google", "adguard", "quad9",
+		"doh-yandex", "doh-cloudflare", "doh-google", "doh-adguard", "doh-quad9",
+		"custom:9.9.9.9, 1.1.1.1:5353",
+		"doh:https://dns.google/dns-query",
+		"https://cloudflare-dns.com/dns-query",
+		"1.2.3.4",
+	}
+	for _, v := range valid {
+		cand := base
+		cand.GoDNS = v
+		if _, err := settings.SaveSettings(cand); err != nil {
+			t.Fatalf("expected valid GoDNS %q, got err=%v", v, err)
+		}
+	}
+
+	invalid := []string{"", "unknown-preset", "custom:", "custom:not-an-ip", "doh:", "doh:http://insecure.example"}
+	for _, v := range invalid {
+		cand := base
+		cand.GoDNS = v
+		if _, err := settings.SaveSettings(cand); err == nil {
+			t.Fatalf("expected validation error for invalid GoDNS %q", v)
+		}
+	}
+
+	diag := NewDiagnosticsService(settings, nil)
+	badProbe := diag.ProbeDNS("custom:", nil)
+	if badProbe.Error == "" {
+		t.Fatal("expected ProbeDNS error for empty custom: value")
+	}
+}
+
+func TestTunnelDNSLeakPreventionAndCustomOverride(t *testing.T) {
+	for _, leaked := range []string{"77.88.0.0/18", "8.8.8.0/24", "1.1.1.0/24"} {
+		for _, cidr := range vkBaseExcludeCIDRs {
+			if cidr == leaked {
+				t.Fatalf("vkBaseExcludeCIDRs must not exclude %s globally (causes OS-wide tunnel DNS leak)", leaked)
+			}
+		}
+	}
+
+	if got := resolveTunnelDNSList("8.8.8.8, 1.1.1.1", ""); !reflect.DeepEqual(got, []string{"8.8.8.8", "1.1.1.1"}) {
+		t.Fatalf("expected server DNS list preserved when customDns empty, got %v", got)
+	}
+	if got := resolveTunnelDNSList("8.8.8.8", "9.9.9.9, 149.112.112.112, 9.9.9.9"); !reflect.DeepEqual(got, []string{"9.9.9.9", "149.112.112.112"}) {
+		t.Fatalf("expected deduplicated customDns override, got %v", got)
+	}
+	if got := resolveTunnelDNSList("", ""); !reflect.DeepEqual(got, []string{"1.1.1.1", "1.0.0.1"}) {
+		t.Fatalf("expected default fallback DNS when both empty, got %v", got)
+	}
+
+	merged := mergeDNSLists([]string{"192.168.1.1", "77.88.8.8"}, []string{"77.88.8.8", "1.1.1.1", ""})
+	if !reflect.DeepEqual(merged, []string{"192.168.1.1", "77.88.8.8", "1.1.1.1"}) {
+		t.Fatalf("mergeDNSLists mismatch: %v", merged)
 	}
 }

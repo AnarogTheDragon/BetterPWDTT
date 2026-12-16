@@ -83,6 +83,22 @@ describe("App English default, explanations & settings validation", () => {
     fireEvent.blur(socksInput);
     expect(socksInput).toHaveAttribute("aria-invalid", "true");
     expect(screen.getByText(/Enter a valid host:port address/i)).toBeInTheDocument();
+
+    // Verify grouped UDP & DoH DNS options and custom resolver validation
+    const dnsSelect = screen.getByLabelText(/DNS for VK/i) as HTMLSelectElement;
+    expect(screen.getByRole("option", { name: "Yandex DoH" })).toBeInTheDocument();
+    expect(screen.getByRole("option", { name: "Cloudflare DoH" })).toBeInTheDocument();
+    expect(screen.getByRole("option", { name: "AdGuard DNS" })).toBeInTheDocument();
+    expect(screen.getByRole("option", { name: "Quad9 DoH" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /Check DNS/i })).toBeInTheDocument();
+
+    fireEvent.change(dnsSelect, { target: { value: "doh-cloudflare" } });
+    expect(screen.getByText(/cloudflare-dns\.com · 1\.1\.1\.1 · DoH HTTPS/i)).toBeInTheDocument();
+
+    fireEvent.change(dnsSelect, { target: { value: "custom" } });
+    const customDnsInput = screen.getByLabelText(/Custom UDP DNS Server/i);
+    fireEvent.blur(customDnsInput);
+    expect(customDnsInput).toHaveAttribute("aria-invalid", "true");
   });
 
   it("renders subscription expiry, traffic bar, and per-profile device quota with unbind button", async () => {

@@ -9,6 +9,7 @@ import (
 	"io"
 	"log"
 	"math/rand"
+	"net"
 	neturl "net/url"
 	"strconv"
 	"strings"
@@ -852,54 +853,87 @@ func goDNSServersForPreset(preset string) []string {
 		return []string{"1.1.1.1:53", "1.0.0.1:53"}
 	case "google":
 		return []string{"8.8.8.8:53", "8.8.4.4:53"}
+	case "adguard":
+		return []string{"94.140.14.14:53", "94.140.15.15:53"}
+	case "quad9":
+		return []string{"9.9.9.9:53", "149.112.112.112:53"}
 	default:
 		return []string{"77.88.8.8:53", "77.88.8.1:53"}
 	}
 }
 
+func parseCustomUDPServers(raw string) []string {
+	var out []string
+	for _, part := range strings.FieldsFunc(raw, func(r rune) bool { return r == ',' || r == ' ' || r == '\t' || r == ';' }) {
+		part = strings.TrimSpace(part)
+		if part == "" {
+			continue
+		}
+		if ip := net.ParseIP(strings.Trim(part, "[]")); ip != nil {
+			out = append(out, net.JoinHostPort(ip.String(), "53"))
+			continue
+		}
+		if _, _, err := net.SplitHostPort(part); err == nil {
+			out = append(out, part)
+			continue
+		}
+		out = append(out, net.JoinHostPort(part, "53"))
+	}
+	return out
+}
+
 func goDNSServersForArg(arg string) []string {
 	arg = strings.TrimSpace(arg)
-	if strings.HasPrefix(arg, "custom:") {
-		raw := strings.TrimPrefix(arg, "custom:")
-		var out []string
-		for _, part := range strings.Split(raw, ",") {
-			part = strings.TrimSpace(part)
-			if part == "" {
-				continue
-			}
-			if !strings.Contains(part, ":") {
-				part += ":53"
-			}
-			out = append(out, part)
-		}
-		if len(out) > 0 {
+	low := strings.ToLower(arg)
+	if strings.HasPrefix(low, "custom:") {
+		if out := parseCustomUDPServers(arg[7:]); len(out) > 0 {
 			return out
 		}
 		return goDNSServersForPreset("yandex")
+	}
+	switch low {
+	case "", "yandex", "cloudflare", "google", "adguard", "quad9":
+		return goDNSServersForPreset(low)
+	}
+	if strings.ContainsAny(arg, ".:") {
+		if out := parseCustomUDPServers(arg); len(out) > 0 {
+			return out
+		}
 	}
 	return goDNSServersForPreset(arg)
 }
 
 func goDNSLabel(arg string) string {
 	arg = strings.TrimSpace(arg)
-	if strings.HasPrefix(arg, "custom:") {
-		return "Свой DNS"
+	low := strings.ToLower(arg)
+	if strings.HasPrefix(low, "custom:") || (!strings.HasPrefix(low, "doh") && !strings.HasPrefix(low, "https://") && strings.ContainsAny(arg, ".:")) {
+		return "Custom DNS"
 	}
-	if strings.HasPrefix(arg, "doh:") {
-		return "Свой DoH"
+	if strings.HasPrefix(low, "doh:") || strings.HasPrefix(low, "https://") {
+		return "Custom DoH"
 	}
-	switch strings.ToLower(arg) {
+	switch low {
+	case "operator", "system":
+		return "Network / Operator DNS"
 	case "cloudflare":
 		return "Cloudflare"
 	case "google":
 		return "Google DNS"
+	case "adguard":
+		return "AdGuard DNS"
+	case "quad9":
+		return "Quad9"
 	case "doh-cloudflare":
 		return "Cloudflare DoH"
 	case "doh-google":
 		return "Google DoH"
+	case "doh-adguard":
+		return "AdGuard DoH"
+	case "doh-quad9":
+		return "Quad9 DoH"
 	case "doh-yandex":
-		return "Яндекс DoH"
+		return "Yandex DoH"
 	default:
-		return "Яндекс DNS"
+		return "Yandex DNS"
 	}
 }

@@ -56,12 +56,14 @@ func ensureWintunDLL() error {
 	return os.WriteFile(dst, wintunDLLData, 0o644)
 }
 
+// NOTE: Never exclude public DNS resolvers (e.g. 1.1.1.0/24, 8.8.8.0/24, 77.88.0.0/18) here:
+// OS-wide exclude routes would leak all browser/system tunnel DNS outside Wintun in plaintext.
+// BetterPWDTT's own GoDNS sockets bind directly to the physical NIC via core.DialDNSContext.
 var vkBaseExcludeCIDRs = []string{
 	"87.240.128.0/18", "87.240.192.0/19", "90.156.0.0/16",
 	"93.186.224.0/21", "95.142.192.0/21", "95.163.0.0/16",
 	"95.213.0.0/18", "155.212.192.0/20", "185.16.28.0/22",
 	"194.67.64.0/18", "195.82.146.0/23", "213.180.193.0/24",
-	"77.88.0.0/18", "8.8.8.0/24", "1.1.1.0/24",
 	// RFC1918 LAN safety so local router/LAN shares remain reachable
 	"10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16",
 }
@@ -168,7 +170,7 @@ func NewWindowsTunManager() *WindowsTunManager {
 }
 
 // ApplyWG brings up Wintun + wireguard-go and installs split-default + bypass routes.
-func (m *WindowsTunManager) ApplyWG(conf string, turnIPs, bypassCIDRs []string, whitelist bool, logf func(string)) error {
+func (m *WindowsTunManager) ApplyWG(conf string, turnIPs, bypassCIDRs []string, customDNS string, whitelist bool, logf func(string)) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.teardownLocked()
@@ -209,7 +211,7 @@ func (m *WindowsTunManager) ApplyWG(conf string, turnIPs, bypassCIDRs []string, 
 		return fmt.Errorf("WireGuard Up: %w", err)
 	}
 
-	if err := m.configureInterfaceAndRoutesLocked(addr, dnsCSV, mtuVal, turnIPs, bypassCIDRs, whitelist, logf); err != nil {
+	if err := m.configureInterfaceAndRoutesLocked(addr, dnsCSV, customDNS, mtuVal, turnIPs, bypassCIDRs, whitelist, logf); err != nil {
 		m.teardownLocked()
 		return err
 	}
@@ -218,7 +220,7 @@ func (m *WindowsTunManager) ApplyWG(conf string, turnIPs, bypassCIDRs []string, 
 }
 
 // ApplyRaw brings up Wintun without WireGuard and returns a RawPacketIO bridge for core.Dispatcher.
-func (m *WindowsTunManager) ApplyRaw(rawConf string, turnIPs, bypassCIDRs []string, whitelist bool, logf func(string)) (core.RawPacketIO, error) {
+func (m *WindowsTunManager) ApplyRaw(rawConf string, turnIPs, bypassCIDRs []string, customDNS string, whitelist bool, logf func(string)) (core.RawPacketIO, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.teardownLocked()
@@ -247,7 +249,7 @@ func (m *WindowsTunManager) ApplyRaw(rawConf string, turnIPs, bypassCIDRs []stri
 	}
 	m.activeTun = tunDev
 
-	if err := m.configureInterfaceAndRoutesLocked(ipAddr+"/16", dnsCSV, mtuVal, turnIPs, bypassCIDRs, whitelist, logf); err != nil {
+	if err := m.configureInterfaceAndRoutesLocked(ipAddr+"/16", dnsCSV, customDNS, mtuVal, turnIPs, bypassCIDRs, whitelist, logf); err != nil {
 		m.teardownLocked()
 		return nil, err
 	}
@@ -259,7 +261,7 @@ func (m *WindowsTunManager) ApplyRaw(rawConf string, turnIPs, bypassCIDRs []stri
 }
 
 func (m *WindowsTunManager) configureInterfaceAndRoutesLocked(
-	cidrAddr, dnsCSV string,
+	cidrAddr, dnsCSV, customDNS string,
 	mtuVal int,
 	turnIPs, userBypassCIDRs []string,
 	whitelist bool,
@@ -286,9 +288,10 @@ func (m *WindowsTunManager) configureInterfaceAndRoutesLocked(
 	_, _ = runHiddenCmd("netsh", "interface", "ip", "set", "interface",
 		"interface="+wintunAdapterName, "metric=5")
 
-	// Apply DNS servers on Wintun adapter
-	dnsList := parseDNSList(dnsCSV)
+	// Apply DNS servers on Wintun adapter (user customDns overrides server-pushed DNS)
+	dnsList := resolveTunnelDNSList(dnsCSV, customDNS)
 	if len(dnsList) > 0 {
+		logf(fmt.Sprintf("DNS туннеля: %s", strings.Join(dnsList, ", ")))
 		_, _ = runHiddenCmd("netsh", "interface", "ip", "set", "dnsservers",
 			"name="+wintunAdapterName, "source=static", "address="+dnsList[0], "register=none", "validate=no")
 		for i := 1; i < len(dnsList); i++ {
@@ -461,18 +464,34 @@ func CleanupStaleRoutes(logf func(string)) {
 
 // ─── Config & CIDR Helpers ───
 
-func parseDNSList(csv string) []string {
+func parseIPv4CSV(csv string) []string {
 	var out []string
+	seen := map[string]bool{}
 	for _, p := range strings.Split(csv, ",") {
 		p = strings.TrimSpace(p)
 		if ip := net.ParseIP(p); ip != nil && ip.To4() != nil {
-			out = append(out, ip.String())
+			s := ip.To4().String()
+			if !seen[s] {
+				seen[s] = true
+				out = append(out, s)
+			}
 		}
 	}
-	if len(out) == 0 {
-		return []string{"1.1.1.1", "1.0.0.1"}
-	}
 	return out
+}
+
+func resolveTunnelDNSList(serverDNS, customDNS string) []string {
+	if custom := parseIPv4CSV(customDNS); len(custom) > 0 {
+		return custom
+	}
+	if srv := parseIPv4CSV(serverDNS); len(srv) > 0 {
+		return srv
+	}
+	return []string{"1.1.1.1", "1.0.0.1"}
+}
+
+func parseDNSList(csv string) []string {
+	return resolveTunnelDNSList(csv, "")
 }
 
 func parseWGQuickConfig(conf string) (addr, dnsCSV string, mtu int, wgConf string) {

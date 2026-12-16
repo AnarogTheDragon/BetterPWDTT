@@ -11,14 +11,27 @@ import {
   IconRefresh,
   IconRestore,
   IconShieldCheck,
+  IconWorldSearch,
 } from "@tabler/icons-react";
 import {
   api,
   AppInfo,
+  DNSProbeResult,
   Settings,
   UpdateCheckResult,
   VKAuthState,
 } from "../lib/api";
+import {
+  DNS_PROVIDER_OPTIONS,
+  DnsProviderMode,
+  formatDnsProviderOption,
+  getDnsProviderOption,
+  IPV4_RE,
+  isValidGoDnsStr,
+  isValidHostPortStr,
+  joinGoDnsValue,
+  splitGoDnsValue,
+} from "../lib/dnsPresets";
 import { Lang, useT } from "../lib/i18n";
 
 interface SettingsPageProps {
@@ -51,42 +64,6 @@ type FieldErrors = Partial<
 
 const OFFICIAL_GITHUB_REPO = "AnarogTheDragon/BetterPWDTT";
 
-const ALLOWED_DNS_PRESETS = new Set([
-  "yandex",
-  "cloudflare",
-  "google",
-  "adguard",
-  "quad9",
-  "system",
-]);
-
-const IPV4_RE = /^(?:(?:25[0-5]|2[0-4]\d|1?\d?\d)\.){3}(?:25[0-5]|2[0-4]\d|1?\d?\d)$/;
-
-function isValidHostPortStr(raw: string): boolean {
-  const s = raw.trim();
-  const idx = s.lastIndexOf(":");
-  if (idx <= 0 || idx === s.length - 1) return false;
-  const host = s.slice(0, idx).trim();
-  const port = Number(s.slice(idx + 1));
-  if (!host || !Number.isInteger(port) || port < 1 || port > 65535) return false;
-  return true;
-}
-
-function isValidGoDnsStr(raw: string): boolean {
-  const s = raw.trim();
-  if (!s) return false;
-  if (ALLOWED_DNS_PRESETS.has(s.toLowerCase())) return true;
-  if (/^https:\/\//i.test(s)) {
-    try {
-      const u = new URL(s);
-      return Boolean(u.hostname);
-    } catch {
-      return false;
-    }
-  }
-  return IPV4_RE.test(s) || isValidHostPortStr(s);
-}
-
 export function SettingsPage({
   lang,
   settings,
@@ -107,6 +84,8 @@ export function SettingsPage({
   const [errors, setErrors] = useState<FieldErrors>({});
   const [saving, setSaving] = useState(false);
   const [checkingUpdate, setCheckingUpdate] = useState(false);
+  const [dnsProbeResult, setDnsProbeResult] = useState<DNSProbeResult | null>(null);
+  const [probingDns, setProbingDns] = useState(false);
 
   useEffect(() => {
     setDraft(settings);
@@ -242,6 +221,32 @@ export function SettingsPage({
       onToast(err instanceof Error ? err.message : String(err));
     }
   };
+
+  const handleCheckDns = async () => {
+    if (!isValidGoDnsStr(draft.goDns)) {
+      validateSingleField("goDns");
+      return;
+    }
+    setProbingDns(true);
+    try {
+      const fallbackList = fallbackDnsText
+        .split(/[,\s;]+/)
+        .map((s) => s.trim())
+        .filter(Boolean);
+      const res = await api.diagnostics.ProbeDNS(draft.goDns, fallbackList);
+      setDnsProbeResult(res);
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : String(err));
+    } finally {
+      setProbingDns(false);
+    }
+  };
+
+  const dnsParts = splitGoDnsValue(draft.goDns);
+  const dnsOption = getDnsProviderOption(dnsParts.mode);
+  const dnsOptionFmt = formatDnsProviderOption(dnsOption, lang);
+  const udpOptions = DNS_PROVIDER_OPTIONS.filter((o) => o.group === "udp");
+  const dohOptions = DNS_PROVIDER_OPTIONS.filter((o) => o.group === "doh");
 
   const currentVersion = appInfo?.version || updateResult?.currentVersion || "";
   const hardcodedRepo = appInfo?.githubRepo || updateResult?.repo || OFFICIAL_GITHUB_REPO;
@@ -497,37 +502,125 @@ export function SettingsPage({
 
           <div className="field">
             <label htmlFor="set-godns">{t("goDnsLabel")}</label>
-            <input
-              id="set-godns"
-              className="input mono"
-              list="settings-dns-presets"
-              spellCheck={false}
-              aria-invalid={errors.goDns ? "true" : "false"}
-              aria-describedby={errors.goDns ? "err-godns" : "hint-godns"}
-              value={draft.goDns}
-              onChange={(e) => {
-                clearFieldError("goDns");
-                setDraft({ ...draft, goDns: e.target.value });
-              }}
-              onBlur={() => validateSingleField("goDns")}
-            />
-            <datalist id="settings-dns-presets">
-              <option value="yandex" />
-              <option value="cloudflare" />
-              <option value="google" />
-              <option value="adguard" />
-              <option value="quad9" />
-              <option value="system" />
-            </datalist>
-            {errors.goDns ? (
+            <div className="input-with-toggle">
+              <select
+                id="set-godns"
+                className="select"
+                aria-describedby="hint-godns"
+                value={dnsParts.mode}
+                onChange={(e) => {
+                  const nextMode = e.target.value as DnsProviderMode;
+                  clearFieldError("goDns");
+                  setDnsProbeResult(null);
+                  const nextVal =
+                    nextMode === "custom"
+                      ? joinGoDnsValue(
+                          "custom",
+                          dnsParts.mode === "custom" ? dnsParts.customValue : "",
+                        )
+                      : nextMode === "doh"
+                        ? joinGoDnsValue(
+                            "doh",
+                            dnsParts.mode === "doh" ? dnsParts.customValue : "",
+                          )
+                        : nextMode;
+                  setDraft({ ...draft, goDns: nextVal });
+                }}
+              >
+                <optgroup label={t("dnsGroupUdp")}>
+                  {udpOptions.map((opt) => (
+                    <option key={opt.value} value={opt.value}>
+                      {formatDnsProviderOption(opt, lang).label}
+                    </option>
+                  ))}
+                </optgroup>
+                <optgroup label={t("dnsGroupDoh")}>
+                  {dohOptions.map((opt) => (
+                    <option key={opt.value} value={opt.value}>
+                      {formatDnsProviderOption(opt, lang).label}
+                    </option>
+                  ))}
+                </optgroup>
+              </select>
+              <button
+                type="button"
+                className="btn"
+                disabled={probingDns}
+                onClick={handleCheckDns}
+              >
+                <IconWorldSearch size={16} />
+                {probingDns ? t("checkingLabel") : t("dnsCheckBtn")}
+              </button>
+            </div>
+            <span id="hint-godns" className="field-hint">
+              <span className="mono">{dnsOptionFmt.detail}</span> — {t("goDnsHint")}
+            </span>
+
+            {(dnsParts.mode === "custom" || dnsParts.mode === "doh") && (
+              <div className="field" style={{ marginBlockStart: 8 }}>
+                <label htmlFor="set-godns-custom">
+                  {dnsParts.mode === "doh"
+                    ? t("dnsCustomDohLabel")
+                    : t("dnsCustomUdpLabel")}
+                </label>
+                <input
+                  id="set-godns-custom"
+                  className="input mono"
+                  spellCheck={false}
+                  placeholder={
+                    dnsParts.mode === "doh"
+                      ? "https://dns.google/dns-query"
+                      : "9.9.9.9, 1.1.1.1"
+                  }
+                  aria-invalid={errors.goDns ? "true" : "false"}
+                  aria-describedby={errors.goDns ? "err-godns" : undefined}
+                  value={dnsParts.customValue}
+                  onChange={(e) => {
+                    clearFieldError("goDns");
+                    setDnsProbeResult(null);
+                    setDraft({
+                      ...draft,
+                      goDns: joinGoDnsValue(dnsParts.mode, e.target.value),
+                    });
+                  }}
+                  onBlur={() => validateSingleField("goDns")}
+                />
+              </div>
+            )}
+
+            {errors.goDns && (
               <span id="err-godns" className="error-msg">
                 <IconAlertCircle size={14} aria-hidden="true" />
                 {errors.goDns}
               </span>
-            ) : (
-              <span id="hint-godns" className="field-hint">
-                {t("goDnsHint")}
-              </span>
+            )}
+
+            {dnsProbeResult && (
+              <div
+                className={`alert ${dnsProbeResult.error ? "warn" : "ok"}`}
+                style={{ marginBlockStart: 6, padding: "8px 12px" }}
+              >
+                <div style={{ fontSize: 12.5 }}>
+                  {dnsProbeResult.error ? (
+                    <span>
+                      {dnsProbeResult.label || dnsProbeResult.goDns}: {dnsProbeResult.error}
+                    </span>
+                  ) : (
+                    <span>
+                      {t("dnsReachablePrefix")}{" "}
+                      <strong>{dnsProbeResult.label || dnsProbeResult.goDns}</strong>{" "}
+                      {(dnsProbeResult.upstreams ?? []).length > 0 && (
+                        <span className="mono">
+                          [OK: {(dnsProbeResult.upstreams ?? []).join(", ")}]
+                        </span>
+                      )}{" "}
+                      — {dnsProbeResult.target} (
+                      {(dnsProbeResult.addrs ?? []).join(", ")},{" "}
+                      {dnsProbeResult.durationMs} ms)
+                    </span>
+                  )}
+                </div>
+              </div>
             )}
           </div>
 

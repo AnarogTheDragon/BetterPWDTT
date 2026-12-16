@@ -23,6 +23,8 @@ type PingResult struct {
 type DNSProbeResult struct {
 	Target     string   `json:"target"`
 	GoDNS      string   `json:"goDns"`
+	Label      string   `json:"label,omitempty"`
+	Upstreams  []string `json:"upstreams,omitempty"`
 	Addrs      []string `json:"addrs"`
 	DurationMs int64    `json:"durationMs"`
 	Error      string   `json:"error,omitempty"`
@@ -92,7 +94,7 @@ func (s *DiagnosticsService) PingProfile(profileID string) (PingResult, error) {
 		VkAuthMode:     st.VkAuthMode,
 		VkAnonPath:     st.VkAnonPath,
 		GoDNS:          st.GoDNS,
-		DNSFallback:    st.DNSFallback,
+		DNSFallback:    effectiveDNSFallback(st.DNSFallback),
 		TeamsCachePath: filepath.Join(ConfigDir(), "teams_creds.json"),
 		ProfileDir:     ConfigDir(),
 	})
@@ -154,7 +156,7 @@ func (s *DiagnosticsService) CheckHashes(hashesRaw, vkAuthMode, vkAnonPath, capt
 		VkAuthMode:  vkAuthMode,
 		VkAnonPath:  vkAnonPath,
 		GoDNS:       st.GoDNS,
-		DNSFallback: st.DNSFallback,
+		DNSFallback: effectiveDNSFallback(st.DNSFallback),
 		ProfileDir:  ConfigDir(),
 	}, func(res core.HashCheckResult) {
 		emitEvent("hashcheck:progress", res)
@@ -172,6 +174,18 @@ func (s *DiagnosticsService) ProbeDNS(presetOrURL string, fallback []string) DNS
 	if len(fallback) == 0 {
 		fallback = st.DNSFallback
 	}
+	fallback = effectiveDNSFallback(fallback)
+	label, upstreams := core.DescribeGoDNS(presetOrURL, fallback)
+	if !isValidGoDNSValue(presetOrURL) {
+		return DNSProbeResult{
+			Target:    "login.vk.ru",
+			GoDNS:     presetOrURL,
+			Label:     label,
+			Upstreams: upstreams,
+			Error:     "invalid DNS / DoH provider or address",
+		}
+	}
+
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 
@@ -179,6 +193,8 @@ func (s *DiagnosticsService) ProbeDNS(presetOrURL string, fallback []string) DNS
 	out := DNSProbeResult{
 		Target:     "login.vk.ru",
 		GoDNS:      presetOrURL,
+		Label:      label,
+		Upstreams:  upstreams,
 		Addrs:      addrs,
 		DurationMs: ms,
 	}
@@ -255,7 +271,7 @@ func (s *DiagnosticsService) StartDiagnostics(profileID string) error {
 			VkAuthMode:     st.VkAuthMode,
 			VkAnonPath:     st.VkAnonPath,
 			GoDNS:          st.GoDNS,
-			DNSFallback:    st.DNSFallback,
+			DNSFallback:    effectiveDNSFallback(st.DNSFallback),
 			TeamsCachePath: ConfigDir() + `\teams_creds.json`,
 			ProfileDir:     ConfigDir(),
 			DiagKey:        p.DiagKey,
@@ -285,7 +301,7 @@ func (s *DiagnosticsService) TestBypassRules(rawRules string) BypassBuildResult 
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	ClearBypassResolveCache()
-	return BuildBypassCIDRs(ctx, rawRules, st.DNSFallback)
+	return BuildBypassCIDRs(ctx, rawRules, effectiveDNSFallback(st.DNSFallback))
 }
 
 func itoaSafe(v int) string {

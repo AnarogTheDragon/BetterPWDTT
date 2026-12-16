@@ -214,10 +214,12 @@ func (s *TunnelService) Connect(profileID string) error {
 	s.mu.Unlock()
 	emitEvent("tunnel:state", s.GetStatus())
 
+	dnsFallback := effectiveDNSFallback(st.DNSFallback)
+
 	bypassCtx, bypassCancel := context.WithTimeout(context.Background(), 6*time.Second)
 	var bypassCIDRs []string
 	if st.BypassMode != "all" && strings.TrimSpace(st.BypassRules) != "" {
-		bRes := BuildBypassCIDRs(bypassCtx, st.BypassRules, st.DNSFallback)
+		bRes := BuildBypassCIDRs(bypassCtx, st.BypassRules, dnsFallback)
 		bypassCIDRs = bRes.CIDRs
 		if len(bRes.Unresolved) > 0 {
 			s.AppendLog("WARN", "Не удалось резолвить bypass домены: "+strings.Join(bRes.Unresolved, ", "))
@@ -250,7 +252,8 @@ func (s *TunnelService) Connect(profileID string) error {
 		VkAnonPath:     st.VkAnonPath,
 		CaptchaMode:    st.CaptchaMode,
 		GoDNS:          st.GoDNS,
-		DNSFallback:    st.DNSFallback,
+		DNSFallback:    dnsFallback,
+		TunnelDNS:      st.CustomDNS,
 		TeamsCachePath: filepath.Join(ConfigDir(), "teams_creds.json"),
 		ProfileDir:     ConfigDir(),
 		DiagKey:        p.DiagKey,
@@ -301,7 +304,7 @@ func (s *TunnelService) domainBypassRefreshLoop(ctx context.Context, st Settings
 		case <-t.C:
 			ClearBypassResolveCache()
 			rctx, cancel := context.WithTimeout(ctx, 8*time.Second)
-			bRes := BuildBypassCIDRs(rctx, st.BypassRules, st.DNSFallback)
+			bRes := BuildBypassCIDRs(rctx, st.BypassRules, effectiveDNSFallback(st.DNSFallback))
 			cancel()
 			if len(bRes.CIDRs) > 0 {
 				var ips []string
@@ -416,7 +419,7 @@ func (s *TunnelService) eventPumpLoop(
 			case "wg_config":
 				turnAndServer := append([]string{}, ev.TurnIPs...)
 				turnAndServer = append(turnAndServer, serverBypassIPs...)
-				if err := s.tun.ApplyWG(ev.Data, turnAndServer, bypassCIDRs, whitelist, func(msg string) {
+				if err := s.tun.ApplyWG(ev.Data, turnAndServer, bypassCIDRs, st.CustomDNS, whitelist, func(msg string) {
 					s.AppendLog("INFO", msg)
 				}); err != nil {
 					s.AppendLog("ERROR", "Wintun/WireGuard error: "+err.Error())
@@ -433,7 +436,7 @@ func (s *TunnelService) eventPumpLoop(
 			case "raw_config":
 				turnAndServer := append([]string{}, ev.TurnIPs...)
 				turnAndServer = append(turnAndServer, serverBypassIPs...)
-				rawIO, err := s.tun.ApplyRaw(ev.Data, turnAndServer, bypassCIDRs, whitelist, func(msg string) {
+				rawIO, err := s.tun.ApplyRaw(ev.Data, turnAndServer, bypassCIDRs, st.CustomDNS, whitelist, func(msg string) {
 					s.AppendLog("INFO", msg)
 				})
 				if err != nil {
