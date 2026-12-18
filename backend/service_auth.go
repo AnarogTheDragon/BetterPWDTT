@@ -61,6 +61,20 @@ func vkLoginMarkerPath() string {
 	return filepath.Join(ConfigDir(), "vk_login_state.json")
 }
 
+func isVKAccountLoggedInOnDisk() bool {
+	raw, err := os.ReadFile(vkLoginMarkerPath())
+	if err != nil {
+		return false
+	}
+	var m struct {
+		LoggedIn bool `json:"loggedIn"`
+	}
+	if json.Unmarshal(raw, &m) != nil {
+		return false
+	}
+	return m.LoggedIn
+}
+
 func (s *AuthService) loadMarker() {
 	raw, err := os.ReadFile(vkLoginMarkerPath())
 	if err != nil {

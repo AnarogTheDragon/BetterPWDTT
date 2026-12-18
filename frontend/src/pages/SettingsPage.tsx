@@ -18,6 +18,7 @@ import {
   AppInfo,
   DNSProbeResult,
   Settings,
+  TunnelStatus,
   UpdateCheckResult,
   VKAuthState,
 } from "../lib/api";
@@ -37,6 +38,7 @@ import { Lang, useT } from "../lib/i18n";
 interface SettingsPageProps {
   lang: Lang;
   settings: Settings;
+  tunnel: TunnelStatus;
   appInfo: AppInfo | null;
   vkAuth: VKAuthState;
   updateResult: UpdateCheckResult | null;
@@ -67,6 +69,7 @@ const OFFICIAL_GITHUB_REPO = "AnarogTheDragon/BetterPWDTT";
 export function SettingsPage({
   lang,
   settings,
+  tunnel,
   appInfo,
   vkAuth,
   updateResult,
@@ -77,6 +80,7 @@ export function SettingsPage({
   onToast,
 }: SettingsPageProps) {
   const t = useT(lang);
+  const isBusy = tunnel.state === "connected" || tunnel.state === "connecting";
   const [draft, setDraft] = useState<Settings>(settings);
   const [fallbackDnsText, setFallbackDnsText] = useState(() =>
     (settings.dnsFallback ?? []).join(", "),
@@ -111,6 +115,21 @@ export function SettingsPage({
       setErrors({});
     }
   }, [settings]);
+
+  // Cancel any pending debounced auto-save if the tunnel becomes active.
+  useEffect(() => {
+    if (!isBusy) return;
+    if (debounceRef.current !== null) {
+      clearTimeout(debounceRef.current);
+      debounceRef.current = null;
+    }
+    pendingSaveRef.current = null;
+    lastCommittedJsonRef.current = JSON.stringify(settings);
+    setDraft(settings);
+    setFallbackDnsText((settings.dnsFallback ?? []).join(", "));
+    setErrors({});
+    setSaveStatus("idle");
+  }, [isBusy, settings]);
 
   const validateAll = useCallback(
     (candidate: Settings): FieldErrors => {
@@ -175,6 +194,7 @@ export function SettingsPage({
 
   const commitCandidate = useCallback(
     async (candidate: Settings, refreshAppInfo = false) => {
+      if (isBusy) return;
       if (debounceRef.current !== null) {
         clearTimeout(debounceRef.current);
         debounceRef.current = null;
@@ -205,7 +225,7 @@ export function SettingsPage({
         setSaving(false);
       }
     },
-    [onRefreshAppInfo, onToast, onUpdateSettings, validateAll],
+    [isBusy, onRefreshAppInfo, onToast, onUpdateSettings, validateAll],
   );
 
   const commitRef = useRef(commitCandidate);
@@ -226,6 +246,7 @@ export function SettingsPage({
   }, []);
 
   const applyImmediate = (nextDraft: Settings, opts?: { refreshAppInfo?: boolean }) => {
+    if (isBusy) return;
     setDraft(nextDraft);
     const candidate: Settings = {
       ...nextDraft,
@@ -239,6 +260,7 @@ export function SettingsPage({
     nextFallbackText = fallbackTextRef.current,
     clearKey?: keyof FieldErrors,
   ) => {
+    if (isBusy) return;
     setDraft(nextDraft);
     if (nextFallbackText !== fallbackTextRef.current) {
       setFallbackDnsText(nextFallbackText);
@@ -279,6 +301,7 @@ export function SettingsPage({
   };
 
   const flushOnBlur = (...keys: Array<keyof FieldErrors>) => {
+    if (isBusy) return;
     const candidate: Settings = {
       ...draftRef.current,
       dnsFallback: parseFallbackList(fallbackTextRef.current),
@@ -361,25 +384,34 @@ export function SettingsPage({
         <div className="row-actions">
           <span
             className={`badge ${
-              saveStatus === "error"
+              isBusy
                 ? "warn"
-                : saveStatus === "saved"
-                  ? "ok"
-                  : ""
+                : saveStatus === "error"
+                  ? "warn"
+                  : saveStatus === "saved"
+                    ? "ok"
+                    : ""
             }`}
           >
-            <IconCheck size={13} />
-            {saveStatus === "saving"
-              ? t("settingsAutoSavingBadge")
-              : saveStatus === "error"
-                ? t("settingsInvalidBadge")
-                : t("settingsAutoSavedBadge")}
+            {isBusy ? (
+              <IconLock size={13} aria-hidden="true" />
+            ) : (
+              <IconCheck size={13} />
+            )}
+            {isBusy
+              ? t("settingsLockedBadge")
+              : saveStatus === "saving"
+                ? t("settingsAutoSavingBadge")
+                : saveStatus === "error"
+                  ? t("settingsInvalidBadge")
+                  : t("settingsAutoSavedBadge")}
           </span>
           <button
             type="button"
             className="btn"
-            disabled={saving}
+            disabled={saving || isBusy}
             onClick={async () => {
+              if (isBusy) return;
               if (debounceRef.current !== null) {
                 clearTimeout(debounceRef.current);
                 debounceRef.current = null;
@@ -401,38 +433,50 @@ export function SettingsPage({
         </div>
       </div>
 
+      {isBusy && (
+        <div className="alert warn" role="status">
+          <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+            <IconLock size={16} style={{ flexShrink: 0 }} aria-hidden="true" />
+            <span>{t("settingsLockedBanner")}</span>
+          </div>
+        </div>
+      )}
+
       {/* Appearance & Language */}
       <div className="card form-stack">
         <div className="card-title">{t("secAppearanceTitle")}</div>
-        <div className="grid-2">
-          <div className="field">
-            <label htmlFor="set-theme">{t("themeLabel")}</label>
-            <select
-              id="set-theme"
-              className="select"
-              value={draft.theme}
-              onChange={(e) => applyImmediate({ ...draft, theme: e.target.value })}
-            >
-              <option value="dark">{t("themeDark")}</option>
-              <option value="light">{t("themeLight")}</option>
-              <option value="system">{t("themeSystem")}</option>
-            </select>
-            <span className="field-hint">{t("themeHint")}</span>
+        <fieldset className="settings-lock-fieldset" disabled={isBusy}>
+          <legend className="visually-hidden">{t("secAppearanceTitle")}</legend>
+          <div className="grid-2">
+            <div className="field">
+              <label htmlFor="set-theme">{t("themeLabel")}</label>
+              <select
+                id="set-theme"
+                className="select"
+                value={draft.theme}
+                onChange={(e) => applyImmediate({ ...draft, theme: e.target.value })}
+              >
+                <option value="dark">{t("themeDark")}</option>
+                <option value="light">{t("themeLight")}</option>
+                <option value="system">{t("themeSystem")}</option>
+              </select>
+              <span className="field-hint">{t("themeHint")}</span>
+            </div>
+            <div className="field">
+              <label htmlFor="set-lang">{t("languageLabel")}</label>
+              <select
+                id="set-lang"
+                className="select"
+                value={draft.language}
+                onChange={(e) => applyImmediate({ ...draft, language: e.target.value })}
+              >
+                <option value="en">English</option>
+                <option value="ru">Русский</option>
+              </select>
+              <span className="field-hint">{t("languageHint")}</span>
+            </div>
           </div>
-          <div className="field">
-            <label htmlFor="set-lang">{t("languageLabel")}</label>
-            <select
-              id="set-lang"
-              className="select"
-              value={draft.language}
-              onChange={(e) => applyImmediate({ ...draft, language: e.target.value })}
-            >
-              <option value="en">English</option>
-              <option value="ru">Русский</option>
-            </select>
-            <span className="field-hint">{t("languageHint")}</span>
-          </div>
-        </div>
+        </fieldset>
       </div>
 
       {/* VK Auth & Captcha */}
@@ -444,7 +488,9 @@ export function SettingsPage({
           </span>
         </div>
 
-        <div className="grid-2">
+        <fieldset className="settings-lock-fieldset form-stack" disabled={isBusy}>
+          <legend className="visually-hidden">{t("secVkAuthTitle")}</legend>
+          <div className="grid-2">
           <div className="field">
             <label htmlFor="set-vk-auth">{t("vkAuthModeLabel")}</label>
             <select
@@ -456,10 +502,15 @@ export function SettingsPage({
               }
             >
               <option value="teams">{t("vkAuthTeamsOpt")}</option>
-              <option value="anonymous">{t("vkAuthAnonOpt")}</option>
               <option value="account">{t("vkAuthAccountOpt")}</option>
+              <option value="anonymous">{t("vkAuthAnonOpt")}</option>
             </select>
             <span className="field-hint">{t("vkAuthModeHint")}</span>
+            {draft.vkAuthMode === "anonymous" && (
+              <div className="alert warn" role="note" style={{ margin: "4px 0 0", padding: "8px 12px" }}>
+                <span style={{ fontSize: 12.5 }}>{t("vkLinksOutdatedWarn")}</span>
+              </div>
+            )}
           </div>
 
           <div className="field">
@@ -549,12 +600,15 @@ export function SettingsPage({
             <IconLogout size={16} /> {t("vkClearSession")}
           </button>
         </div>
+        </fieldset>
       </div>
 
       {/* Protocol, Obfuscation & DNS */}
       <div className="card form-stack">
         <div className="card-title">{t("secTransportTitle")}</div>
-        <div className="grid-2">
+        <fieldset className="settings-lock-fieldset form-stack" disabled={isBusy}>
+          <legend className="visually-hidden">{t("secTransportTitle")}</legend>
+          <div className="grid-2">
           <div className="field">
             <label htmlFor="set-mode">{t("defaultModeLabel")}</label>
             <select
@@ -934,13 +988,16 @@ export function SettingsPage({
               <input
                 type="checkbox"
                 checked={draft.noDtls}
+                aria-describedby="hint-nodtls-default"
                 onChange={(e) =>
                   applyImmediate({ ...draft, noDtls: e.target.checked })
                 }
               />
               <span>{t("noDtlsDefaultLabel")}</span>
             </label>
-            <span className="field-hint">{t("noDtlsDefaultHint")}</span>
+            <span id="hint-nodtls-default" className="field-hint">
+              {t("noDtlsDefaultHint")}
+            </span>
           </div>
 
           <div className="field">
@@ -957,12 +1014,15 @@ export function SettingsPage({
             <span className="field-hint">{t("diagAutoHint")}</span>
           </div>
         </div>
+        </fieldset>
       </div>
 
       {/* SOCKS5 Proxy */}
       <div className="card form-stack">
         <div className="card-title">{t("secSocksTitle")}</div>
-        <div className="grid-3">
+        <fieldset className="settings-lock-fieldset form-stack" disabled={isBusy}>
+          <legend className="visually-hidden">{t("secSocksTitle")}</legend>
+          <div className="grid-3">
           <div className="field">
             <label htmlFor="set-socks-addr">{t("socksAddrLabel")}</label>
             <input
@@ -1068,6 +1128,7 @@ export function SettingsPage({
             <span className="field-hint">{t("setSystemProxyHint")}</span>
           </div>
         </div>
+        </fieldset>
       </div>
 
       {/* Windows OS Integration */}
@@ -1080,7 +1141,9 @@ export function SettingsPage({
           </span>
         </div>
 
-        <div className="grid-2">
+        <fieldset className="settings-lock-fieldset form-stack" disabled={isBusy}>
+          <legend className="visually-hidden">{t("secWindowsTitle")}</legend>
+          <div className="grid-2">
           <div className="field">
             <label className="checkbox-row">
               <input
@@ -1170,11 +1233,13 @@ export function SettingsPage({
             <span className="field-hint">{t("autoScrollSettingHint")}</span>
           </div>
         </div>
+        </fieldset>
 
         <div className="row-actions">
           <button
             type="button"
             className="btn"
+            disabled={isBusy}
             onClick={async () => {
               try {
                 await api.settings.RegisterURIHandlers();
@@ -1236,16 +1301,19 @@ export function SettingsPage({
             </div>
             <span className="field-hint">{t("updateRepoLockedHint")}</span>
 
-            <label className="checkbox-row" style={{ marginTop: "8px" }}>
-              <input
-                type="checkbox"
-                checked={draft.updateCheckEnabled}
-                onChange={(e) =>
-                  applyImmediate({ ...draft, updateCheckEnabled: e.target.checked })
-                }
-              />
-              <span>{t("updateEnableLabel")}</span>
-            </label>
+            <fieldset className="settings-lock-fieldset" disabled={isBusy}>
+              <legend className="visually-hidden">{t("updateEnableLabel")}</legend>
+              <label className="checkbox-row" style={{ marginTop: "8px" }}>
+                <input
+                  type="checkbox"
+                  checked={draft.updateCheckEnabled}
+                  onChange={(e) =>
+                    applyImmediate({ ...draft, updateCheckEnabled: e.target.checked })
+                  }
+                />
+                <span>{t("updateEnableLabel")}</span>
+              </label>
+            </fieldset>
             <span className="field-hint">{t("updateEnableHint")}</span>
           </div>
 

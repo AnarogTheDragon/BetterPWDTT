@@ -11,6 +11,10 @@ func workerErrorHint(err error) string {
 	switch {
 	case strings.Contains(text, "wrap_auth_timeout"):
 		return "сервер не ответил на WRAP/DTLS — проверьте пароль, IP/порт и что wdtt-server запущен"
+	case strings.Contains(text, "config_timeout"):
+		return "сервер не ответил на запрос конфига — проверьте выбранный порт/режим (DTLS/Direct/Raw) и пароль"
+	case strings.Contains(text, "config_not_ready"):
+		return "сервер ещё не выдал конфиг туннеля (NOCONF) — повторяем запрос"
 	case strings.Contains(text, "context canceled"):
 		return "соединение прервано до handshake — часто сервер недоступен, UDP режет оператор или сменилась сеть"
 	case strings.Contains(text, "context deadline exceeded"):

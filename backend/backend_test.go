@@ -1,6 +1,7 @@
 package backend
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/base64"
@@ -909,5 +910,322 @@ func TestResolveEffectiveProfileConfig(t *testing.T) {
 	_, _, _, accWorkers2 := resolveEffectiveProfileConfig(st, prof)
 	if accWorkers2 != 16 {
 		t.Fatalf("expected 16 workers across 2 hashes in account mode, got %d", accWorkers2)
+	}
+}
+
+func TestSettingsLockedWhileTunnelActive(t *testing.T) {
+	setupTempAppData(t)
+
+	settings := NewSettingsService()
+	tun := NewTunnelService(settings, nil, nil)
+
+	for _, activeState := range []string{"connecting", "connected"} {
+		tun.mu.Lock()
+		tun.status.State = activeState
+		tun.mu.Unlock()
+
+		next := settings.GetSettings()
+		next.TurnTransport = "tcp"
+		next.Workers = 27
+		if _, err := settings.SaveSettings(next); err != errSettingsLockedWhileActive {
+			t.Fatalf("SaveSettings while %s: got err=%v, want %v", activeState, err, errSettingsLockedWhileActive)
+		}
+		if _, err := settings.ResetSettings(); err != errSettingsLockedWhileActive {
+			t.Fatalf("ResetSettings while %s: got err=%v, want %v", activeState, err, errSettingsLockedWhileActive)
+		}
+		if _, err := settings.SetLogPreferences(true, false); err != errSettingsLockedWhileActive {
+			t.Fatalf("SetLogPreferences while %s: got err=%v, want %v", activeState, err, errSettingsLockedWhileActive)
+		}
+		if err := settings.SetAutoStart(true); err != errSettingsLockedWhileActive {
+			t.Fatalf("SetAutoStart while %s: got err=%v, want %v", activeState, err, errSettingsLockedWhileActive)
+		}
+		if err := settings.SetActiveSelection("p-new", "g-new"); err != errSettingsLockedWhileActive {
+			t.Fatalf("SetActiveSelection while %s: got err=%v, want %v", activeState, err, errSettingsLockedWhileActive)
+		}
+		if got := settings.GetSettings(); got.TurnTransport != "udp" || got.Workers != 18 || got.ActiveProfileID != "" {
+			t.Fatalf("settings mutated while tunnel %s: %+v", activeState, got)
+		}
+	}
+
+	tun.mu.Lock()
+	tun.status.State = "disconnected"
+	tun.mu.Unlock()
+
+	st := settings.GetSettings()
+	st.TurnTransport = "tcp"
+	saved, err := settings.SaveSettings(st)
+	if err != nil {
+		t.Fatalf("SaveSettings while disconnected failed: %v", err)
+	}
+	if saved.TurnTransport != "tcp" {
+		t.Fatalf("expected turnTransport=tcp saved, got %q", saved.TurnTransport)
+	}
+}
+
+func TestDiagnosticsLockedWhileTunnelActiveAndHashCheckLocalization(t *testing.T) {
+	setupTempAppData(t)
+
+	settings := NewSettingsService()
+	profiles := NewProfilesService(settings)
+	p, err := profiles.SaveProfile(Profile{
+		Name:       "DE-Diag",
+		ServerAddr: "127.0.0.1:56000",
+		Password:   "pw",
+	})
+	if err != nil {
+		t.Fatalf("SaveProfile: %v", err)
+	}
+	diag := NewDiagnosticsService(settings, profiles)
+	tun := NewTunnelService(settings, profiles, nil)
+
+	for _, activeState := range []string{"connecting", "connected"} {
+		tun.mu.Lock()
+		tun.status.State = activeState
+		tun.mu.Unlock()
+
+		if _, err := diag.PingProfile(p.ID); err != errDiagLockedWhileActive {
+			t.Fatalf("PingProfile while %s: got %v, want %v", activeState, err, errDiagLockedWhileActive)
+		}
+		if _, err := diag.PingAllProfiles(); err != errDiagLockedWhileActive {
+			t.Fatalf("PingAllProfiles while %s: got %v, want %v", activeState, err, errDiagLockedWhileActive)
+		}
+		if _, err := diag.CheckHashes("abc123", "anonymous", "vkcalls", "auto"); err != errDiagLockedWhileActive {
+			t.Fatalf("CheckHashes while %s: got %v, want %v", activeState, err, errDiagLockedWhileActive)
+		}
+		if res := diag.ProbeDNS("yandex", nil); res.Error != errDiagLockedWhileActive.Error() {
+			t.Fatalf("ProbeDNS while %s: got err=%q, want %q", activeState, res.Error, errDiagLockedWhileActive.Error())
+		}
+		if err := diag.StartDiagnostics(p.ID); err != errDiagLockedWhileActive {
+			t.Fatalf("StartDiagnostics while %s: got %v, want %v", activeState, err, errDiagLockedWhileActive)
+		}
+	}
+
+	tun.mu.Lock()
+	tun.status.State = "disconnected"
+	tun.mu.Unlock()
+
+	authEn := localizeHashCheckResult(core.HashCheckResult{Hash: "h1", Status: "auth"}, "anonymous", "en")
+	if !strings.Contains(authEn.Message, "Anonymous calls are disabled by VK") {
+		t.Fatalf("unexpected EN auth hash message: %q", authEn.Message)
+	}
+	authRu := localizeHashCheckResult(core.HashCheckResult{Hash: "h1", Status: "auth"}, "anonymous", "ru")
+	if !strings.Contains(authRu.Message, "VK отключил анонимный вход") {
+		t.Fatalf("unexpected RU auth hash message: %q", authRu.Message)
+	}
+}
+
+func TestTargetEndpointResolutionAndPortDefaults(t *testing.T) {
+	setupTempAppData(t)
+
+	// 1. DefaultSettings uses qWDTT server ports (Direct 56002 UDP, Raw 56003 UDP).
+	def := DefaultSettings()
+	if def.DefaultDirectPort != 56002 || def.DefaultRawPort != 56003 {
+		t.Fatalf("expected qWDTT defaults direct=56002 raw=56003, got direct=%d raw=%d", def.DefaultDirectPort, def.DefaultRawPort)
+	}
+
+	// 2. Legacy settings.json with swapped pre-v2.0.11 defaults (56003/56004) migrates silently to 56002/56003.
+	if err := os.MkdirAll(ConfigDir(), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	legacySt := def
+	legacySt.SchemaVersion = 0
+	legacySt.DefaultDirectPort = 56003
+	legacySt.DefaultRawPort = 56004
+	legacyBytes, err := json.MarshalIndent(legacySt, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(settingsFilePath(), legacyBytes, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	svcMigrated := NewSettingsService()
+	migrated := svcMigrated.GetSettings()
+	if migrated.DefaultDirectPort != 56002 || migrated.DefaultRawPort != 56003 || migrated.SchemaVersion != settingsSchemaVersion {
+		t.Fatalf("legacy default ports did not migrate cleanly: %+v", migrated)
+	}
+	if warn := svcMigrated.ConsumeRecoveryWarning(); warn != "" {
+		t.Fatalf("expected silent schema migration with no recovery warning, got %q", warn)
+	}
+
+	// Explicit custom ports or v3 settings must NOT be overwritten on reload.
+	migrated.DefaultDirectPort = 56003
+	migrated.DefaultRawPort = 56004
+	savedCustom, err := svcMigrated.SaveSettings(migrated)
+	if err != nil {
+		t.Fatalf("SaveSettings custom ports: %v", err)
+	}
+	if savedCustom.DefaultDirectPort != 56003 || savedCustom.DefaultRawPort != 56004 {
+		t.Fatalf("explicit v3 custom ports mutated: %+v", savedCustom)
+	}
+	svcReloaded := NewSettingsService()
+	if reloaded := svcReloaded.GetSettings(); reloaded.DefaultDirectPort != 56003 || reloaded.DefaultRawPort != 56004 {
+		t.Fatalf("reloaded custom ports unexpectedly changed: %+v", reloaded)
+	}
+
+	// 3. Target endpoint resolution for subscription profiles without explicit DirectPort/RawPort.
+	subProfile := Profile{
+		Name:       "DE [SUB]",
+		ServerAddr: "rtc-de.tehdom.info:56000",
+		Password:   "pw",
+		DirectPort: 0,
+		RawPort:    0,
+	}
+	epDTLS := resolveTargetEndpoints(def, subProfile, "vpn", false)
+	if epDTLS.PeerAddr != "rtc-de.tehdom.info:56000" || epDTLS.Listener != "dtls" {
+		t.Fatalf("unexpected DTLS endpoint: %+v", epDTLS)
+	}
+	epDirect := resolveTargetEndpoints(def, subProfile, "vpn", true)
+	if epDirect.PeerAddr != "rtc-de.tehdom.info:56002" || epDirect.Listener != "direct" || epDirect.PortSource != "settings" {
+		t.Fatalf("unexpected Direct endpoint from defaults: %+v", epDirect)
+	}
+	epSocksDirect := resolveTargetEndpoints(def, subProfile, "socks", true)
+	if epSocksDirect.PeerAddr != "rtc-de.tehdom.info:56002" || epSocksDirect.Listener != "direct" {
+		t.Fatalf("unexpected SOCKS Direct endpoint: %+v", epSocksDirect)
+	}
+	epRaw := resolveTargetEndpoints(def, subProfile, "rawtun", false)
+	if epRaw.PeerAddr != "rtc-de.tehdom.info:56003" || epRaw.Listener != "raw" || epRaw.PortSource != "settings" {
+		t.Fatalf("unexpected Raw-IP endpoint from defaults: %+v", epRaw)
+	}
+	if ports := epRaw.diagPortsMap(); ports["dtls"] != 56000 || ports["direct"] != 56002 || ports["raw"] != 56003 {
+		t.Fatalf("unexpected diagPortsMap: %+v", ports)
+	}
+
+	// Custom Settings override falls back when profile omits ports; profile override wins over Settings.
+	customSt := def
+	customSt.DefaultDirectPort = 56022
+	customSt.DefaultRawPort = 56033
+	if ep := resolveTargetEndpoints(customSt, subProfile, "vpn", true); ep.PeerAddr != "rtc-de.tehdom.info:56022" {
+		t.Fatalf("expected Settings DefaultDirectPort 56022, got %+v", ep)
+	}
+	if ep := resolveTargetEndpoints(customSt, subProfile, "rawtun", true); ep.PeerAddr != "rtc-de.tehdom.info:56033" {
+		t.Fatalf("expected Settings DefaultRawPort 56033, got %+v", ep)
+	}
+	overrideProf := subProfile
+	overrideProf.DirectPort = 56112
+	overrideProf.RawPort = 56113
+	if ep := resolveTargetEndpoints(customSt, overrideProf, "vpn", true); ep.PeerAddr != "rtc-de.tehdom.info:56112" || ep.PortSource != "profile" {
+		t.Fatalf("expected profile DirectPort 56112 to win, got %+v", ep)
+	}
+	if ep := resolveTargetEndpoints(customSt, overrideProf, "rawtun", false); ep.PeerAddr != "rtc-de.tehdom.info:56113" || ep.PortSource != "profile" {
+		t.Fatalf("expected profile RawPort 56113 to win, got %+v", ep)
+	}
+
+	// IPv6 bracket handling
+	v6Prof := subProfile
+	v6Prof.ServerAddr = "[2001:db8::1]:56010"
+	if ep := resolveTargetEndpoints(def, v6Prof, "rawtun", true); ep.PeerAddr != "[2001:db8::1]:56003" || ep.DTLSAddr != "[2001:db8::1]:56010" {
+		t.Fatalf("unexpected IPv6 resolved endpoint: %+v", ep)
+	}
+
+	// 4. Subscription/JSON snake_case port parsing & preserving custom overrides on refresh.
+	payload := `{
+	  "subscriptionName": "CustomPortsSub",
+	  "raw_port": 56203,
+	  "profiles": [
+	    {"name": "DE", "peer": "203.0.113.10", "dtls_port": 56010, "direct_port": 56202, "password": "pw1"},
+	    {"name": "NL", "peer": "203.0.113.11:56000", "password": "pw2"}
+	  ]
+	}`
+	parsed, err := ParseImportPayload(payload, "default")
+	if err != nil || len(parsed) != 2 {
+		t.Fatalf("ParseImportPayload failed: len=%d err=%v", len(parsed), err)
+	}
+	if parsed[0].ServerAddr != "203.0.113.10:56010" || parsed[0].DirectPort != 56202 || parsed[0].RawPort != 56203 {
+		t.Fatalf("unexpected parsed[0] ports: %+v", parsed[0])
+	}
+	if parsed[1].RawPort != 56203 || parsed[1].DirectPort != 0 {
+		t.Fatalf("expected parsed[1] to inherit root raw_port=56203 and directPort=0, got %+v", parsed[1])
+	}
+
+	profSvc := NewProfilesService(NewSettingsService())
+	savedRes := profSvc.upsertImportedProfiles([]Profile{{
+		Name:       "NL",
+		GroupID:    "default",
+		ServerAddr: "203.0.113.11:56000",
+		Password:   "pw2",
+	}}, "default", "sub-1")
+	if len(savedRes.Profiles) != 1 {
+		t.Fatalf("expected 1 imported profile, got %d", len(savedRes.Profiles))
+	}
+	edited := savedRes.Profiles[0]
+	edited.DirectPort = 56442
+	edited.RawPort = 56443
+	edited.ModeOverride = "rawtun"
+	if _, err := profSvc.SaveProfile(edited); err != nil {
+		t.Fatal(err)
+	}
+	// Refresh subscription without explicit directPort/rawPort/modeOverride: must preserve user edits.
+	refreshed := profSvc.upsertImportedProfiles([]Profile{{
+		Name:       "NL",
+		GroupID:    "default",
+		ServerAddr: "203.0.113.11:56000",
+		Password:   "pw2",
+	}}, "default", "sub-1")
+	if got := refreshed.Profiles[0]; got.DirectPort != 56442 || got.RawPort != 56443 || got.ModeOverride != "rawtun" {
+		t.Fatalf("subscription refresh erased user-customized ports/overrides: %+v", got)
+	}
+}
+
+func TestRedactSecretsPreservesBypassAll(t *testing.T) {
+	in := "[TUNNEL] mode=vpn bypass=all socksPass=mysecret pass=secret123"
+	got := redactSecrets(in)
+	if !strings.Contains(got, "bypass=all") {
+		t.Fatalf("redactSecrets corrupted bypass=all: %s", got)
+	}
+	if strings.Contains(got, "mysecret") || strings.Contains(got, "secret123") {
+		t.Fatalf("redactSecrets leaked password: %s", got)
+	}
+}
+
+func TestHeadlessCLIAndConfigResolution(t *testing.T) {
+	t.Setenv("APPDATA", t.TempDir())
+	_, _ = EnsureAppDirs()
+
+	if !ShouldRunHeadless([]string{"--cmd", "--listen", "127.0.0.1:1080"}) {
+		t.Fatal("expected --cmd to trigger headless mode")
+	}
+	if !ShouldRunHeadless([]string{"cmd", "--profile", "Test"}) {
+		t.Fatal("expected cmd subcommand to trigger headless mode")
+	}
+	if ShouldRunHeadless([]string{"qwdtt://example"}) {
+		t.Fatal("deep link URI must not trigger headless mode")
+	}
+
+	stSvc := NewSettingsService()
+	profSvc := NewProfilesService(stSvc)
+	saved, err := profSvc.SaveProfile(Profile{
+		Name:       "CLI Test Server",
+		ServerAddr: "198.51.100.42:56000",
+		Password:   "cli-pass",
+		DirectPort: 56202,
+		RawPort:    56203,
+		Workers:    9,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var listOut, listErr bytes.Buffer
+	if code := RunHeadlessCLI([]string{"--list-profiles"}, &listOut, &listErr); code != 0 {
+		t.Fatalf("--list-profiles failed (%d): %s", code, listErr.String())
+	}
+	if !strings.Contains(listOut.String(), "CLI Test Server") || strings.Contains(listOut.String(), "cli-pass") {
+		t.Fatalf("unexpected --list-profiles output: %q", listOut.String())
+	}
+
+	opts, err := parseHeadlessArgs([]string{"--cmd", "--profile", "CLI Test Server", "--listen", "127.0.0.1:19080", "--no-dtls", "--workers", "18"}, &listErr)
+	if err != nil {
+		t.Fatalf("parseHeadlessArgs failed: %v", err)
+	}
+	sel, err := selectCLIProfile(profSvc, stSvc.GetSettings(), opts)
+	if err != nil {
+		t.Fatalf("selectCLIProfile failed: %v", err)
+	}
+	cfg, ep, _ := resolveHeadlessRunConfig(stSvc.GetSettings(), sel, opts)
+	if cfg.Mode != "socks" || cfg.SocksAddr != "127.0.0.1:19080" || !cfg.NoDTLS || cfg.Workers != 18 {
+		t.Fatalf("unexpected resolved CLI config: %+v", cfg)
+	}
+	if ep.PeerAddr != "198.51.100.42:56202" || ep.Listener != "direct" {
+		t.Fatalf("expected no-dtls directPort=56202 from profile %s, got %+v", saved.ID, ep)
 	}
 }

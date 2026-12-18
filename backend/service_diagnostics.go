@@ -3,6 +3,7 @@ package backend
 import (
 	"context"
 	"errors"
+	"fmt"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -10,6 +11,8 @@ import (
 
 	"betterpwdtt/core"
 )
+
+var errDiagLockedWhileActive = errors.New("disconnect the tunnel before running diagnostics or network checks")
 
 // PingResult reports latency for a single profile.
 type PingResult struct {
@@ -47,7 +50,15 @@ func NewDiagnosticsService(settings *SettingsService, profiles *ProfilesService)
 	}
 }
 
+func (s *DiagnosticsService) tunnelActive() bool {
+	return s != nil && s.settings != nil && s.settings.tunnelActive()
+}
+
 func (s *DiagnosticsService) PingProfile(profileID string) (PingResult, error) {
+	if s.tunnelActive() {
+		AppLog("WARNING", "[DIAG] Blocked PingProfile while tunnel is active")
+		return PingResult{ProfileID: profileID, LatencyMs: -1, Error: errDiagLockedWhileActive.Error()}, errDiagLockedWhileActive
+	}
 	if s.profiles == nil {
 		return PingResult{}, errors.New("profiles service unavailable")
 	}
@@ -63,34 +74,19 @@ func (s *DiagnosticsService) PingProfile(profileID string) (PingResult, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 
-	noDTLS := st.NoDTLS
-	if p.NoDTLSOverride == "true" {
-		noDTLS = true
-	} else if p.NoDTLSOverride == "false" {
-		noDTLS = false
-	}
-	obfs := st.ObfsMode
-	if p.ObfsOverride != "" {
-		obfs = p.ObfsOverride
-	}
+	mode, obfs, noDTLS, _ := resolveEffectiveProfileConfig(st, p)
+	ep := resolveTargetEndpoints(st, p, mode, noDTLS)
 
-	peerAddr := p.ServerAddr
-	if noDTLS && p.DirectPort > 0 {
-		host := serverHostFromAddr(p.ServerAddr)
-		if host != "" {
-			peerAddr = host + ":" + itoaSafe(p.DirectPort)
-		}
-	}
-
+	// core.RunPing always executes a DTLS handshake, so latency pings target the DTLS listener.
 	rtt, err := core.Ping(ctx, core.PingConfig{
-		PeerAddr:       peerAddr,
+		PeerAddr:       ep.DTLSAddr,
 		Password:       p.Password,
 		Hashes:         p.Hashes,
 		TurnTransport:  st.TurnTransport,
 		TurnHosts:      core.ParseTurnHosts(st.TurnHosts),
 		TurnPort:       st.TurnPort,
 		ObfsMode:       obfs,
-		NoDTLS:         noDTLS,
+		NoDTLS:         false,
 		VkAuthMode:     st.VkAuthMode,
 		VkAnonPath:     st.VkAnonPath,
 		GoDNS:          st.GoDNS,
@@ -113,6 +109,10 @@ func (s *DiagnosticsService) PingProfile(profileID string) (PingResult, error) {
 }
 
 func (s *DiagnosticsService) PingAllProfiles() ([]PingResult, error) {
+	if s.tunnelActive() {
+		AppLog("WARNING", "[DIAG] Blocked PingAllProfiles while tunnel is active")
+		return nil, errDiagLockedWhileActive
+	}
 	if s.profiles == nil {
 		return nil, errors.New("profiles service unavailable")
 	}
@@ -136,13 +136,72 @@ func (s *DiagnosticsService) PingAllProfiles() ([]PingResult, error) {
 	return results, nil
 }
 
+func localizeHashCheckResult(r core.HashCheckResult, authMode, lang string) core.HashCheckResult {
+	ru := strings.EqualFold(strings.TrimSpace(lang), "ru")
+	switch r.Status {
+	case "ok":
+		if strings.EqualFold(authMode, "account") {
+			if ru {
+				r.Message = fmt.Sprintf("Звонок доступен через аккаунт VK (%s)", r.Message)
+			} else {
+				r.Message = fmt.Sprintf("Call link works via VK Account (%s)", r.Message)
+			}
+		} else if !ru {
+			r.Message = strings.Replace(r.Message, "TURN доступен", "TURN reachable", 1)
+			r.Message = strings.Replace(r.Message, "адресов", "relays", 1)
+		}
+	case "auth":
+		if ru {
+			r.Message = "VK отключил анонимный вход — чтобы проверить/использовать этот хеш, войдите в аккаунт VK (или используйте VK Teams без хешей)"
+		} else {
+			r.Message = "Anonymous calls are disabled by VK — sign in via VK Account to check/use this hash (or use VK Teams without hashes)"
+		}
+	case "dead":
+		if ru {
+			r.Message = "Звонок не найден или завершён (хеш недействителен)"
+		} else {
+			r.Message = "Call closed or link not found (invalid/expired hash)"
+		}
+	case "captcha":
+		if ru {
+			r.Message = "Требуется проверка капчи VK"
+		} else {
+			r.Message = "VK security captcha required"
+		}
+	case "limited":
+		if ru {
+			r.Message = "VK временно ограничил частоту запросов"
+		} else {
+			r.Message = "VK temporarily rate-limited requests"
+		}
+	case "network":
+		if ru {
+			r.Message = "Сетевая ошибка или таймаут DNS"
+		} else {
+			r.Message = "Network error or DNS timeout"
+		}
+	}
+	return r
+}
+
 func (s *DiagnosticsService) CheckHashes(hashesRaw, vkAuthMode, vkAnonPath, captchaMode string) ([]core.HashCheckResult, error) {
+	if s.tunnelActive() {
+		AppLog("WARNING", "[DIAG] Blocked CheckHashes while tunnel is active")
+		return nil, errDiagLockedWhileActive
+	}
 	st := DefaultSettings()
 	if s.settings != nil {
 		st = s.settings.GetSettings()
 	}
-	if strings.TrimSpace(vkAuthMode) == "" {
-		vkAuthMode = st.VkAuthMode
+	mode := strings.ToLower(strings.TrimSpace(vkAuthMode))
+	if mode == "" || mode == "teams" {
+		if isVKAccountLoggedInOnDisk() {
+			mode = "account"
+		} else {
+			mode = "anonymous"
+		}
+	} else if mode != "account" {
+		mode = "anonymous"
 	}
 	if strings.TrimSpace(vkAnonPath) == "" {
 		vkAnonPath = st.VkAnonPath
@@ -150,23 +209,36 @@ func (s *DiagnosticsService) CheckHashes(hashesRaw, vkAuthMode, vkAnonPath, capt
 	if strings.TrimSpace(captchaMode) == "" {
 		captchaMode = st.CaptchaMode
 	}
+	AppLogf("INFO", "[DIAG] Checking VK hashes (mode=%s, count=%d)", mode, len(core.ParseHashes(hashesRaw)))
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 	defer cancel()
 
-	return core.CheckHashes(ctx, core.HashCheckConfig{
+	res, err := core.CheckHashes(ctx, core.HashCheckConfig{
 		Hashes:      core.ParseHashes(hashesRaw),
 		CaptchaMode: captchaMode,
-		VkAuthMode:  vkAuthMode,
+		VkAuthMode:  mode,
 		VkAnonPath:  vkAnonPath,
 		GoDNS:       st.GoDNS,
 		DNSFallback: effectiveDNSFallback(st.DNSFallback),
 		ProfileDir:  ConfigDir(),
-	}, func(res core.HashCheckResult) {
-		emitEvent("hashcheck:progress", res)
+	}, func(item core.HashCheckResult) {
+		emitEvent("hashcheck:progress", localizeHashCheckResult(item, mode, st.Language))
 	})
+	for i := range res {
+		res[i] = localizeHashCheckResult(res[i], mode, st.Language)
+	}
+	return res, err
 }
 
 func (s *DiagnosticsService) ProbeDNS(presetOrURL string, fallback []string) DNSProbeResult {
+	if s.tunnelActive() {
+		AppLog("WARNING", "[DIAG] Blocked ProbeDNS while tunnel is active")
+		return DNSProbeResult{
+			Target: "login.vk.ru",
+			GoDNS:  presetOrURL,
+			Error:  errDiagLockedWhileActive.Error(),
+		}
+	}
 	st := DefaultSettings()
 	if s.settings != nil {
 		st = s.settings.GetSettings()
@@ -211,6 +283,10 @@ func (s *DiagnosticsService) ProbeDNS(presetOrURL string, fallback []string) DNS
 }
 
 func (s *DiagnosticsService) StartDiagnostics(profileID string) error {
+	if s.tunnelActive() {
+		AppLog("WARNING", "[DIAG] Blocked StartDiagnostics while tunnel is active")
+		return errDiagLockedWhileActive
+	}
 	if s.profiles == nil {
 		return errors.New("profiles service unavailable")
 	}
@@ -218,11 +294,13 @@ func (s *DiagnosticsService) StartDiagnostics(profileID string) error {
 	if !ok {
 		return errors.New("profile not found")
 	}
-	AppLogf("INFO", "[DIAG] Starting deep diagnostics for %q (%s)", p.Name, p.ServerAddr)
 	st := DefaultSettings()
 	if s.settings != nil {
 		st = s.settings.GetSettings()
 	}
+	mode, obfs, noDTLS, _ := resolveEffectiveProfileConfig(st, p)
+	ep := resolveTargetEndpoints(st, p, mode, noDTLS)
+	AppLogf("INFO", "[DIAG] Starting deep diagnostics for %q (%s, listener=%s, source=%s)", p.Name, ep.PeerAddr, ep.Listener, ep.PortSource)
 
 	s.diagMu.Lock()
 	if s.diagActive && s.diagCancel != nil {
@@ -233,28 +311,7 @@ func (s *DiagnosticsService) StartDiagnostics(profileID string) error {
 	s.diagActive = true
 	s.diagMu.Unlock()
 
-	mode := st.Mode
-	if p.ModeOverride != "" {
-		mode = p.ModeOverride
-	}
-	obfs := st.ObfsMode
-	if p.ObfsOverride != "" {
-		obfs = p.ObfsOverride
-	}
-	noDTLS := st.NoDTLS
-	if p.NoDTLSOverride == "true" {
-		noDTLS = true
-	} else if p.NoDTLSOverride == "false" {
-		noDTLS = false
-	}
-
-	diagPorts := map[string]int{}
-	if p.DirectPort > 0 {
-		diagPorts["direct"] = p.DirectPort
-	}
-	if p.RawPort > 0 {
-		diagPorts["raw"] = p.RawPort
-	}
+	diagPorts := ep.diagPortsMap()
 
 	go func() {
 		defer func() {
@@ -265,7 +322,7 @@ func (s *DiagnosticsService) StartDiagnostics(profileID string) error {
 			s.diagMu.Unlock()
 		}()
 		core.RunDiagnostics(ctx, core.DiagRunConfig{
-			PeerAddr:       p.ServerAddr,
+			PeerAddr:       ep.PeerAddr,
 			Password:       p.Password,
 			DeviceID:       GetOrCreateDeviceID(),
 			Hashes:         p.Hashes,
@@ -312,26 +369,4 @@ func (s *DiagnosticsService) TestBypassRules(rawRules string) BypassBuildResult 
 	res := BuildBypassCIDRs(ctx, rawRules, effectiveDNSFallback(st.DNSFallback))
 	AppLogf("INFO", "[DIAG] Tested split routing rules: resolved=%d, unresolved=%d", len(res.CIDRs), len(res.Unresolved))
 	return res
-}
-
-func itoaSafe(v int) string {
-	if v <= 0 {
-		return ""
-	}
-	return string([]byte{}) + fmtInt(v)
-}
-
-func fmtInt(v int) string {
-	// lightweight helper without adding extra imports
-	if v == 0 {
-		return "0"
-	}
-	var buf [12]byte
-	pos := len(buf)
-	for v > 0 {
-		pos--
-		buf[pos] = byte('0' + v%10)
-		v /= 10
-	}
-	return string(buf[pos:])
 }

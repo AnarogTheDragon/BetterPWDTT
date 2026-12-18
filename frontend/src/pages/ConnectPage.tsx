@@ -6,6 +6,7 @@ import {
   IconCheck,
   IconClipboardPlus,
   IconDevices,
+  IconEdit,
   IconExternalLink,
   IconHash,
   IconLock,
@@ -23,6 +24,14 @@ import {
   VKAuthState,
 } from "../lib/api";
 import { formatBytes, formatDuration, formatSpeed, formatTimestamp } from "../lib/format";
+import {
+  DEFAULT_DIRECT_PORT,
+  DEFAULT_RAW_PORT,
+  formatHostPort,
+  isValidPort,
+  isValidPortOrZero,
+  resolveEffectiveEndpoint,
+} from "../lib/ports";
 import { Lang, useT } from "../lib/i18n";
 import { ModalDialog } from "../components/ModalDialog";
 import { PowerOrb } from "../components/PowerOrb";
@@ -79,6 +88,12 @@ export function ConnectPage({
   const [hashesText, setHashesText] = useState("");
   const [savingHashes, setSavingHashes] = useState(false);
 
+  const [portsOpen, setPortsOpen] = useState(false);
+  const [dtlsPortDraft, setDtlsPortDraft] = useState(56000);
+  const [directPortDraft, setDirectPortDraft] = useState(0);
+  const [rawPortDraft, setRawPortDraft] = useState(0);
+  const [savingPorts, setSavingPorts] = useState(false);
+
   useEffect(() => {
     if (tunnel.state !== "connected") return;
     const id = setInterval(() => setNowSec(Math.floor(Date.now() / 1000)), 1000);
@@ -105,6 +120,13 @@ export function ConnectPage({
         : settings.noDtls || effectiveMode === "rawtun";
   const hasAnyOverride =
     modeLocked || obfsLocked || Boolean(activeProfile?.noDtlsOverride);
+  const effectiveTurnTransport = settings.turnTransport === "tcp" ? "tcp" : "udp";
+  const resolvedEndpoint = resolveEffectiveEndpoint(
+    activeProfile,
+    settings,
+    effectiveMode,
+    effectiveNoDtls,
+  );
 
   const authMode = settings.vkAuthMode;
   const profileHashesCount = activeProfile?.hashes?.length ?? 0;
@@ -141,6 +163,7 @@ export function ConnectPage({
   };
 
   const handleSelectProfile = async (id: string) => {
+    if (isBusy) return;
     try {
       await api.profiles.SetActiveProfile(id);
       await onUpdateSettings({ ...settings, activeProfileId: id });
@@ -204,7 +227,7 @@ export function ConnectPage({
 
   const handleSaveHashes = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!activeProfile || savingHashes) return;
+    if (!activeProfile || savingHashes || isBusy) return;
     setSavingHashes(true);
     try {
       const parsed = hashesText
@@ -222,6 +245,47 @@ export function ConnectPage({
       onToast(err instanceof Error ? err.message : String(err));
     } finally {
       setSavingHashes(false);
+    }
+  };
+
+  const handleOpenPortsModal = () => {
+    if (!activeProfile) return;
+    setDtlsPortDraft(resolvedEndpoint.dtlsPort);
+    setDirectPortDraft(activeProfile.directPort);
+    setRawPortDraft(activeProfile.rawPort);
+    setPortsOpen(true);
+  };
+
+  const handleSavePorts = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!activeProfile || savingPorts || isBusy) return;
+    const dtlsNum = Number(dtlsPortDraft);
+    const directNum = Number(directPortDraft);
+    const rawNum = Number(rawPortDraft);
+    if (
+      !isValidPort(dtlsNum) ||
+      !isValidPortOrZero(directNum) ||
+      !isValidPortOrZero(rawNum)
+    ) {
+      onToast(t("errInvalidPortsRange"));
+      return;
+    }
+    setSavingPorts(true);
+    try {
+      const nextServerAddr = formatHostPort(resolvedEndpoint.host, dtlsNum) || activeProfile.serverAddr;
+      await api.profiles.SaveProfile({
+        ...activeProfile,
+        serverAddr: nextServerAddr,
+        directPort: directNum,
+        rawPort: rawNum,
+      });
+      await onRefreshProfiles?.();
+      setPortsOpen(false);
+      onToast(t("portsSavedToast"));
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : String(err));
+    } finally {
+      setSavingPorts(false);
     }
   };
 
@@ -250,7 +314,7 @@ export function ConnectPage({
             <button
               type="button"
               className="btn"
-              disabled={pinging}
+              disabled={pinging || isBusy}
               onClick={handlePingActive}
             >
               <IconActivity size={16} />
@@ -284,6 +348,15 @@ export function ConnectPage({
             >
               {t("cancelBtn")}
             </button>
+          </div>
+        </div>
+      )}
+
+      {isBusy && (
+        <div className="alert warn" role="status">
+          <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+            <IconLock size={16} style={{ flexShrink: 0 }} aria-hidden="true" />
+            <span>{t("settingsLockedBanner")}</span>
           </div>
         </div>
       )}
@@ -348,15 +421,33 @@ export function ConnectPage({
 
             {activeProfile && (
               <div className="connect-server-strip">
-                <span className="mono" style={{ fontSize: 12.5, color: "var(--text-muted)" }}>
-                  {activeProfile.serverAddr}
-                </span>
+                <div className="row-actions" style={{ gap: 8 }}>
+                  <span className="mono" style={{ fontSize: 12.5, color: "var(--text-muted)" }}>
+                    {resolvedEndpoint.targetAddr}
+                  </span>
+                  <span className="badge">
+                    {resolvedEndpoint.listener === "raw"
+                      ? `Raw-IP :${resolvedEndpoint.rawPort}`
+                      : resolvedEndpoint.listener === "direct"
+                        ? `Direct :${resolvedEndpoint.directPort}`
+                        : `DTLS :${resolvedEndpoint.dtlsPort}`}
+                  </span>
+                </div>
                 <div className="row-actions">
                   {hasAnyOverride && (
                     <span className="badge accent" title={t("profileOverrideHint")}>
                       <IconLock size={12} /> {t("profileOverrideBadge")}
                     </span>
                   )}
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    disabled={isBusy}
+                    onClick={handleOpenPortsModal}
+                  >
+                    <IconEdit size={14} />
+                    {t("editPortsBtn")}
+                  </button>
                   {needsHashes && (
                     <button
                       type="button"
@@ -528,8 +619,8 @@ export function ConnectPage({
                 <legend>{t("vkAuthLegend")}</legend>
                 {[
                   { val: "teams", label: t("authTeamsShort") },
-                  { val: "anonymous", label: t("authAnonShort") },
                   { val: "account", label: t("authAccountShort") },
+                  { val: "anonymous", label: t("authAnonShort") },
                 ].map((a) => (
                   <label key={a.val} className="radio-chip">
                     <input
@@ -551,7 +642,15 @@ export function ConnectPage({
               )}
 
               {authMode === "anonymous" && (
-                <span className="field-hint">{t("vkLinksModeDesc")}</span>
+                <div className="form-stack" style={{ gap: 8 }}>
+                  <span className="field-hint">{t("vkLinksModeDesc")}</span>
+                  <div className="alert warn" role="note" style={{ margin: 0, padding: "8px 12px" }}>
+                    <div style={{ display: "flex", alignItems: "flex-start", gap: 8 }}>
+                      <IconAlertTriangle size={16} style={{ flexShrink: 0, marginTop: 2 }} />
+                      <span style={{ fontSize: 12.5 }}>{t("vkLinksOutdatedWarn")}</span>
+                    </div>
+                  </div>
+                </div>
               )}
 
               {authMode === "account" && (
@@ -620,37 +719,53 @@ export function ConnectPage({
               )}
             </div>
 
-            <div className="row-actions">
-              <label className="checkbox-row">
-                <input
-                  type="checkbox"
-                  disabled={isBusy || noDtlsLocked}
-                  checked={effectiveNoDtls}
-                  onChange={(e) =>
-                    onUpdateSettings({ ...settings, noDtls: e.target.checked })
-                  }
-                />
-                <span>
-                  {t("directNoDtlsLabel")}
-                  {activeProfile?.noDtlsOverride
-                    ? ` (${t("profileOverrideBadge")})`
-                    : ""}
+            <div className="connect-panel-box">
+              <div className="field">
+                <fieldset className="radio-group" disabled={isBusy}>
+                  <legend>{t("turnTransportLabel")}</legend>
+                  {[
+                    { val: "udp", label: "UDP" },
+                    { val: "tcp", label: "TCP" },
+                  ].map((tr) => (
+                    <label key={tr.val} className="radio-chip">
+                      <input
+                        type="radio"
+                        name="quick-turn-transport"
+                        value={tr.val}
+                        checked={effectiveTurnTransport === tr.val}
+                        onChange={() =>
+                          onUpdateSettings({ ...settings, turnTransport: tr.val })
+                        }
+                      />
+                      {tr.label}
+                    </label>
+                  ))}
+                </fieldset>
+                <span className="field-hint">{t("turnTransportHint")}</span>
+              </div>
+
+              <div className="field">
+                <label className="checkbox-row">
+                  <input
+                    type="checkbox"
+                    disabled={isBusy || noDtlsLocked}
+                    checked={effectiveNoDtls}
+                    aria-describedby="connect-nodtls-hint"
+                    onChange={(e) =>
+                      onUpdateSettings({ ...settings, noDtls: e.target.checked })
+                    }
+                  />
+                  <span>
+                    {t("directNoDtlsLabel")}
+                    {activeProfile?.noDtlsOverride
+                      ? ` (${t("profileOverrideBadge")})`
+                      : ""}
+                  </span>
+                </label>
+                <span id="connect-nodtls-hint" className="field-hint">
+                  {t("directNoDtlsHint")}
                 </span>
-              </label>
-              <label className="checkbox-row">
-                <input
-                  type="checkbox"
-                  disabled={isBusy}
-                  checked={settings.turnTransport === "tcp"}
-                  onChange={(e) =>
-                    onUpdateSettings({
-                      ...settings,
-                      turnTransport: e.target.checked ? "tcp" : "udp",
-                    })
-                  }
-                />
-                <span>{t("turnTcpLabel")}</span>
-              </label>
+              </div>
             </div>
           </div>
         </div>
@@ -696,7 +811,9 @@ export function ConnectPage({
           >
             <IconShieldCheck size={15} />
             <span>
-              {t("obfsShort")}: <b>{effectiveObfs.toUpperCase()}</b> · {t("dnsShort")}:{" "}
+              {t("obfsShort")}: <b>{effectiveObfs.toUpperCase()}</b> ·{" "}
+              {t("turnTransportShort")}:{" "}
+              <b>{effectiveTurnTransport.toUpperCase()}</b> · {t("dnsShort")}:{" "}
               <b>{settings.goDns}</b> · {t("routesShort")}:{" "}
               <b>
                 {settings.bypassMode === "all"
@@ -782,6 +899,7 @@ export function ConnectPage({
               id="connect-hashes-textarea"
               className="textarea mono"
               rows={5}
+              disabled={isBusy}
               value={hashesText}
               onChange={(e) => setHashesText(e.target.value)}
             />
@@ -798,9 +916,83 @@ export function ConnectPage({
             <button
               type="submit"
               className="btn btn-primary"
-              disabled={savingHashes}
+              disabled={savingHashes || isBusy}
             >
               <IconCheck size={15} /> {savingHashes ? t("savingLabel") : t("saveBtn")}
+            </button>
+          </div>
+        </form>
+      </ModalDialog>
+
+      <ModalDialog
+        open={portsOpen}
+        onClose={() => setPortsOpen(false)}
+        closeLabel={t("closeBtn")}
+        title={`${t("editPortsTitle")} · ${activeProfile?.name ?? ""}`}
+      >
+        <form className="form-stack" onSubmit={handleSavePorts}>
+          <p className="field-hint">{t("editPortsHint")}</p>
+          <div className="grid-3">
+            <div className="field">
+              <label htmlFor="connect-dtls-port">{t("dtlsPortLabel")}</label>
+              <input
+                id="connect-dtls-port"
+                type="number"
+                min={1}
+                max={65535}
+                className="input mono"
+                disabled={isBusy}
+                value={dtlsPortDraft}
+                onChange={(e) => setDtlsPortDraft(Number(e.target.value))}
+              />
+            </div>
+            <div className="field">
+              <label htmlFor="connect-direct-port">{t("profileDirectPortLabel")}</label>
+              <input
+                id="connect-direct-port"
+                type="number"
+                min={0}
+                max={65535}
+                className="input mono"
+                disabled={isBusy}
+                value={directPortDraft}
+                onChange={(e) => setDirectPortDraft(Number(e.target.value) || 0)}
+              />
+              <span className="field-hint">
+                {t("profPortsAutoHint")}: {settings.defaultDirectPort || DEFAULT_DIRECT_PORT}
+              </span>
+            </div>
+            <div className="field">
+              <label htmlFor="connect-raw-port">{t("profileRawPortLabel")}</label>
+              <input
+                id="connect-raw-port"
+                type="number"
+                min={0}
+                max={65535}
+                className="input mono"
+                disabled={isBusy}
+                value={rawPortDraft}
+                onChange={(e) => setRawPortDraft(Number(e.target.value) || 0)}
+              />
+              <span className="field-hint">
+                {t("profPortsAutoHint")}: {settings.defaultRawPort || DEFAULT_RAW_PORT}
+              </span>
+            </div>
+          </div>
+          <div className="row-actions" style={{ justifyContent: "flex-end" }}>
+            <button
+              type="button"
+              className="btn"
+              onClick={() => setPortsOpen(false)}
+            >
+              {t("cancelBtn")}
+            </button>
+            <button
+              type="submit"
+              className="btn btn-primary"
+              disabled={savingPorts || isBusy}
+            >
+              <IconCheck size={15} /> {savingPorts ? t("savingLabel") : t("saveBtn")}
             </button>
           </div>
         </form>

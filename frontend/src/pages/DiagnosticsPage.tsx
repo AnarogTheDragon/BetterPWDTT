@@ -1,7 +1,10 @@
 import { useEffect, useState } from "react";
 import {
+  IconAlertTriangle,
   IconBug,
   IconCheck,
+  IconLock,
+  IconLogin,
   IconPlayerPlay,
   IconPlayerStop,
   IconWorldSearch,
@@ -14,6 +17,8 @@ import {
   onEvent,
   Profile,
   Settings,
+  TunnelStatus,
+  VKAuthState,
 } from "../lib/api";
 import {
   DNS_PROVIDER_OPTIONS,
@@ -25,6 +30,8 @@ interface DiagnosticsPageProps {
   lang: Lang;
   settings: Settings;
   profiles: Profile[];
+  tunnel: TunnelStatus;
+  vkAuth: VKAuthState;
   onToast: (msg: string) => void;
 }
 
@@ -34,9 +41,12 @@ export function DiagnosticsPage({
   lang,
   settings,
   profiles,
+  tunnel,
+  vkAuth,
   onToast,
 }: DiagnosticsPageProps) {
   const t = useT(lang);
+  const isBusy = tunnel.state === "connected" || tunnel.state === "connecting";
   const [tab, setTab] = useState<DiagTab>("netdiag");
 
   // Tab 1: NetDiag
@@ -47,11 +57,14 @@ export function DiagnosticsPage({
   const [steps, setSteps] = useState<Record<string, DiagEvent>>({});
   const [verdict, setVerdict] = useState<DiagEvent | null>(null);
 
-  // Tab 2: Hash Checker
+  // Tab 2: Hash Checker (never runs in "teams" mode; uses VK Account if signed in, or Anonymous check)
   const [hashesInput, setHashesInput] = useState(() => {
     const active = profiles.find((p) => p.id === settings.activeProfileId) ?? profiles[0];
     return (active?.hashes ?? []).join("\n");
   });
+  const [hashCheckAuthMode, setHashCheckAuthMode] = useState<"account" | "anonymous">(() =>
+    vkAuth.loggedIn || settings.vkAuthMode === "account" ? "account" : "anonymous",
+  );
   const [hashResults, setHashResults] = useState<HashCheckResult[]>([]);
   const [checkingHashes, setCheckingHashes] = useState(false);
 
@@ -59,6 +72,12 @@ export function DiagnosticsPage({
   const [dnsTarget, setDnsTarget] = useState(settings.goDns || "yandex");
   const [dnsResult, setDnsResult] = useState<DNSProbeResult | null>(null);
   const [probingDns, setProbingDns] = useState(false);
+
+  useEffect(() => {
+    if (vkAuth.loggedIn) {
+      setHashCheckAuthMode("account");
+    }
+  }, [vkAuth.loggedIn]);
 
   useEffect(() => {
     const offDiag = onEvent<DiagEvent>("diag:event", (ev) => {
@@ -89,6 +108,7 @@ export function DiagnosticsPage({
   }, []);
 
   const handleRunDiag = async () => {
+    if (isBusy) return;
     const pid = diagProfileId || settings.activeProfileId || profiles[0]?.id;
     if (!pid) {
       onToast(t("diagPickProfileToast"));
@@ -107,13 +127,13 @@ export function DiagnosticsPage({
 
   const handleCheckHashes = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!hashesInput.trim()) return;
+    if (isBusy || !hashesInput.trim()) return;
     setHashResults([]);
     setCheckingHashes(true);
     try {
       const res = await api.diagnostics.CheckHashes(
         hashesInput,
-        settings.vkAuthMode,
+        hashCheckAuthMode,
         settings.vkAnonPath,
         settings.captchaMode,
       );
@@ -127,6 +147,7 @@ export function DiagnosticsPage({
 
   const handleProbeDNS = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isBusy) return;
     setProbingDns(true);
     try {
       const res = await api.diagnostics.ProbeDNS(dnsTarget, settings.dnsFallback);
@@ -139,6 +160,7 @@ export function DiagnosticsPage({
   };
 
   const stepList = Object.values(steps);
+  const hasAnonAuthError = hashResults.some((r) => r.status === "auth");
 
   return (
     <div>
@@ -147,7 +169,22 @@ export function DiagnosticsPage({
           <h1 className="page-title">{t("navDiagnostics")}</h1>
           <p className="page-subtitle">{t("diagSubtitle")}</p>
         </div>
+        {isBusy && (
+          <span className="badge warn">
+            <IconLock size={13} aria-hidden="true" />
+            {t("settingsLockedBadge")}
+          </span>
+        )}
       </div>
+
+      {isBusy && (
+        <div className="alert warn" role="status">
+          <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+            <IconLock size={16} style={{ flexShrink: 0 }} aria-hidden="true" />
+            <span>{t("diagLockedBanner")}</span>
+          </div>
+        </div>
+      )}
 
       <div className="tablist" role="tablist" aria-label={t("diagTablistAria")}>
         <button
@@ -190,6 +227,7 @@ export function DiagnosticsPage({
               <select
                 id="diag-prof"
                 className="select"
+                disabled={isBusy}
                 value={diagProfileId}
                 onChange={(e) => setDiagProfileId(e.target.value)}
               >
@@ -213,7 +251,12 @@ export function DiagnosticsPage({
                   <IconPlayerStop size={16} /> {t("stopDiag")}
                 </button>
               ) : (
-                <button type="button" className="btn btn-primary" onClick={handleRunDiag}>
+                <button
+                  type="button"
+                  className="btn btn-primary"
+                  disabled={isBusy}
+                  onClick={handleRunDiag}
+                >
                   <IconPlayerPlay size={16} /> {t("diagStartBtn")}
                 </button>
               )}
@@ -283,24 +326,88 @@ export function DiagnosticsPage({
 
       <div role="tabpanel" aria-labelledby="tab-hashes" hidden={tab !== "hashes"}>
         <form className="card form-stack" onSubmit={handleCheckHashes}>
-          <div className="field">
-            <label htmlFor="hash-input">{t("hashesInputLabel")}</label>
-            <textarea
-              id="hash-input"
-              className="textarea"
-              spellCheck={false}
-              placeholder="https://vk.com/call/join/..."
-              value={hashesInput}
-              onChange={(e) => setHashesInput(e.target.value)}
-            />
-          </div>
-          <div className="row-actions">
-            <button type="submit" className="btn btn-primary" disabled={checkingHashes}>
-              <IconCheck size={16} />
-              {checkingHashes ? t("checkingHashesLabel") : t("hashesBtn")}
+          <fieldset className="settings-lock-fieldset form-stack" disabled={isBusy || checkingHashes}>
+            <legend className="visually-hidden">{t("checkHashes")}</legend>
+
+            <fieldset className="radio-group">
+              <legend>{t("hashCheckModeLegend")}</legend>
+              <label className="radio-chip">
+                <input
+                  type="radio"
+                  name="hash-check-auth"
+                  value="account"
+                  checked={hashCheckAuthMode === "account"}
+                  onChange={() => setHashCheckAuthMode("account")}
+                />
+                {t("hashCheckAccountModeOpt")}
+              </label>
+              <label className="radio-chip">
+                <input
+                  type="radio"
+                  name="hash-check-auth"
+                  value="anonymous"
+                  checked={hashCheckAuthMode === "anonymous"}
+                  onChange={() => setHashCheckAuthMode("anonymous")}
+                />
+                {t("hashCheckAnonModeOpt")}
+              </label>
+            </fieldset>
+
+            <span className="field-hint">
+              {vkAuth.loggedIn ? t("hashCheckAutoAccountNote") : t("hashCheckAnonNote")}
+            </span>
+
+            <div className="field">
+              <label htmlFor="hash-input">{t("hashesInputLabel")}</label>
+              <textarea
+                id="hash-input"
+                className="textarea"
+                spellCheck={false}
+                placeholder="https://vk.com/call/join/..."
+                value={hashesInput}
+                onChange={(e) => setHashesInput(e.target.value)}
+              />
+            </div>
+
+            <div className="row-actions" style={{ justifyContent: "space-between" }}>
+              <button
+                type="submit"
+                className="btn btn-primary"
+                disabled={isBusy || checkingHashes}
+              >
+                <IconCheck size={16} />
+                {checkingHashes ? t("checkingHashesLabel") : t("hashesBtn")}
+              </button>
+              {!vkAuth.loggedIn && (
+                <button
+                  type="button"
+                  className="btn"
+                  disabled={isBusy}
+                  onClick={() => api.auth.OpenVKLogin()}
+                >
+                  <IconLogin size={15} /> {t("vkSignIn")}
+                </button>
+              )}
+            </div>
+          </fieldset>
+        </form>
+
+        {hasAnonAuthError && !vkAuth.loggedIn && (
+          <div className="alert warn" role="note" style={{ marginBlockStart: 12 }}>
+            <div style={{ display: "flex", alignItems: "flex-start", gap: 10 }}>
+              <IconAlertTriangle size={16} style={{ flexShrink: 0, marginTop: 2 }} />
+              <span>{t("hashCheckNeedAuthBanner")}</span>
+            </div>
+            <button
+              type="button"
+              className="btn btn-sm"
+              disabled={isBusy}
+              onClick={() => api.auth.OpenVKLogin()}
+            >
+              <IconLogin size={14} /> {t("vkSignIn")}
             </button>
           </div>
-        </form>
+        )}
 
         {hashResults.length > 0 && (
           <div className="card">
@@ -326,7 +433,7 @@ export function DiagnosticsPage({
                           className={`badge ${
                             r.status === "ok"
                               ? "ok"
-                              : r.status === "captcha" || r.status === "limited"
+                              : r.status === "captcha" || r.status === "limited" || r.status === "auth"
                                 ? "warn"
                                 : "err"
                           }`}
@@ -346,7 +453,8 @@ export function DiagnosticsPage({
 
       <div role="tabpanel" aria-labelledby="tab-dns" hidden={tab !== "dns"}>
         <form className="card form-stack" onSubmit={handleProbeDNS}>
-          <div className="field">
+          <fieldset className="settings-lock-fieldset field" disabled={isBusy || probingDns}>
+            <legend className="visually-hidden">{t("dnsProbe")}</legend>
             <label htmlFor="dns-preset">{t("dnsPresetLabel")}</label>
             <div className="input-with-toggle">
               <input
@@ -369,12 +477,16 @@ export function DiagnosticsPage({
                   );
                 })}
               </datalist>
-              <button type="submit" className="btn btn-primary" disabled={probingDns}>
+              <button
+                type="submit"
+                className="btn btn-primary"
+                disabled={isBusy || probingDns}
+              >
                 <IconWorldSearch size={16} />
                 {probingDns ? t("probingDnsLabel") : t("probeDnsBtn")}
               </button>
             </div>
-          </div>
+          </fieldset>
           {dnsResult && (
             <div className={`alert ${dnsResult.error ? "err" : "ok"}`}>
               <div>

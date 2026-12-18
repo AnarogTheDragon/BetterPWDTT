@@ -274,7 +274,13 @@ export function App() {
     return () => window.removeEventListener("paste", onPaste);
   }, []);
 
+  const isTunnelBusy = tunnel.state === "connected" || tunnel.state === "connecting";
+
   const handleUpdateSettings = async (next: Settings) => {
+    if (isTunnelBusy) {
+      pushToast(t("settingsLockedBanner"));
+      return;
+    }
     const prev = settings;
     setSettings(next);
     try {
@@ -292,11 +298,19 @@ export function App() {
   };
 
   const handleResetSettings = async () => {
+    if (isTunnelBusy) {
+      pushToast(t("settingsLockedBanner"));
+      return;
+    }
     const reset = await api.settings.ResetSettings();
     setSettings(reset);
   };
 
   const handleUpdateLogPrefs = async (verboseLogs: boolean, logsAutoScroll: boolean) => {
+    if (isTunnelBusy) {
+      pushToast(t("settingsLockedBanner"));
+      return;
+    }
     setSettings((prev) => ({ ...prev, verboseLogs, logsAutoScroll }));
     try {
       const saved = await api.settings.SetLogPreferences(verboseLogs, logsAutoScroll);
@@ -427,6 +441,8 @@ export function App() {
             lang={lang}
             settings={settings}
             profiles={profiles}
+            tunnel={tunnel}
+            vkAuth={vkAuth}
             onToast={pushToast}
           />
         )}
@@ -435,6 +451,7 @@ export function App() {
           <BypassPage
             lang={lang}
             settings={settings}
+            tunnel={tunnel}
             onUpdateSettings={handleUpdateSettings}
             onToast={pushToast}
           />
@@ -446,6 +463,7 @@ export function App() {
             logs={logs}
             verboseLogs={settings.verboseLogs}
             autoScroll={settings.logsAutoScroll}
+            locked={isTunnelBusy}
             onUpdateLogPrefs={handleUpdateLogPrefs}
             onClearLogs={async () => {
               await api.tunnel.ClearLogs();
@@ -458,6 +476,7 @@ export function App() {
           <SettingsPage
             lang={lang}
             settings={settings}
+            tunnel={tunnel}
             appInfo={appInfo}
             vkAuth={vkAuth}
             updateResult={updateResult}

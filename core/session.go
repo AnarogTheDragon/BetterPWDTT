@@ -147,9 +147,10 @@ func RunSession(
 	peer *net.UDPAddr,
 	d *Dispatcher,
 	localPort string,
-	getConfig bool,
+	cfgCoord *configCoordinator,
 	configCh chan<- string,
 	sessionID int,
+	attemptOffset int,
 	creds *Credentials,
 	deviceID, password string,
 	stats *Stats,
@@ -161,7 +162,7 @@ func RunSession(
 	var firstWireWrite uint32
 	var firstWireRead uint32
 
-	target, err := selectTurnTarget(tp, creds.TurnURLs, sessionID)
+	target, err := selectTurnTarget(tp, creds.TurnURLs, sessionID+attemptOffset)
 	if err != nil {
 		return false, err
 	}
@@ -179,7 +180,11 @@ func RunSession(
 	defer stopTurnOnCancel()
 	defer turnConnCloser.Close()
 
-	log.Printf("[СЕССИЯ #%d] TURN %s (%s)", sessionID, strings.ToUpper(target.Transport), turnAddr)
+	if attemptOffset > 0 && len(tp.Hosts) == 0 && len(creds.TurnURLs) > 1 {
+		log.Printf("[СЕССИЯ #%d] TURN %s (%s) [ротация #%d]", sessionID, strings.ToUpper(target.Transport), turnAddr, attemptOffset)
+	} else {
+		log.Printf("[СЕССИЯ #%d] TURN %s (%s)", sessionID, strings.ToUpper(target.Transport), turnAddr)
+	}
 
 	// RequestedAddressFamily
 	var addrFamily turn.RequestedAddressFamily
@@ -269,11 +274,12 @@ func RunSession(
 	}()
 
 	useWrap := len(tp.WrapKey) == wrapKeyLen
+	isDirect := useWrap && (tp.NoDTLS || tp.RawMode)
 
 	var activeConn net.Conn
 	var relayWg sync.WaitGroup
 
-	if useWrap && (tp.NoDTLS || tp.RawMode) {
+	if isDirect {
 		// ─── Прямой режим: RTP-obfs AEAD прямо поверх TURN relay, без DTLS ───
 		obfsCfg, obfsErr := NewObfsConfig(tp.ObfsMode)
 		if obfsErr != nil {
@@ -457,57 +463,113 @@ func RunSession(
 		activeConn = dtlsConn
 	}
 	defer activeConn.Close()
+	stopConn := context.AfterFunc(sessCtx, func() {
+		_ = activeConn.SetDeadline(time.Now())
+		if !isDirect {
+			_ = activeConn.Close()
+		}
+	})
+	defer stopConn()
+
+	// Запрос конфига координируется ПОСЛЕ хендшейка/инициализации, чтобы зависший
+	// или мёртвый TURN relay не блокировал здоровых воркеров на 20с, а братские
+	// воркеры отправляли AUTH только после привязки deviceID на сервере.
+	var roleAcquired, roleReleased bool
+	defer func() {
+		if roleAcquired && !roleReleased {
+			cfgCoord.complete(configDelivered)
+		}
+	}()
+
+	getConfig, roleErr := cfgCoord.acquireRole(sessCtx)
+	if roleErr != nil {
+		return false, roleErr
+	}
+	roleAcquired = getConfig
+
+	protoLabel := "DTLS"
+	if isDirect {
+		protoLabel = "Direct"
+	}
+
+	if getConfig && configCh != nil && tp.RawMode {
+		log.Printf("[ВОРКЕР #%d] Запрашиваю RAW-конфиг (GETCONF_RAW, %s) через %s → %s", sessionID, protoLabel, turnAddr, peer)
+		var (
+			ip, dnsCSV string
+			mtu        int
+			confErr    error
+		)
+		if isDirect {
+			ip, dnsCSV, mtu, confErr = RequestRawConfigDirect(activeConn, deviceID, password)
+		} else {
+			ip, dnsCSV, mtu, confErr = RequestRawConfig(activeConn, deviceID, password)
+		}
+		if confErr != nil {
+			cfgCoord.complete(false)
+			roleReleased = true
+			log.Printf("[ВОРКЕР #%d] Ошибка RAW-конфига (освобождаю слот): %v", sessionID, confErr)
+			return false, confErr
+		}
+		if ip == "" {
+			cfgCoord.complete(false)
+			roleReleased = true
+			log.Printf("[ВОРКЕР #%d] Сервер пока не выдал IP туннеля (NOCONF), повторяю...", sessionID)
+			return false, fmt.Errorf("CONFIG_NOT_READY: сервер пока не выдал RAWCONF (NOCONF)")
+		}
+		conf := fmt.Sprintf("RAWCONF:%s|%s|%d", ip, dnsCSV, mtu)
+		select {
+		case configCh <- conf:
+			configDelivered = true
+			log.Printf("[ВОРКЕР #%d] RAW-конфиг получен, IP туннеля %s (MTU %d)", sessionID, ip, mtu)
+		default:
+			configDelivered = true
+			log.Printf("[ВОРКЕР #%d] RAW-конфиг уже получен другим воркером", sessionID)
+		}
+		cfgCoord.complete(true)
+		roleReleased = true
+	} else if getConfig && configCh != nil {
+		log.Printf("[ВОРКЕР #%d] Запрашиваю WireGuard конфиг (GETCONF, %s) через %s → %s", sessionID, protoLabel, turnAddr, peer)
+		var (
+			conf    string
+			confErr error
+		)
+		if isDirect {
+			conf, confErr = RequestConfigDirect(activeConn, localPort, deviceID, password)
+		} else {
+			conf, confErr = RequestConfig(activeConn, localPort, deviceID, password)
+		}
+		if confErr != nil {
+			cfgCoord.complete(false)
+			roleReleased = true
+			log.Printf("[ВОРКЕР #%d] Ошибка WG-конфига (освобождаю слот): %v", sessionID, confErr)
+			return false, confErr
+		}
+		if conf == "" {
+			cfgCoord.complete(false)
+			roleReleased = true
+			log.Printf("[ВОРКЕР #%d] Сервер пока не выдал WireGuard-конфиг (NOCONF), повторяю...", sessionID)
+			return false, fmt.Errorf("CONFIG_NOT_READY: сервер пока не выдал WireGuard конфиг (NOCONF)")
+		}
+		select {
+		case configCh <- conf:
+			configDelivered = true
+			log.Printf("[ВОРКЕР #%d] WireGuard-конфиг получен", sessionID)
+		default:
+			configDelivered = true
+			log.Printf("[ВОРКЕР #%d] Конфиг уже получен другим воркером", sessionID)
+		}
+		cfgCoord.complete(true)
+		roleReleased = true
+	} else {
+		DebugLogf("[WORKER #%d] Sending AUTH (%s -> %s via %s)", sessionID, turnAddr, peer, protoLabel)
+		if authErr := SendAuth(activeConn, deviceID, password); authErr != nil {
+			log.Printf("[ВОРКЕР #%d] Ошибка авторизации: %v", sessionID, authErr)
+			return false, fmt.Errorf("ошибка AUTH: %w", authErr)
+		}
+	}
 
 	stats.ActiveConnections.Add(1)
 	defer stats.ActiveConnections.Add(-1)
-
-	// Запрос конфига
-	if getConfig && configCh != nil && tp.RawMode {
-		ip, dnsCSV, mtu, confErr := RequestRawConfig(activeConn, deviceID, password)
-		if confErr != nil {
-			errStr := confErr.Error()
-			if strings.Contains(errStr, "FATAL_AUTH") {
-				return false, confErr
-			}
-			log.Printf("[ВОРКЕР #%d] Ошибка RAW-конфига: %v", sessionID, confErr)
-		} else if ip != "" {
-			conf := fmt.Sprintf("RAWCONF:%s|%s|%d", ip, dnsCSV, mtu)
-			select {
-			case configCh <- conf:
-				configDelivered = true
-				log.Printf("[ВОРКЕР #%d] RAW-конфиг получен, IP туннеля %s", sessionID, ip)
-			default:
-				configDelivered = true
-				log.Printf("[ВОРКЕР #%d] RAW-конфиг уже получен другим воркером", sessionID)
-			}
-		} else {
-			log.Printf("[ВОРКЕР #%d] Сервер пока не выдал IP туннеля, повторю позже", sessionID)
-		}
-	} else if getConfig && configCh != nil {
-		conf, confErr := RequestConfig(activeConn, localPort, deviceID, password)
-		if confErr != nil {
-			errStr := confErr.Error()
-			if strings.Contains(errStr, "FATAL_AUTH") {
-				return false, confErr
-			}
-			log.Printf("[ВОРКЕР #%d] Ошибка конфига: %v", sessionID, confErr)
-		} else if conf != "" {
-			select {
-			case configCh <- conf:
-				configDelivered = true
-				log.Printf("[ВОРКЕР #%d] Конфиг получен", sessionID)
-			default:
-				configDelivered = true
-				log.Printf("[ВОРКЕР #%d] Конфиг уже получен другим воркером", sessionID)
-			}
-		} else {
-			log.Printf("[ВОРКЕР #%d] Сервер пока не выдал WireGuard-конфиг, повторю позже", sessionID)
-		}
-	} else {
-		if authErr := SendAuth(activeConn, deviceID, password); authErr != nil {
-			log.Printf("[ВОРКЕР #%d] Ошибка авторизации: %v", sessionID, authErr)
-		}
-	}
 
 	log.Printf("[ВОРКЕР #%d] [READY] Поток работает: TURN %s (relay %s) → сервер %s", sessionID, turnAddr, relay.LocalAddr(), peer)
 	if getVkAuthMode() == vkAuthModeTeams {
@@ -527,11 +589,6 @@ func RunSession(
 	var proxyWg sync.WaitGroup
 	proxyWg.Add(3) // +1 for keepalive goroutine
 	sessionErrCh := make(chan error, 1)
-
-	stopConn := context.AfterFunc(sessCtx, func() {
-		_ = activeConn.SetDeadline(time.Now())
-	})
-	defer stopConn()
 
 	if tp.RawMode {
 		// Транспорт — UDP через TURN, у сервера нет способа узнать о разрыве

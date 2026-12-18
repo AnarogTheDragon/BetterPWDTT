@@ -24,7 +24,7 @@ import (
 )
 
 const (
-	settingsSchemaVersion   = 2
+	settingsSchemaVersion   = 3
 	maxSettingsFileBytes    = 256 << 10 // 256 KB safety limit against corrupted/bloated files
 	maxBypassRuleBytes      = 64 << 10
 	UpdateGitHubRepo        = "AnarogTheDragon/BetterPWDTT"
@@ -34,6 +34,7 @@ const (
 
 // Settings holds persistent user preferences and global tunnel defaults.
 type Settings struct {
+	SchemaVersion  int    `json:"schemaVersion,omitempty"`
 	Theme          string `json:"theme"`          // "dark" | "light" | "system"
 	Language       string `json:"language"`       // "en" | "ru"
 	MinimizeToTray bool   `json:"minimizeToTray"` // hide to tray on close
@@ -110,6 +111,8 @@ type UpdateCheckResult struct {
 	CheckedAt      int64  `json:"checkedAt"`
 }
 
+var errSettingsLockedWhileActive = errors.New("disconnect the tunnel before changing settings")
+
 // SettingsService manages BetterPWDTT settings, integrity verification, crash protection, autostart, URI scheme, bug reports, and update checks.
 type SettingsService struct {
 	mu              sync.Mutex
@@ -117,6 +120,21 @@ type SettingsService struct {
 	loaded          bool
 	recoveryWarning string
 	githubAPIBase   string
+	isTunnelActive  func() bool
+}
+
+// setTunnelActiveChecker registers a callback used to block settings mutations while the tunnel is connecting or connected.
+func (s *SettingsService) setTunnelActiveChecker(fn func() bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.isTunnelActive = fn
+}
+
+func (s *SettingsService) tunnelActive() bool {
+	s.mu.Lock()
+	fn := s.isTunnelActive
+	s.mu.Unlock()
+	return fn != nil && fn()
 }
 
 func NewSettingsService() *SettingsService {
@@ -126,6 +144,7 @@ func NewSettingsService() *SettingsService {
 // DefaultSettings returns safe English-default settings.
 func DefaultSettings() Settings {
 	return Settings{
+		SchemaVersion:      settingsSchemaVersion,
 		Theme:              "dark",
 		Language:           "en",
 		MinimizeToTray:     true,
@@ -148,8 +167,8 @@ func DefaultSettings() Settings {
 		SocksAddr:          "127.0.0.1:1080",
 		SetSystemProxy:     false,
 		DiagAuto:           true,
-		DefaultDirectPort:  56003,
-		DefaultRawPort:     56004,
+		DefaultDirectPort:  56002,
+		DefaultRawPort:     56003,
 		BypassMode:         "all",
 		BypassRules:        "",
 		UpdateCheckEnabled: false,
@@ -562,6 +581,16 @@ func sanitizeSettings(s Settings) (Settings, []string) {
 		fixes = append(fixes, "socksAuth")
 	}
 
+	if s.SchemaVersion < settingsSchemaVersion {
+		// Migrate legacy pre-v2.0.11 default port pair (56003/56004) to qWDTT server defaults (56002 Direct UDP / 56003 Raw UDP).
+		if s.DefaultDirectPort == 56003 && s.DefaultRawPort == 56004 {
+			s.DefaultDirectPort = def.DefaultDirectPort
+			s.DefaultRawPort = def.DefaultRawPort
+		}
+		s.SchemaVersion = settingsSchemaVersion
+		fixes = append(fixes, "schema_migrated")
+	}
+
 	if s.DefaultDirectPort < 1 || s.DefaultDirectPort > 65535 {
 		if s.DefaultDirectPort != 0 {
 			fixes = append(fixes, "defaultDirectPort")
@@ -574,9 +603,9 @@ func sanitizeSettings(s Settings) (Settings, []string) {
 		}
 		s.DefaultRawPort = def.DefaultRawPort
 		if s.DefaultRawPort == s.DefaultDirectPort {
-			s.DefaultRawPort = 56004
-			if s.DefaultDirectPort == 56004 {
-				s.DefaultRawPort = 56005
+			s.DefaultRawPort = 56003
+			if s.DefaultDirectPort == 56003 {
+				s.DefaultRawPort = 56004
 			}
 		}
 	}
@@ -745,10 +774,16 @@ func (s *SettingsService) ensureLoadedLocked() {
 			_ = s.persistLocked()
 		} else {
 			s.settings = disk
-			if len(fixes) > 0 && !(len(fixes) == 1 && fixes[0] == "checksum_resynced") {
-				s.recoveryWarning = fmt.Sprintf("Repaired invalid settings fields (%s) before startup.", strings.Join(fixes, ", "))
-				_ = s.persistLocked()
-			} else if len(fixes) == 1 && fixes[0] == "checksum_resynced" {
+			if len(fixes) > 0 {
+				var realFixes []string
+				for _, f := range fixes {
+					if f != "checksum_resynced" && f != "schema_migrated" {
+						realFixes = append(realFixes, f)
+					}
+				}
+				if len(realFixes) > 0 {
+					s.recoveryWarning = fmt.Sprintf("Repaired invalid settings fields (%s) before startup.", strings.Join(realFixes, ", "))
+				}
 				_ = s.persistLocked()
 			}
 		}
@@ -844,10 +879,15 @@ func (s *SettingsService) GetSettings() Settings {
 }
 
 func (s *SettingsService) SaveSettings(next Settings) (Settings, error) {
+	if s.tunnelActive() {
+		AppLog("WARNING", "[SETTINGS] Blocked settings update while tunnel is active")
+		return s.GetSettings(), errSettingsLockedWhileActive
+	}
 	if err := ValidateSettings(next); err != nil {
 		AppLogf("ERROR", "[SETTINGS] Rejected invalid settings update: %v", err)
 		return s.GetSettings(), err
 	}
+	next.SchemaVersion = settingsSchemaVersion
 	normalized, _ := sanitizeSettings(next)
 
 	s.mu.Lock()
@@ -880,6 +920,10 @@ func (s *SettingsService) SaveSettings(next Settings) (Settings, error) {
 
 // ResetSettings restores safe factory defaults (English UI, safe ports, autoConnect off).
 func (s *SettingsService) ResetSettings() (Settings, error) {
+	if s.tunnelActive() {
+		AppLog("WARNING", "[SETTINGS] Blocked settings reset while tunnel is active")
+		return s.GetSettings(), errSettingsLockedWhileActive
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.ensureLoadedLocked()
@@ -901,6 +945,10 @@ func (s *SettingsService) ResetSettings() (Settings, error) {
 
 // SetLogPreferences updates Debug mode (VerboseLogs) and LogsAutoScroll atomically without overwriting draft settings.
 func (s *SettingsService) SetLogPreferences(verboseLogs, logsAutoScroll bool) (Settings, error) {
+	if s.tunnelActive() {
+		AppLog("WARNING", "[SETTINGS] Blocked log preferences update while tunnel is active")
+		return s.GetSettings(), errSettingsLockedWhileActive
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.ensureLoadedLocked()
@@ -922,6 +970,10 @@ func (s *SettingsService) SetLogPreferences(verboseLogs, logsAutoScroll bool) (S
 
 // SetActiveSelection updates activeProfileId / activeGroupId directly without disturbing other settings.
 func (s *SettingsService) SetActiveSelection(profileID, groupID string) error {
+	if s.tunnelActive() {
+		AppLog("WARNING", "[SETTINGS] Blocked active profile switch while tunnel is active")
+		return errSettingsLockedWhileActive
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.ensureLoadedLocked()
@@ -965,6 +1017,10 @@ func (s *SettingsService) RegisterURIHandlers() error {
 }
 
 func (s *SettingsService) SetAutoStart(enabled bool) error {
+	if s.tunnelActive() {
+		AppLog("WARNING", "[SETTINGS] Blocked autostart update while tunnel is active")
+		return errSettingsLockedWhileActive
+	}
 	if err := SetAutoStart(enabled); err != nil {
 		AppLogf("ERROR", "[SETTINGS] SetAutoStart(%v) failed: %v", enabled, err)
 		return err
@@ -1171,8 +1227,8 @@ func (s *SettingsService) OpenLogsFolder() error {
 }
 
 var secretPatterns = []*regexp.Regexp{
-	regexp.MustCompile(`(?i)(password|pass|token|secret|credential|bearer|privatekey|passphrase)\s*[:=]\s*[^\s,;"]+`),
-	regexp.MustCompile(`(?i)(pass|dk)=[^&\s]+`),
+	regexp.MustCompile(`(?i)\b(sockspass|password|pass|token|secret|credential|bearer|privatekey|passphrase)\s*[:=]\s*[^\s,;"]+`),
+	regexp.MustCompile(`(?i)\b(pass|dk)=[^&\s]+`),
 }
 
 func redactSecrets(in string) string {

@@ -60,7 +60,7 @@ const en = {
   powerLabel: "Power (Threads)",
   threadsPerCallLabel: "Threads (1 call)",
   teamsCallsHintPrefix: "Calls to be created:",
-  teamsCallsRecHint: "Recommended: 18–36 threads.",
+  teamsCallsRecHint: "Recommended: 18–36 threads (9 workers per call).",
   linksGroupsHintPrefix: "Worker groups:",
   linksGroupsRecHint: "Recommended: 18–36 threads (9 threads per group).",
   accountThreadsHint:
@@ -75,9 +75,12 @@ const en = {
   obfsDescVideo: "Traffic looks like a VK video call stream (VP8).",
   obfsDescUnified: "Combined audio + video RTP masking streams.",
   vkTeamsModeDesc: "No setup needed: no call links and no VK sign-in required.",
-  vkLinksModeDesc: "Backup method: uses your own VK call links anonymously without VK sign-in.",
+  vkLinksModeDesc:
+    "Backup method: uses your own VK call links anonymously without a VK account.",
+  vkLinksOutdatedWarn:
+    "Warning: VK Links without an account may not work right now while VK blocks anonymous calls (errors 960/9005). Keep it for if VK re-enables guest access, or switch to VK Teams or Account.",
   vkAccountBurnerWarn:
-    "If anonymous sign-in doesn't work. Use a separate burner VK account, never your main account: we are not responsible for VK restrictions such as account freezes.",
+    "Uses your own VK call links with a signed-in VK account. Use a separate burner VK account, never your main account: we are not responsible for VK restrictions such as account freezes.",
   vkAuthSincePrefix: "Signed in:",
   vkNeedsAuthDesc: "Sign in via WebView2 before connecting in Account mode.",
   tunnelModeLegend: "Tunnel Mode",
@@ -88,8 +91,22 @@ const en = {
   authTeamsShort: "VK Teams",
   authAnonShort: "VK Links",
   authAccountShort: "Account",
-  directNoDtlsLabel: "Direct No-DTLS (faster UDP without handshake)",
-  turnTcpLabel: "TURN TCP (use if UDP traffic is blocked)",
+  directNoDtlsLabel: "Direct No-DTLS (skip DTLS handshake to VPS)",
+  directNoDtlsHint:
+    "Works inside the tunnel between VK TURN and your VPS (applies cleanly with both UDP and TCP TURN transport). OFF: runs a DTLS handshake + double encryption on DTLS port (default 56000). ON: sends RTP-AEAD directly to the server's Direct port (default 56002, requires -listen-direct) for faster connect and lower overhead; forced ON in Raw-IP mode (default port 56003, requires -listen-raw).",
+  editPortsBtn: "Ports",
+  editPortsTitle: "Server Ports",
+  editPortsHint:
+    "Subscription/profile custom ports override Settings defaults. Set Direct or Raw-IP port to 0 to automatically use the Settings defaults (standard qWDTT server ports: DTLS 56000, Direct 56002 UDP, Raw-IP 56003 UDP).",
+  dtlsPortLabel: "DTLS Port (WireGuard / SOCKS5)",
+  profileDirectPortLabel: "Direct No-DTLS Port (0 = auto)",
+  profileRawPortLabel: "Raw-IP Port (0 = auto)",
+  portsSavedToast: "Server ports updated",
+  errInvalidPortsRange: "Use 1-65535 for DTLS port and 0-65535 for Direct/Raw ports.",
+  turnTransportShort: "TURN",
+  settingsLockedBanner:
+    "Tunnel is active — disconnect to change settings, routing, or server profile.",
+  settingsLockedBadge: "Locked (tunnel active)",
   speedDown: "Download",
   speedUp: "Upload",
   workers: "Workers",
@@ -175,8 +192,9 @@ const en = {
   profHashesLabel: "VK Call Hashes (comma or newline separated)",
   profHashesPlaceholder: "Optional when using VK Teams",
   profWorkersLabel: "Workers",
-  profDirectLabel: "Direct Port (0 = off)",
-  profRawLabel: "Raw Port (0 = off)",
+  profDirectLabel: "Direct Port (0 = auto)",
+  profRawLabel: "Raw-IP Port (0 = auto)",
+  profPortsAutoHint: "0 = use Settings default",
   profDiagKeyLabel: "Diagnostics Key (dk=)",
   profModeOvrLabel: "Profile Mode Override",
   profModeGlobal: "Use global setting",
@@ -289,6 +307,17 @@ const en = {
     "Click Start NetDiag to test DNS, VK TURN, DTLS/Direct/Raw ports, and server authentication.",
   colStep: "Step",
   colDetails: "Details",
+  diagLockedBanner:
+    "Tunnel is active — disconnect before running diagnostics, hash checks, DNS probes, or pings.",
+  hashCheckModeLegend: "Verification method",
+  hashCheckAccountModeOpt: "VK Account (requires sign-in)",
+  hashCheckAnonModeOpt: "VK Links (Anonymous)",
+  hashCheckAutoAccountNote:
+    "Signed in to VK: BetterPWDTT verifies whether each call hash actually opens via your VK account session.",
+  hashCheckAnonNote:
+    "Tests the anonymous VK call endpoint directly. Note: VK currently returns 'auth' (errors 960/9005) while anonymous calls are disabled unless checked via a signed-in VK Account.",
+  hashCheckNeedAuthBanner:
+    "VK rejected anonymous hash verification because guest calls are disabled (960/9005). Sign in via VK Account to verify/use call links, or use VK Teams without hashes.",
   hashesInputLabel: "VK call links or hashes (one per line or comma-separated)",
   checkingHashesLabel: "Checking...",
   hashesBtn: "Verify Hashes",
@@ -363,10 +392,10 @@ const en = {
   vkClearedToast: "VK session cookies cleared",
   vkAuthModeLabel: "VK Auth Mode",
   vkAuthModeHint:
-    "Teams (default) connects autonomously without personal login or call hashes. Switch to Links if you use manual vk.com/call/join hashes, or Account if VK restricts anonymous join on your IP.",
+    "VK Teams (default) creates temporary calls automatically with zero setup. Account uses your call links via WebView2 login. VK Links runs without an account (may fail while VK blocks anonymous calls).",
   vkAuthTeamsOpt: "VK Teams (recommended default)",
-  vkAuthAnonOpt: "VK Call Links (Anonymous)",
-  vkAuthAccountOpt: "VK Account (WebView2 login)",
+  vkAuthAnonOpt: "VK Links (Anonymous · may fail if VK blocks guests)",
+  vkAuthAccountOpt: "VK Account (Call links + WebView2 login)",
   vkAnonPathLabel: "Anonymous Endpoint Path",
   vkAnonPathHint:
     "vkcalls mimics modern browser call join; switch to legacy if anonymous calls fail with API errors.",
@@ -421,16 +450,16 @@ const en = {
     "Overrides DNS assigned to the virtual VPN adapter (comma-separated IPv4, e.g. 1.1.1.1, 8.8.8.8). Leave blank to use server-pushed DNS.",
   directPortLabel: "Default Direct No-DTLS Port",
   directPortHint:
-    "Server UDP port for Direct AEAD mode without DTLS (1-65535, must differ from Raw port; default 56003).",
+    "Default server UDP port for Direct AEAD mode without DTLS when omitted by subscription/profile (1-65535, must differ from Raw port; qWDTT default: 56002 UDP — does not conflict with Admin HTTPS TCP 56002).",
   rawPortLabel: "Default Raw-IP Port",
   rawPortHint:
-    "Server UDP port used by Raw-IP TUN mode and multi-server deploy defaults (1-65535; default 56004).",
+    "Default server UDP port for Raw-IP TUN mode and VPS deploy when omitted by subscription/profile (1-65535; qWDTT default: 56003 UDP).",
   diagAutoLabel: "Run automatic NetDiag when tunnel stalls",
   diagAutoHint:
     "Probes server, TURN reachability, and auth keys automatically if no downlink arrives shortly after connecting.",
-  noDtlsDefaultLabel: "Prefer Direct No-DTLS when supported",
+  noDtlsDefaultLabel: "Prefer Direct No-DTLS (skip DTLS handshake to VPS)",
   noDtlsDefaultHint:
-    "Skips DTLS handshake to lower latency and MTU overhead. Turn OFF if strict DPI requires DTLS headers or server has no direct port.",
+    "Works between VK TURN and your VPS regardless of whether TURN Transport is UDP or TCP. OFF uses DTLS + double encryption on DTLS port (default 56000). ON sends RTP-AEAD straight to the VPS Direct port (default 56002 UDP, requires -listen-direct); Raw-IP always disables DTLS and targets the Raw port (default 56003 UDP, requires -listen-raw).",
 
   secSocksTitle: "Local SOCKS5 Proxy Settings",
   socksAddrLabel: "SOCKS5 Listen Address",
@@ -559,7 +588,7 @@ const ru: Record<keyof typeof en, string> = {
   powerLabel: "Мощность (потоки)",
   threadsPerCallLabel: "Потоков (1 звонок)",
   teamsCallsHintPrefix: "Звонков будет создано:",
-  teamsCallsRecHint: "Рекомендуем 18–36 потоков.",
+  teamsCallsRecHint: "Рекомендуем 18–36 потоков (по 9 воркеров на звонок).",
   linksGroupsHintPrefix: "Групп воркеров:",
   linksGroupsRecHint: "Рекомендуем 18–36 потоков (по 9 на группу).",
   accountThreadsHint:
@@ -574,9 +603,12 @@ const ru: Record<keyof typeof en, string> = {
   obfsDescVideo: "Трафик маскируется под видеозвонок VK (VP8).",
   obfsDescUnified: "Комбинированный поток аудио + видео RTP.",
   vkTeamsModeDesc: "Ничего настраивать не нужно: ни ссылок на звонки, ни входа в VK.",
-  vkLinksModeDesc: "Запасной способ: используются ваши ссылки на звонки VK без входа в аккаунт.",
+  vkLinksModeDesc:
+    "Запасной способ: используются ваши ссылки на звонки VK без входа в аккаунт.",
+  vkLinksOutdatedWarn:
+    "Внимание: «Ссылки VK» без аккаунта могут не работать, пока VK блокирует анонимный вход (ошибки 960/9005). Опция оставлена на случай возврата гостевого входа; иначе используйте VK Teams или Аккаунт.",
   vkAccountBurnerWarn:
-    "Если анонимный вход не работает. Лучше отдельный аккаунт, не основной: за ограничения VK, например заморозку, мы не отвечаем. Максимум 9 потоков на 1 звонок (рекомендуем 8).",
+    "Использует ваши ссылки на звонки с входом через аккаунт VK. Лучше отдельный аккаунт, не основной: за ограничения VK, например заморозку, мы не отвечаем.",
   vkAuthSincePrefix: "Вход выполнен:",
   vkNeedsAuthDesc: "Перед подключением в режиме Аккаунт войдите в VK через встроенное окно.",
   tunnelModeLegend: "Режим туннеля",
@@ -587,8 +619,22 @@ const ru: Record<keyof typeof en, string> = {
   authTeamsShort: "VK Teams",
   authAnonShort: "Ссылки VK",
   authAccountShort: "Аккаунт",
-  directNoDtlsLabel: "Direct No-DTLS (быстрее, UDP без handshake)",
-  turnTcpLabel: "TURN TCP (если провайдер режет UDP)",
+  directNoDtlsLabel: "Direct No-DTLS (без DTLS-рукопожатия до VPS)",
+  directNoDtlsHint:
+    "Работает внутри туннеля между VK TURN и вашим VPS (действует и при UDP, и при TCP TURN-транспорте). ВЫКЛ: DTLS-рукопожатие + двойное шифрование на DTLS-порт (по умолчанию 56000). ВКЛ: RTP-AEAD напрямую на Direct-порт сервера (по умолчанию 56002, нужен -listen-direct) для быстрого старта и меньшей задержки; в Raw-IP всегда ВКЛ (по умолчанию порт 56003, нужен -listen-raw).",
+  editPortsBtn: "Порты",
+  editPortsTitle: "Порты сервера",
+  editPortsHint:
+    "Порты из подписки или профиля имеют приоритет над глобальными. Укажите 0 для Direct или Raw-IP, чтобы автоматически брать порт по умолчанию из Настроек (стандартные порты qWDTT: DTLS 56000, Direct 56002 UDP, Raw-IP 56003 UDP).",
+  dtlsPortLabel: "DTLS-порт (WireGuard / SOCKS5)",
+  profileDirectPortLabel: "Direct No-DTLS порт (0 = авто)",
+  profileRawPortLabel: "Raw-IP порт (0 = авто)",
+  portsSavedToast: "Порты сервера обновлены",
+  errInvalidPortsRange: "Укажите 1-65535 для DTLS-порта и 0-65535 для Direct/Raw портов.",
+  turnTransportShort: "TURN",
+  settingsLockedBanner:
+    "Туннель активен — отключитесь, чтобы изменить настройки, маршруты или профиль сервера.",
+  settingsLockedBadge: "Заблокировано (туннель активен)",
   speedDown: "Загрузка",
   speedUp: "Отдача",
   workers: "Потоки",
@@ -672,8 +718,9 @@ const ru: Record<keyof typeof en, string> = {
   profHashesLabel: "VK хеши звонков (через запятую или с новой строки)",
   profHashesPlaceholder: "Для VK Teams можно оставить пустым",
   profWorkersLabel: "Потоков",
-  profDirectLabel: "Direct порт (0 = выкл.)",
-  profRawLabel: "Raw порт (0 = выкл.)",
+  profDirectLabel: "Direct порт (0 = авто)",
+  profRawLabel: "Raw-IP порт (0 = авто)",
+  profPortsAutoHint: "0 = брать из Настроек по умолчанию",
   profDiagKeyLabel: "Ключ диагностики (dk=)",
   profModeOvrLabel: "Режим профиля",
   profModeGlobal: "Из глобальных настроек",
@@ -784,6 +831,17 @@ const ru: Record<keyof typeof en, string> = {
     "Нажмите «Запустить NetDiag» для проверки DNS, VK TURN, DTLS/Direct/Raw портов и аутентификации сервера.",
   colStep: "Шаг",
   colDetails: "Детали",
+  diagLockedBanner:
+    "Туннель активен — отключитесь перед запуском диагностики, проверки хешей, DNS-теста или пинга.",
+  hashCheckModeLegend: "Способ проверки",
+  hashCheckAccountModeOpt: "Аккаунт VK (через вход)",
+  hashCheckAnonModeOpt: "Ссылки VK (Анонимный)",
+  hashCheckAutoAccountNote:
+    "Выполнен вход в VK: BetterPWDTT проверяет каждую ссылку напрямую через сессию аккаунта VK.",
+  hashCheckAnonNote:
+    "Проверяет анонимный вход по ссылкам. Сейчас VK отвечает «auth» (960/9005), пока анонимные звонки отключены; для точной проверки войдите в аккаунт VK.",
+  hashCheckNeedAuthBanner:
+    "VK отклонил анонимную проверку (гостевой вход отключён: 960/9005). Войдите в аккаунт VK для проверки/работы по ссылкам или используйте VK Teams без хешей.",
   hashesInputLabel: "VK ссылки или хеши (по одному в строке или через запятую)",
   checkingHashesLabel: "Проверка...",
   hashesBtn: "Проверить хеши",
@@ -855,10 +913,10 @@ const ru: Record<keyof typeof en, string> = {
   vkClearedToast: "Сессия VK очищена",
   vkAuthModeLabel: "Режим входа VK",
   vkAuthModeHint:
-    "VK Teams (по умолчанию) работает автономно без личного аккаунта и хешей. Переключите на Ссылки для своих хешей звонков или Аккаунт, если VK запретил анонимный вход на вашем IP.",
+    "VK Teams (по умолчанию) работает автономно без аккаунта и ссылок. Аккаунт использует ваши хеши звонков через вход WebView2. Ссылки VK работают без аккаунта (могут не работать, пока VK блокирует гостевой вход).",
   vkAuthTeamsOpt: "VK Teams (рекомендуется)",
-  vkAuthAnonOpt: "VK Ссылки (Анонимный)",
-  vkAuthAccountOpt: "VK Аккаунт (WebView2)",
+  vkAuthAnonOpt: "Ссылки VK (Анонимный · может не работать)",
+  vkAuthAccountOpt: "VK Аккаунт (ссылки + вход WebView2)",
   vkAnonPathLabel: "Анонимный маршрут",
   vkAnonPathHint:
     "vkcalls эмулирует современный вход в звонок; используйте legacy, если анонимный API отвечает ошибкой.",
@@ -913,16 +971,16 @@ const ru: Record<keyof typeof en, string> = {
     "Переопределяет DNS виртуального адаптера (IPv4 через запятую, напр. 1.1.1.1, 8.8.8.8). Пусто = DNS от сервера.",
   directPortLabel: "Порт Direct No-DTLS по умолчанию",
   directPortHint:
-    "UDP-порт сервера для Direct AEAD без DTLS (1-65535, не должен совпадать с Raw портом; по умолчанию 56003).",
+    "UDP-порт сервера для Direct AEAD без DTLS, если он не задан в подписке/профиле (1-65535, не должен совпадать с Raw; стандарт qWDTT: 56002 UDP — не конфликтует с Admin HTTPS TCP 56002).",
   rawPortLabel: "Порт Raw-IP по умолчанию",
   rawPortHint:
-    "UDP-порт сервера для режима Raw-IP TUN и мульти-деплоя (1-65535; по умолчанию 56004).",
+    "UDP-порт сервера для Raw-IP TUN и деплоя, если он не задан в подписке/профиле (1-65535; стандарт qWDTT: 56003 UDP).",
   diagAutoLabel: "Автодиагностика при сбоях канала",
   diagAutoHint:
     "Автоматически запускает проверку доступности TURN и ключей сервера при отсутствии входящего трафика.",
-  noDtlsDefaultLabel: "Предпочитать Direct No-DTLS",
+  noDtlsDefaultLabel: "Direct No-DTLS по умолчанию (без DTLS-рукопожатия до VPS)",
   noDtlsDefaultHint:
-    "Пропускает DTLS-рукопожатие для снижения задержки. Выключите, если сеть требует DTLS-заголовки или на сервере не открыт direct-порт.",
+    "Работает на участке между VK TURN и вашим VPS как при UDP, так и при TCP TURN-транспорте. ВЫКЛ — DTLS + двойное шифрование на DTLS-порт (по умолчанию 56000). ВКЛ — RTP-AEAD напрямую на Direct-порт (по умолчанию 56002 UDP, нужен -listen-direct); в Raw-IP DTLS всегда выкл., используется Raw-порт (по умолчанию 56003 UDP, нужен -listen-raw).",
 
   secSocksTitle: "Настройки локального SOCKS5",
   socksAddrLabel: "Локальный адрес SOCKS5",

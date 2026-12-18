@@ -92,6 +92,79 @@ func workerRetryDelay(attempt int) time.Duration {
 	return d + time.Duration(rand.Intn(500))*time.Millisecond
 }
 
+// configCoordinator сериализует запрос GETCONF/GETCONF_RAW ПОСЛЕ установки
+// DTLS/transport соединения. Пока один здоровый воркер запрашивает конфиг,
+// остальные подключённые воркеры группы ждут завершения (чтобы SEND AUTH ушёл
+// строго после привязки deviceID на сервере), а при сбое мгновенно подхватывают
+// запрос на другом соединении. Зависший на мёртвом TURN-релее воркер слот не держит.
+type configCoordinator struct {
+	mu       sync.Mutex
+	needed   bool
+	inFlight bool
+	done     bool
+	ch       chan struct{}
+}
+
+func newConfigCoordinator(needed bool) *configCoordinator {
+	return &configCoordinator{
+		needed: needed,
+		done:   !needed,
+	}
+}
+
+func (c *configCoordinator) acquireRole(ctx context.Context) (bool, error) {
+	if c == nil {
+		return false, nil
+	}
+	for {
+		c.mu.Lock()
+		if c.done || !c.needed {
+			c.mu.Unlock()
+			return false, nil
+		}
+		if !c.inFlight {
+			c.inFlight = true
+			c.ch = make(chan struct{})
+			c.mu.Unlock()
+			return true, nil
+		}
+		waitCh := c.ch
+		c.mu.Unlock()
+
+		select {
+		case <-waitCh:
+		case <-ctx.Done():
+			return false, ctx.Err()
+		}
+	}
+}
+
+func (c *configCoordinator) complete(delivered bool) {
+	if c == nil {
+		return
+	}
+	c.mu.Lock()
+	if delivered {
+		c.done = true
+	}
+	c.inFlight = false
+	if c.ch != nil {
+		close(c.ch)
+		c.ch = nil
+	}
+	c.mu.Unlock()
+}
+
+func (c *configCoordinator) isDone() bool {
+	if c == nil {
+		return true
+	}
+	c.mu.Lock()
+	done := c.done
+	c.mu.Unlock()
+	return done
+}
+
 // WorkerGroup:
 // Запускает 9 потоков с одними кредами. Ротации нет — работает до смерти воркеров.
 func WorkerGroup(
@@ -121,10 +194,9 @@ func WorkerGroup(
 		}
 	}
 
-	var configSent int32
-	if !getConfig {
-		configSent = 1
-	}
+	var cfgCoord *configCoordinator
+	cfgCoord = newConfigCoordinator(getConfig)
+	_ = cfgCoord // always initialized; Wait/Claim coordinated post-handshake in RunSession
 
 	// Doze-mode пауза
 	for atomic.LoadInt32(pauseFlag) != 0 {
@@ -158,7 +230,6 @@ func WorkerGroup(
 	log.Printf("[ГРУППА #%d] Креды OK, TURN %s, воркеров: %d", groupID, strings.Join(creds.TurnURLs, ", "), len(workerIDs))
 	markDiagCredsReady()
 
-	var configRequestInFlight int32
 	var wg sync.WaitGroup
 	var credsMu sync.RWMutex
 	var refreshMu sync.Mutex
@@ -236,19 +307,16 @@ func WorkerGroup(
 
 			shouldGetConfig := getConfig
 			attempt := 0
-			quotaStreak := 0 // сколько раз подряд VK ответил «квота исчерпана»
+			quotaStreak := 0   // сколько раз подряд VK ответил «квота исчерпана»
+			timeoutStreak := 0 // сколько раз подряд истекло время ожидания TURN/DTLS/конфига
 
 			for {
 				if ctx.Err() != nil {
 					return
 				}
 
-				getConf := false
-				if shouldGetConfig && atomic.LoadInt32(&configSent) == 0 {
-					getConf = atomic.CompareAndSwapInt32(&configRequestInFlight, 0, 1)
-				}
 				var cc chan<- string
-				if getConf {
+				if shouldGetConfig {
 					cc = configCh
 				}
 
@@ -257,18 +325,17 @@ func WorkerGroup(
 				credsSnapshot.TurnURLs = cloneStringSlice(creds.TurnURLs)
 				credsMu.RUnlock()
 
+				if attempt > 0 {
+					DebugLogf("[WORKER #%d] Rotating TURN attempt=%d (turnOffset=%d, configDone=%v)", wid, attempt, attempt, cfgCoord.isDone())
+				}
 				sessStarted := time.Now()
 				configDelivered, sessErr := RunSession(ctx, tp, peer, d, localPort,
-					getConf, cc, wid, &credsSnapshot, deviceID, password, stats, allocateTicker.C)
+					cfgCoord, cc, wid, attempt, &credsSnapshot, deviceID, password, stats, allocateTicker.C)
 
 				quotaRetry := false
 				fastRetry := false
-				if getConf {
-					if configDelivered {
-						atomic.StoreInt32(&configSent, 1)
-					} else {
-						atomic.StoreInt32(&configRequestInFlight, 0)
-					}
+				if configDelivered {
+					timeoutStreak = 0
 				}
 
 				if sessErr != nil {
@@ -308,9 +375,15 @@ func WorkerGroup(
 						return
 					}
 
+					isConnTimeout := strings.Contains(errStrLower, "wrap_auth_timeout") ||
+						strings.Contains(errStrLower, "config_timeout") ||
+						strings.Contains(errStrLower, "i/o timeout") ||
+						strings.Contains(errStrLower, "deadline")
+
 					attempt++
 					if isTurnQuota {
 						quotaStreak++
+						timeoutStreak = 0
 						log.Printf("[ВОРКЕР #%d] [TURN] Квота relay исчерпана (%d-й раз подряд), повтор через %v: %s", wid, quotaStreak, quotaRetryDelay(quotaStreak).Truncate(time.Second), errStr)
 						// Повторный отказ: на этих кредах слотов нет — берём
 						// свежие (у них своя квота). В режиме аккаунта VK креды
@@ -319,12 +392,27 @@ func WorkerGroup(
 							refreshCreds("TURN quota")
 						}
 					} else if turnAllocAttrMissing {
+						timeoutStreak = 0
 						log.Printf("[ВОРКЕР #%d] [TURN] Allocate вернул неполный ответ, обновляем TURN-креды и повторяем (попытка %d): %s", wid, attempt, errStr)
 						refreshCreds("TURN Allocate attribute-not-found")
 					} else if turnCredRefreshNeeded {
+						timeoutStreak = 0
 						log.Printf("[ВОРКЕР #%d] [TURN] Ошибка allocation/кредов, обновляем TURN-креды и повторяем (попытка %d): %s", wid, attempt, errStr)
 						refreshCreds("TURN allocation error")
+					} else if isConnTimeout {
+						timeoutStreak++
+						log.Printf("[ВОРКЕР #%d] Ошибка (попытка %d): %s", wid, attempt, errStr)
+						relayCount := len(credsSnapshot.TurnURLs)
+						if relayCount < 2 {
+							relayCount = 2
+						}
+						if len(tp.Hosts) == 0 && timeoutStreak >= relayCount && getVkAuthMode() != "account" {
+							log.Printf("[ВОРКЕР #%d] [TURN] Таймауты на всех (%d) relay подряд — запрашиваем свежие TURN-креды", wid, timeoutStreak)
+							refreshCreds("repeated TURN/handshake timeout")
+							timeoutStreak = 0
+						}
 					} else {
+						timeoutStreak = 0
 						log.Printf("[ВОРКЕР #%d] Ошибка (попытка %d): %s", wid, attempt, errStr)
 					}
 
@@ -347,6 +435,7 @@ func WorkerGroup(
 				// Поток поработал и упал — это новый сбой, а не серия неудач.
 				if time.Since(sessStarted) > 60*time.Second {
 					attempt = 1
+					timeoutStreak = 0
 				}
 				if !quotaRetry {
 					quotaStreak = 0
@@ -354,6 +443,8 @@ func WorkerGroup(
 				retryDelay := workerRetryDelay(attempt)
 				if quotaRetry {
 					retryDelay = quotaRetryDelay(quotaStreak)
+				} else if shouldGetConfig && !cfgCoord.isDone() && attempt == 1 {
+					retryDelay = 250*time.Millisecond + time.Duration(rand.Intn(250))*time.Millisecond
 				} else if fastRetry {
 					retryDelay = time.Duration(1+rand.Intn(3)) * time.Second
 				}

@@ -12,6 +12,7 @@ import {
   IconFolderPlus,
   IconLink,
   IconLinkOff,
+  IconLock,
   IconPlus,
   IconQrcode,
   IconRefresh,
@@ -29,6 +30,7 @@ import {
   TunnelStatus,
 } from "../lib/api";
 import { formatDateOnly, formatGiB, formatTimestamp } from "../lib/format";
+import { DEFAULT_DIRECT_PORT, DEFAULT_RAW_PORT } from "../lib/ports";
 import { Lang, useT } from "../lib/i18n";
 import { ModalDialog } from "../components/ModalDialog";
 import { QrPreviewModal } from "../components/QrPreviewModal";
@@ -295,6 +297,8 @@ export function ProfilesPage({
     }
   };
 
+  const isBusy = tunnel.state === "connected" || tunnel.state === "connecting";
+
   return (
     <div>
       <div className="page-header">
@@ -312,7 +316,7 @@ export function ProfilesPage({
           <button
             type="button"
             className="btn"
-            disabled={pingingAll || profiles.length === 0}
+            disabled={pingingAll || profiles.length === 0 || isBusy}
             onClick={handlePingAll}
           >
             <IconActivity size={16} />
@@ -332,6 +336,15 @@ export function ProfilesPage({
           </button>
         </div>
       </div>
+
+      {isBusy && (
+        <div className="alert warn" role="status">
+          <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+            <IconLock size={16} style={{ flexShrink: 0 }} aria-hidden="true" />
+            <span>{t("settingsLockedBanner")}</span>
+          </div>
+        </div>
+      )}
 
       <div className="card">
         <div
@@ -607,9 +620,14 @@ export function ProfilesPage({
                           <button
                             type="button"
                             className="btn btn-primary"
+                            disabled={isBusy}
                             onClick={async () => {
-                              await api.profiles.SetActiveProfile(p.id);
-                              await api.tunnel.Connect(p.id);
+                              try {
+                                await api.profiles.SetActiveProfile(p.id);
+                                await api.tunnel.Connect(p.id);
+                              } catch (err) {
+                                onToast(err instanceof Error ? err.message : String(err));
+                              }
                             }}
                           >
                             <IconCheck size={15} /> {t("quickConnectBtn")}
@@ -625,6 +643,7 @@ export function ProfilesPage({
                           <button
                             type="button"
                             className="btn btn-icon"
+                            disabled={isBusy}
                             title={t("editBtn")}
                             onClick={() => openEditModal(p)}
                           >
@@ -633,6 +652,7 @@ export function ProfilesPage({
                           <button
                             type="button"
                             className="btn btn-icon"
+                            disabled={isBusy}
                             title={t("moveUpTooltip")}
                             onClick={() => handleMove(p.id, -1)}
                           >
@@ -641,6 +661,7 @@ export function ProfilesPage({
                           <button
                             type="button"
                             className="btn btn-icon"
+                            disabled={isBusy}
                             title={t("moveDownTooltip")}
                             onClick={() => handleMove(p.id, 1)}
                           >
@@ -649,6 +670,7 @@ export function ProfilesPage({
                           <button
                             type="button"
                             className="btn btn-icon btn-danger"
+                            disabled={isBusy}
                             title={t("deleteBtn")}
                             onClick={() => handleDeleteProfile(p)}
                           >
@@ -776,12 +798,15 @@ export function ProfilesPage({
                 type="number"
                 min={0}
                 max={65535}
-                className="input"
+                className="input mono"
                 value={draft.directPort}
                 onChange={(e) =>
                   setDraft({ ...draft, directPort: Number(e.target.value) || 0 })
                 }
               />
+              <span className="field-hint">
+                {t("profPortsAutoHint")}: {settings.defaultDirectPort || DEFAULT_DIRECT_PORT}
+              </span>
             </div>
             <div className="field">
               <label htmlFor="prof-raw">{t("profRawLabel")}</label>
@@ -790,12 +815,15 @@ export function ProfilesPage({
                 type="number"
                 min={0}
                 max={65535}
-                className="input"
+                className="input mono"
                 value={draft.rawPort}
                 onChange={(e) =>
                   setDraft({ ...draft, rawPort: Number(e.target.value) || 0 })
                 }
               />
+              <span className="field-hint">
+                {t("profPortsAutoHint")}: {settings.defaultRawPort || DEFAULT_RAW_PORT}
+              </span>
             </div>
           </div>
 

@@ -23,6 +23,11 @@ func bindSocketToInterface4(handle windows.Handle, interfaceIndex uint32) error 
 }
 
 func discoverPhysicalInterface4() (ifIndex uint32, localIP net.IP) {
+	idx, ip, _ := scanWindowsIPv4Adapters()
+	return idx, ip
+}
+
+func scanWindowsIPv4Adapters() (ifIndex uint32, localIP net.IP, betterPWDTTUp bool) {
 	const flags = windows.GAA_FLAG_INCLUDE_PREFIX | windows.GAA_FLAG_INCLUDE_GATEWAYS
 	size := uint32(15000)
 	buf := make([]byte, size)
@@ -35,7 +40,7 @@ func discoverPhysicalInterface4() (ifIndex uint32, localIP net.IP) {
 			buf = make([]byte, size)
 			continue
 		}
-		return 0, nil
+		return 0, nil, false
 	}
 
 	bestMetric := uint32(0xFFFFFFFF)
@@ -46,6 +51,9 @@ func discoverPhysicalInterface4() (ifIndex uint32, localIP net.IP) {
 		friendly := strings.ToLower(windows.UTF16PtrToString(cur.FriendlyName))
 		desc := strings.ToLower(windows.UTF16PtrToString(cur.Description))
 		if strings.Contains(friendly, "betterpwdtt") || strings.Contains(friendly, "pwdtt") || strings.Contains(desc, "wintun") {
+			if strings.Contains(friendly, "betterpwdtt") {
+				betterPWDTTUp = true
+			}
 			continue
 		}
 		hasGateway := false
@@ -71,7 +79,7 @@ func discoverPhysicalInterface4() (ifIndex uint32, localIP net.IP) {
 			bestMetric = cur.Ipv4Metric
 		}
 	}
-	return ifIndex, localIP
+	return ifIndex, localIP, betterPWDTTUp
 }
 
 func rawSockaddrToIPv4(sa *syscall.RawSockaddrAny) net.IP {
@@ -105,7 +113,12 @@ func DialDNSContext(ctx context.Context, network, addr string, timeout time.Dura
 		return d.DialContext(ctx, network, addr)
 	}
 
-	ifIndex, localIP := discoverPhysicalInterface4()
+	ifIndex, localIP, betterPWDTTUp := scanWindowsIPv4Adapters()
+	if !betterPWDTTUp {
+		// Only pin DNS sockets to the physical NIC when BetterPWDTT's own Wintun adapter
+		// is active; otherwise respect the OS routing table (e.g. SOCKS5/CLI or external VPN).
+		return d.DialContext(ctx, network, addr)
+	}
 	if ifIndex == 0 || (dstIP != nil && dstIP.To4() == nil) {
 		VerboseWarnf("[DNS/IF] unbound dial %s %s (ifIndex=%d, dstIP=%v)", network, addr, ifIndex, dstIP)
 		return d.DialContext(ctx, network, addr)

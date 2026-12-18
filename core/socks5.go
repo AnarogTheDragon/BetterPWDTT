@@ -28,6 +28,7 @@ func (r *netstackNameResolver) Resolve(ctx context.Context, name string) (contex
 			continue
 		}
 		if v4 := ip.To4(); v4 != nil {
+			DebugLogf("[SOCKS/DNS] %s -> %s", name, v4)
 			return ctx, v4, nil
 		}
 	}
@@ -91,6 +92,8 @@ func dialIPv4Only(tnet *netstack.Net) func(ctx context.Context, network, addr st
 		c, err := tnet.DialContext(ctx, network, addr)
 		if err != nil {
 			VerboseErrorf("[SOCKS/PORT] netstack dial %s %s failed: %v", network, addr, err)
+		} else {
+			DebugLogf("[SOCKS/DIAL] %s %s -> connected", network, addr)
 		}
 		return c, err
 	}

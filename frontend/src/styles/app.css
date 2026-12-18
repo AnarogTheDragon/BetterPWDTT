@@ -587,6 +587,36 @@ body,
   font-weight: 600;
 }
 
+.settings-lock-fieldset {
+  border: 0;
+  padding: 0;
+  margin: 0;
+  min-inline-size: 0;
+}
+
+fieldset:disabled .radio-chip,
+fieldset:disabled .checkbox-row,
+.radio-chip:has(input:disabled),
+.checkbox-row:has(input:disabled) {
+  opacity: 0.58;
+  cursor: not-allowed;
+}
+
+fieldset:disabled .radio-chip input,
+.radio-chip input:disabled,
+.checkbox-row input:disabled,
+.input:disabled,
+.select:disabled,
+.textarea:disabled {
+  cursor: not-allowed;
+}
+
+.input:disabled,
+.select:disabled,
+.textarea:disabled {
+  opacity: 0.65;
+}
+
 .connect-panel-box {
   padding: 12px 14px;
   border-radius: 12px;

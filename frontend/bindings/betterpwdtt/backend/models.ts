@@ -224,6 +224,8 @@ export interface ServerSSHStatus {
  * Settings holds persistent user preferences and global tunnel defaults.
  */
 export interface Settings {
+    "schemaVersion"?: number;
+
     /**
      * "dark" | "light" | "system"
      */

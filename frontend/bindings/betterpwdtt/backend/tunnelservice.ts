@@ -56,6 +56,13 @@ export function GetStatus(): $CancellablePromise<$models.TunnelStatus> {
     return $Call.ByID(1533409090);
 }
 
+/**
+ * IsActive reports whether the tunnel is currently connecting or connected.
+ */
+export function IsActive(): $CancellablePromise<boolean> {
+    return $Call.ByID(2952847294);
+}
+
 export function Reconnect(): $CancellablePromise<void> {
     return $Call.ByID(2184625689);
 }

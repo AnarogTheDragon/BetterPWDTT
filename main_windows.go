@@ -61,6 +61,11 @@ func extractDeepLinkArg(args []string) string {
 }
 
 func main() {
+	if backend.ShouldRunHeadless(os.Args[1:]) {
+		backend.AttachConsoleIfNeeded()
+		os.Exit(backend.RunHeadlessCLI(os.Args[1:], os.Stdout, os.Stderr))
+	}
+
 	backend.InitWintun(wintunDLL)
 	_, _ = backend.EnsureAppDirs()
 

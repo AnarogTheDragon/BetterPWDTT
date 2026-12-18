@@ -314,6 +314,7 @@ func (m *WindowsTunManager) configureInterfaceAndRoutesLocked(
 		logf(fmt.Sprintf("Физический шлюз: %s", gw))
 	}
 
+	logf(fmt.Sprintf("[TUN] Настройка интерфейса %q: IP=%s/%s MTU=%d metric=5", wintunAdapterName, host, mask, mtuVal))
 	if out, err := runHiddenCmd("netsh", "interface", "ip", "set", "address",
 		"name="+wintunAdapterName, "source=static", host, mask, "store=active"); err != nil {
 		return fmt.Errorf("set interface IP: %w (%s)", err, out)
@@ -367,6 +368,9 @@ func (m *WindowsTunManager) configureInterfaceAndRoutesLocked(
 		}
 	}
 	m.activeExcludeCIDRs = excludes
+	if gw != "" {
+		logf(fmt.Sprintf("[TUN] Исключения (bypass) через шлюз %s: добавлено %d маршрут(ов)", gw, len(excludes)))
+	}
 
 	// Install tunnel routes (split default 0.0.0.0/1 + 128.0.0.0/1, or whitelist-only CIDRs)
 	var tunnelTargets []string
@@ -392,6 +396,7 @@ func (m *WindowsTunManager) configureInterfaceAndRoutesLocked(
 	}
 	m.activeTunnelCIDRs = appliedTunnel
 	m.saveRoutesStateLocked()
+	logf(fmt.Sprintf("[TUN] Маршруты туннеля (%s): %s", wintunAdapterName, strings.Join(appliedTunnel, ", ")))
 	return nil
 }
 
@@ -416,6 +421,7 @@ func (m *WindowsTunManager) AddDynamicExcludeIPs(ips []string) {
 			m.excludeSet[cidr] = true
 			m.activeExcludeCIDRs = append(m.activeExcludeCIDRs, cidr)
 			changed = true
+			core.DebugLogf("[ROUTE] dynamic exclude route added: %s via %s", parsed.String(), m.physGW)
 		} else {
 			core.VerboseErrorf("[ROUTE] dynamic exclude route add %s via %s failed: %v", parsed.String(), m.physGW, err)
 		}
@@ -456,8 +462,14 @@ func (m *WindowsTunManager) Teardown() {
 }
 
 func (m *WindowsTunManager) teardownLocked() {
+	hadState := m.activeRaw != nil || m.activeWG != nil || m.activeTun != nil || len(m.activeExcludeCIDRs) > 0 || len(m.activeTunnelCIDRs) > 0
 	m.closeDevicesLocked()
-	resetBetterPWDTTAdapterConfig(wintunAdapterName, m.physGW, m.activeExcludeCIDRs, m.activeTunnelCIDRs, nil)
+	resetBetterPWDTTAdapterConfig(wintunAdapterName, m.physGW, m.activeExcludeCIDRs, m.activeTunnelCIDRs, func(msg string) {
+		core.DebugLogf("[TUN] %s", msg)
+	})
+	if hadState {
+		core.DebugLogf("[TUN] Teardown complete (excludes=%d, tunnelRoutes=%d)", len(m.activeExcludeCIDRs), len(m.activeTunnelCIDRs))
+	}
 	m.activeExcludeCIDRs = nil
 	m.excludeSet = map[string]bool{}
 	m.physGW = ""

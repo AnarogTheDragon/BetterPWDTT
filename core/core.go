@@ -65,6 +65,7 @@ type Core struct {
 	turnIPsSet map[string]struct{}
 
 	prevLogOut io.Writer
+	prevHooks  RuntimeHooks
 	wg         sync.WaitGroup
 }
 
@@ -176,6 +177,34 @@ func (c *Core) Start() (<-chan Event, error) {
 		}
 	}
 
+	c.events = make(chan Event, 512)
+	c.prevLogOut = log.Writer()
+	coreLogWriterActive.Store(true)
+	cLog := &coreLogWriter{core: c}
+	log.SetOutput(cLog)
+	startSucceeded := false
+	defer func() {
+		if !startSucceeded {
+			coreLogWriterActive.Store(false)
+			log.SetOutput(c.prevLogOut)
+			c.closed.Store(true)
+			close(c.events)
+			verboseSinkMu.RLock()
+			sink := verboseSink
+			verboseSinkMu.RUnlock()
+			for ev := range c.events {
+				if ev.Type == EventLog {
+					if sink != nil {
+						sink(ev.Level, ev.Message)
+					} else if c.prevLogOut != nil {
+						_, _ = fmt.Fprintln(c.prevLogOut, ev.Message)
+					}
+				}
+			}
+			c.events = nil
+		}
+	}()
+
 	if strings.TrimSpace(c.cfg.ProfileDir) != "" {
 		SetCaptchaProfileDir(c.cfg.ProfileDir)
 	}
@@ -212,6 +241,11 @@ func (c *Core) Start() (<-chan Event, error) {
 	if err != nil {
 		return nil, fmt.Errorf("resolve peer %q: %w", c.cfg.PeerAddr, err)
 	}
+	if peer.String() != c.cfg.PeerAddr {
+		log.Printf("[КЛИЕНТ] Резолв сервера: %s → %s", c.cfg.PeerAddr, peer.String())
+	} else {
+		log.Printf("[КЛИЕНТ] Адрес сервера: %s", peer.String())
+	}
 
 	wrapKey, err := deriveWrapKey(c.cfg.Password)
 	if err != nil {
@@ -227,21 +261,20 @@ func (c *Core) Start() (<-chan Event, error) {
 			VerboseErrorf("[PORT] local UDP listen %s failed: %v", c.cfg.LocalListen, err)
 			return nil, fmt.Errorf("local UDP listen %s: %w", c.cfg.LocalListen, err)
 		}
-		DebugLogf("[PORT] local UDP listener bound %s -> %s", c.cfg.LocalListen, localConn.LocalAddr())
+		log.Printf("[КЛИЕНТ] Локальный WireGuard UDP порт: %s", localConn.LocalAddr())
 		if uc, ok := localConn.(*net.UDPConn); ok {
 			_ = uc.SetReadBuffer(socketBufSize)
 			_ = uc.SetWriteBuffer(socketBufSize)
 		}
 		c.localConn = localConn
+	} else {
+		log.Printf("[КЛИЕНТ] Режим Raw-IP: ожидание RAWCONF и Wintun моста")
 	}
 
-	c.events = make(chan Event, 512)
 	c.ctx, c.cancel = context.WithCancel(context.Background())
+	startSucceeded = true
 
-	c.prevLogOut = log.Writer()
-	coreLogWriterActive.Store(true)
-	log.SetOutput(&coreLogWriter{core: c})
-
+	c.prevHooks = getRuntimeHooks()
 	SetRuntimeHooks(RuntimeHooks{
 		OnCaptchaSolve: func(mode, redirectURI, sessionToken string) {
 			payload, _ := json.Marshal(map[string]string{
@@ -371,7 +404,7 @@ func (c *Core) runMain(
 		}
 		coreLogWriterActive.Store(false)
 		log.SetOutput(c.prevLogOut)
-		SetRuntimeHooks(RuntimeHooks{})
+		SetRuntimeHooks(c.prevHooks)
 		c.closed.Store(true)
 		close(c.events)
 	}()
@@ -415,6 +448,7 @@ func (c *Core) runMain(
 			}
 			turnIPs := c.snapshotTurnIPs()
 			if strings.HasPrefix(rawConf, "RAWCONF:") {
+				log.Printf("[КЛИЕНТ] Получен RAWCONF (%d TURN IP для исключений), поднимаем Wintun Raw-IP", len(turnIPs))
 				c.emit(Event{
 					Type:    EventEvent,
 					Name:    "raw_config",
@@ -425,8 +459,10 @@ func (c *Core) runMain(
 			}
 			finalConf := patchMTU(rawConf)
 			if c.cfg.Mode == "socks" {
+				log.Printf("[КЛИЕНТ] Получен WireGuard конфиг → запускаем userspace netstack + SOCKS5 (%s)", c.cfg.SocksAddr)
 				dev, tnet, err := startUserspaceWireGuard(finalConf, c.cfg.TunnelDNS)
 				if err != nil {
+					log.Printf("[КЛИЕНТ] Ошибка запуска SOCKS5 WireGuard: %v", err)
 					c.emit(Event{Type: EventError, Message: fmt.Sprintf("SOCKS WireGuard failed: %v", err)})
 					c.cancel()
 					return
@@ -440,10 +476,12 @@ func (c *Core) runMain(
 				err = runSocks5Server(c.ctx, c.cfg.SocksAddr, tnet, c.cfg.SocksAuth, c.cfg.SocksUser, c.cfg.SocksPass)
 				dev.Close()
 				if err != nil {
+					log.Printf("[КЛИЕНТ] Ошибка SOCKS5 сервера: %v", err)
 					c.emit(Event{Type: EventError, Message: fmt.Sprintf("SOCKS5 server failed: %v", err)})
 				}
 				return
 			}
+			log.Printf("[КЛИЕНТ] Получен WireGuard конфиг (%d TURN IP для исключений) → поднимаем Windows Wintun", len(turnIPs))
 			c.emit(Event{
 				Type:    EventEvent,
 				Name:    "wg_config",
@@ -723,7 +761,12 @@ func CheckHashes(ctx context.Context, cfg HashCheckConfig, onProgress func(HashC
 		setupGlobalResolver(cfg.GoDNS, cfg.DNSFallback)
 	}
 	setCaptchaMode(cfg.CaptchaMode)
-	setVkAuthMode(cfg.VkAuthMode)
+	checkAuthMode := strings.ToLower(strings.TrimSpace(cfg.VkAuthMode))
+	if checkAuthMode == "" || checkAuthMode == vkAuthModeTeams {
+		// VK Teams ignores call hashes; validate actual call hashes via Account or Anonymous mode.
+		checkAuthMode = "anonymous"
+	}
+	setVkAuthMode(checkAuthMode)
 	setVkAnonPath(cfg.VkAnonPath)
 	setTeamsUseTracking(false)
 

@@ -117,6 +117,28 @@ type qwdttConfFile struct {
 	DirectPort     int             `json:"directPort,omitempty"`
 }
 
+type importedConfJSON struct {
+	qwdttConfFile
+	Workers      int    `json:"workers,omitempty"`
+	Pass         string `json:"pass,omitempty"`
+	Dk           string `json:"dk,omitempty"`
+	RawSnake     int    `json:"raw_port,omitempty"`
+	RawShort     int    `json:"raw,omitempty"`
+	DirectSnake  int    `json:"direct_port,omitempty"`
+	DirectShort  int    `json:"direct,omitempty"`
+	DTLSPort     int    `json:"dtlsPort,omitempty"`
+	DTLSSnake    int    `json:"dtls_port,omitempty"`
+	ServerPort   int    `json:"serverPort,omitempty"`
+	ServerSnake  int    `json:"server_port,omitempty"`
+	Mode         string `json:"mode,omitempty"`
+	ModeOverride string `json:"modeOverride,omitempty"`
+	Obfs         string `json:"obfs,omitempty"`
+	ObfsOverride string `json:"obfsOverride,omitempty"`
+	NoDTLS       *bool  `json:"noDtls,omitempty"`
+	NoDTLSSnake  *bool  `json:"no_dtls,omitempty"`
+	NoDTLSOvr    string `json:"noDtlsOverride,omitempty"`
+}
+
 // ProfilesService manages profiles, groups, subscriptions, imports/exports, and profile self-service.
 type ProfilesService struct {
 	mu              sync.Mutex
@@ -245,6 +267,57 @@ func (s *ProfilesService) GetProfile(id string) (Profile, bool) {
 	return Profile{}, false
 }
 
+func firstValidPort(candidates ...int) int {
+	for _, p := range candidates {
+		if p >= 1 && p <= 65535 {
+			return p
+		}
+	}
+	return 0
+}
+
+func normalizeProfileModeOverride(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "vpn", "rawtun", "socks":
+		return strings.ToLower(strings.TrimSpace(raw))
+	default:
+		return ""
+	}
+}
+
+func normalizeProfileObfsOverride(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "audio", "video", "unified":
+		return strings.ToLower(strings.TrimSpace(raw))
+	default:
+		return ""
+	}
+}
+
+func normalizeProfileNoDTLSOverride(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "true", "false":
+		return strings.ToLower(strings.TrimSpace(raw))
+	default:
+		return ""
+	}
+}
+
+func ensurePeerAddrWithPort(peer string, fallbackPort int) string {
+	trimmed := strings.TrimSpace(peer)
+	if trimmed == "" {
+		return ""
+	}
+	if fallbackPort < 1 || fallbackPort > 65535 {
+		fallbackPort = defaultServerDTLSPort
+	}
+	h, port := splitServerHostAndPort(trimmed, fallbackPort)
+	if h == "" {
+		return trimmed
+	}
+	return net.JoinHostPort(h, strconv.Itoa(port))
+}
+
 func normalizeProfile(p Profile) Profile {
 	now := time.Now().Unix()
 	if strings.TrimSpace(p.ID) == "" {
@@ -254,10 +327,12 @@ func normalizeProfile(p Profile) Profile {
 		p.GroupID = "default"
 	}
 	p.Name = strings.TrimSpace(p.Name)
-	p.ServerAddr = strings.TrimSpace(p.ServerAddr)
-	if !strings.Contains(p.ServerAddr, ":") && p.ServerAddr != "" {
-		p.ServerAddr += ":56000"
-	}
+	p.ServerAddr = ensurePeerAddrWithPort(p.ServerAddr, defaultServerDTLSPort)
+	p.RawPort = firstValidPort(p.RawPort)
+	p.DirectPort = firstValidPort(p.DirectPort)
+	p.ModeOverride = normalizeProfileModeOverride(p.ModeOverride)
+	p.ObfsOverride = normalizeProfileObfsOverride(p.ObfsOverride)
+	p.NoDTLSOverride = normalizeProfileNoDTLSOverride(p.NoDTLSOverride)
 	p.Hashes = core.ParseHashes(strings.Join(p.Hashes, ","))
 	if p.Workers <= 0 {
 		p.Workers = 1
@@ -378,11 +453,13 @@ func (s *ProfilesService) SetActiveProfile(id string) error {
 	if !ok {
 		return errors.New("profile not found")
 	}
-	AppLogf("INFO", "[PROFILES] Selected server profile %q (%s, id=%s)", p.Name, p.ServerAddr, p.ID)
-	if s.settings == nil {
-		return nil
+	if s.settings != nil {
+		if err := s.settings.SetActiveSelection(p.ID, p.GroupID); err != nil {
+			return err
+		}
 	}
-	return s.settings.SetActiveSelection(p.ID, p.GroupID)
+	AppLogf("INFO", "[PROFILES] Selected server profile %q (%s, id=%s)", p.Name, p.ServerAddr, p.ID)
+	return nil
 }
 
 func (s *ProfilesService) ReorderProfiles(orderedIDs []string) error {
@@ -537,10 +614,10 @@ func ParseImportPayload(raw string, defaultGroupID string) ([]Profile, error) {
 
 	// 1) JSON array of configs or JSON object with configs / single qwdttConfFile
 	if strings.HasPrefix(trimmed, "[") {
-		var arr []qwdttConfFile
+		var arr []importedConfJSON
 		if err := json.Unmarshal([]byte(trimmed), &arr); err == nil {
 			for _, item := range arr {
-				if p, ok := profileFromConfFile(item, defaultGroupID); ok {
+				if p, ok := profileFromImportedConf(item, 0, 0, 0, defaultGroupID); ok {
 					out = append(out, p)
 				}
 			}
@@ -551,14 +628,23 @@ func ParseImportPayload(raw string, defaultGroupID string) ([]Profile, error) {
 	}
 	if strings.HasPrefix(trimmed, "{") {
 		var wrapper struct {
-			Servers  []qwdttConfFile `json:"servers"`
-			Profiles []qwdttConfFile `json:"profiles"`
-			Links    []string        `json:"links"`
-			Configs  []string        `json:"configs"`
+			Servers     []importedConfJSON `json:"servers"`
+			Profiles    []importedConfJSON `json:"profiles"`
+			Links       []string           `json:"links"`
+			Configs     []string           `json:"configs"`
+			RawPort     int                `json:"rawPort"`
+			RawSnake    int                `json:"raw_port"`
+			DirectPort  int                `json:"directPort"`
+			DirectSnake int                `json:"direct_port"`
+			DTLSPort    int                `json:"dtlsPort"`
+			DTLSSnake   int                `json:"dtls_port"`
 		}
 		if err := json.Unmarshal([]byte(trimmed), &wrapper); err == nil {
+			defDTLS := firstValidPort(wrapper.DTLSPort, wrapper.DTLSSnake)
+			defDirect := firstValidPort(wrapper.DirectPort, wrapper.DirectSnake)
+			defRaw := firstValidPort(wrapper.RawPort, wrapper.RawSnake)
 			for _, c := range append(wrapper.Servers, wrapper.Profiles...) {
-				if p, ok := profileFromConfFile(c, defaultGroupID); ok {
+				if p, ok := profileFromImportedConf(c, defDTLS, defDirect, defRaw, defaultGroupID); ok {
 					out = append(out, p)
 				}
 			}
@@ -571,9 +657,9 @@ func ParseImportPayload(raw string, defaultGroupID string) ([]Profile, error) {
 				return out, nil
 			}
 		}
-		var single qwdttConfFile
+		var single importedConfJSON
 		if err := json.Unmarshal([]byte(trimmed), &single); err == nil {
-			if p, ok := profileFromConfFile(single, defaultGroupID); ok {
+			if p, ok := profileFromImportedConf(single, 0, 0, 0, defaultGroupID); ok {
 				return []Profile{p}, nil
 			}
 		}
@@ -635,24 +721,67 @@ func extractConfHashes(raw json.RawMessage, legacy string) []string {
 	return core.ParseHashes(legacy)
 }
 
-func profileFromConfFile(c qwdttConfFile, groupID string) (Profile, bool) {
-	if strings.TrimSpace(c.Peer) == "" || strings.TrimSpace(c.Password) == "" {
+func profileFromImportedConf(c importedConfJSON, feedDTLS, feedDirect, feedRaw int, groupID string) (Profile, bool) {
+	pass := strings.TrimSpace(c.Password)
+	if pass == "" {
+		pass = strings.TrimSpace(c.Pass)
+	}
+	peerRaw := strings.TrimSpace(c.Peer)
+	if peerRaw == "" || pass == "" {
 		return Profile{}, false
+	}
+	dtlsFallback := firstValidPort(c.DTLSPort, c.DTLSSnake, c.ServerPort, c.ServerSnake, feedDTLS, defaultServerDTLSPort)
+	if _, explicitPort := splitServerHostAndPort(peerRaw, 0); explicitPort == 0 {
+		peerRaw = ensurePeerAddrWithPort(peerRaw, dtlsFallback)
 	}
 	workers := c.WorkersPerHash
 	if workers <= 0 {
+		workers = c.Workers
+	}
+	if workers <= 0 {
 		workers = 1
 	}
+	diagKey := strings.TrimSpace(c.DiagKey)
+	if diagKey == "" {
+		diagKey = strings.TrimSpace(c.Dk)
+	}
+	modeOvr := normalizeProfileModeOverride(c.ModeOverride)
+	if modeOvr == "" {
+		modeOvr = normalizeProfileModeOverride(c.Mode)
+	}
+	obfsOvr := normalizeProfileObfsOverride(c.ObfsOverride)
+	if obfsOvr == "" {
+		obfsOvr = normalizeProfileObfsOverride(c.Obfs)
+	}
+	noDtlsOvr := normalizeProfileNoDTLSOverride(c.NoDTLSOvr)
+	if noDtlsOvr == "" {
+		var ptr *bool
+		if c.NoDTLS != nil {
+			ptr = c.NoDTLS
+		} else if c.NoDTLSSnake != nil {
+			ptr = c.NoDTLSSnake
+		}
+		if ptr != nil {
+			if *ptr {
+				noDtlsOvr = "true"
+			} else {
+				noDtlsOvr = "false"
+			}
+		}
+	}
 	p := normalizeProfile(Profile{
-		Name:       c.Name,
-		GroupID:    groupID,
-		ServerAddr: c.Peer,
-		Password:   c.Password,
-		Hashes:     extractConfHashes(c.Hashes, c.VkHashes),
-		Workers:    workers,
-		RawPort:    c.RawPort,
-		DirectPort: c.DirectPort,
-		DiagKey:    c.DiagKey,
+		Name:           c.Name,
+		GroupID:        groupID,
+		ServerAddr:     peerRaw,
+		Password:       pass,
+		Hashes:         extractConfHashes(c.Hashes, c.VkHashes),
+		Workers:        workers,
+		RawPort:        firstValidPort(c.RawPort, c.RawSnake, c.RawShort, feedRaw),
+		DirectPort:     firstValidPort(c.DirectPort, c.DirectSnake, c.DirectShort, feedDirect),
+		DiagKey:        diagKey,
+		ModeOverride:   modeOvr,
+		ObfsOverride:   obfsOvr,
+		NoDTLSOverride: noDtlsOvr,
 	})
 	return p, true
 }
@@ -665,15 +794,35 @@ func parseQwdttURI(raw, groupID string) (Profile, error) {
 	q := u.Query()
 	peer := strings.TrimSpace(q.Get("peer"))
 	pass := strings.TrimSpace(q.Get("pass"))
+	if pass == "" {
+		pass = strings.TrimSpace(q.Get("password"))
+	}
 	if peer == "" || pass == "" {
 		return Profile{}, errors.New("qwdtt:// link requires peer and pass")
+	}
+	if _, explicitPort := splitServerHostAndPort(peer, 0); explicitPort == 0 {
+		dtlsQ, _ := strconv.Atoi(strings.TrimSpace(q.Get("dtls_port")))
+		if dtlsQ <= 0 {
+			dtlsQ, _ = strconv.Atoi(strings.TrimSpace(q.Get("server_port")))
+		}
+		peer = ensurePeerAddrWithPort(peer, firstValidPort(dtlsQ, defaultServerDTLSPort))
 	}
 	workers, _ := strconv.Atoi(q.Get("workers"))
 	if workers <= 0 {
 		workers = 1
 	}
 	rawPort, _ := strconv.Atoi(q.Get("raw"))
+	if rawPort <= 0 {
+		rawPort, _ = strconv.Atoi(q.Get("raw_port"))
+	}
 	directPort, _ := strconv.Atoi(q.Get("direct"))
+	if directPort <= 0 {
+		directPort, _ = strconv.Atoi(q.Get("direct_port"))
+	}
+	dk := strings.TrimSpace(q.Get("dk"))
+	if dk == "" {
+		dk = strings.TrimSpace(q.Get("diag_key"))
+	}
 	p := normalizeProfile(Profile{
 		Name:       strings.TrimSpace(q.Get("name")),
 		GroupID:    groupID,
@@ -681,9 +830,9 @@ func parseQwdttURI(raw, groupID string) (Profile, error) {
 		Password:   pass,
 		Hashes:     core.ParseHashes(q.Get("hashes")),
 		Workers:    workers,
-		RawPort:    rawPort,
-		DirectPort: directPort,
-		DiagKey:    strings.TrimSpace(q.Get("dk")),
+		RawPort:    firstValidPort(rawPort),
+		DirectPort: firstValidPort(directPort),
+		DiagKey:    dk,
 	})
 	return p, nil
 }
@@ -754,12 +903,40 @@ func (s *ProfilesService) upsertImportedProfiles(parsed []Profile, groupID, subI
 			}
 		}
 		if matched >= 0 {
-			item.ID = s.state.Profiles[matched].ID
-			item.SortOrder = s.state.Profiles[matched].SortOrder
-			item.CreatedAt = s.state.Profiles[matched].CreatedAt
+			prev := s.state.Profiles[matched]
+			item.ID = prev.ID
+			item.SortOrder = prev.SortOrder
+			item.CreatedAt = prev.CreatedAt
+			// Preserve user-customized ports/overrides when subscription payload omits them.
+			if item.RawPort == 0 {
+				item.RawPort = prev.RawPort
+			}
+			if item.DirectPort == 0 {
+				item.DirectPort = prev.DirectPort
+			}
+			if item.AdminPort <= 0 {
+				item.AdminPort = prev.AdminPort
+			}
+			if item.AdminPin == "" {
+				item.AdminPin = prev.AdminPin
+			}
+			if item.ModeOverride == "" {
+				item.ModeOverride = prev.ModeOverride
+			}
+			if item.ObfsOverride == "" {
+				item.ObfsOverride = prev.ObfsOverride
+			}
+			if item.NoDTLSOverride == "" {
+				item.NoDTLSOverride = prev.NoDTLSOverride
+			}
 			s.state.Profiles[matched] = item
 			res.Updated++
 		} else {
+			item = normalizeProfile(item)
+			item.SubscriptionID = subID
+			if groupID != "" {
+				item.GroupID = groupID
+			}
 			item.SortOrder = len(s.state.Profiles)
 			s.state.Profiles = append(s.state.Profiles, item)
 			res.Added++

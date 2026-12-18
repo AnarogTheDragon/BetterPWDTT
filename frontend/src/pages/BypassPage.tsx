@@ -1,11 +1,12 @@
 import { useEffect, useState } from "react";
-import { IconCheck, IconRoute, IconTestPipe } from "@tabler/icons-react";
-import { api, BypassBuildResult, Settings } from "../lib/api";
+import { IconCheck, IconLock, IconRoute, IconTestPipe } from "@tabler/icons-react";
+import { api, BypassBuildResult, Settings, TunnelStatus } from "../lib/api";
 import { Lang, useT } from "../lib/i18n";
 
 interface BypassPageProps {
   lang: Lang;
   settings: Settings;
+  tunnel: TunnelStatus;
   onUpdateSettings: (next: Settings) => Promise<void>;
   onToast: (msg: string) => void;
 }
@@ -13,10 +14,12 @@ interface BypassPageProps {
 export function BypassPage({
   lang,
   settings,
+  tunnel,
   onUpdateSettings,
   onToast,
 }: BypassPageProps) {
   const t = useT(lang);
+  const isBusy = tunnel.state === "connected" || tunnel.state === "connecting";
   const [bypassMode, setBypassMode] = useState(settings.bypassMode);
   const [bypassRules, setBypassRules] = useState(settings.bypassRules);
   const [preview, setPreview] = useState<BypassBuildResult | null>(null);
@@ -25,7 +28,7 @@ export function BypassPage({
   useEffect(() => {
     setBypassMode(settings.bypassMode);
     setBypassRules(settings.bypassRules);
-  }, [settings.bypassMode, settings.bypassRules]);
+  }, [settings.bypassMode, settings.bypassRules, isBusy]);
 
   const handleTest = async () => {
     setTesting(true);
@@ -41,6 +44,7 @@ export function BypassPage({
 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isBusy) return;
     try {
       await onUpdateSettings({ ...settings, bypassMode, bypassRules });
       onToast(t("bypassSavedToast"));
@@ -56,51 +60,69 @@ export function BypassPage({
           <h1 className="page-title">{t("navBypass")}</h1>
           <p className="page-subtitle">{t("bypassSubtitle")}</p>
         </div>
+        {isBusy && (
+          <span className="badge warn">
+            <IconLock size={13} aria-hidden="true" />
+            {t("settingsLockedBadge")}
+          </span>
+        )}
       </div>
 
-      <form className="card form-stack" onSubmit={handleSave}>
-        <fieldset className="radio-group">
-          <legend>{t("bypassModeLegend")}</legend>
-          {[
-            { val: "all", label: t("bypassModeAll") },
-            { val: "exclude", label: t("bypassModeExclude") },
-            { val: "whitelist", label: t("bypassModeWhitelist") },
-          ].map((opt) => (
-            <label key={opt.val} className="radio-chip">
-              <input
-                type="radio"
-                name="bypass-mode"
-                value={opt.val}
-                checked={bypassMode === opt.val}
-                onChange={() => setBypassMode(opt.val)}
-              />
-              {opt.label}
-            </label>
-          ))}
-        </fieldset>
-
-        <div className="field">
-          <label htmlFor="bypass-rules-box">{t("bypassRulesLabel")}</label>
-          <textarea
-            id="bypass-rules-box"
-            className="textarea"
-            style={{ minBlockSize: 210 }}
-            spellCheck={false}
-            placeholder={t("bypassRulesPlaceholder")}
-            value={bypassRules}
-            onChange={(e) => setBypassRules(e.target.value)}
-          />
-          <span className="field-hint">
-            <IconRoute size={13} /> {t("bypassRefreshHint")}
-          </span>
+      {isBusy && (
+        <div className="alert warn" role="status">
+          <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+            <IconLock size={16} style={{ flexShrink: 0 }} aria-hidden="true" />
+            <span>{t("settingsLockedBanner")}</span>
+          </div>
         </div>
+      )}
+
+      <form className="card form-stack" onSubmit={handleSave}>
+        <fieldset className="settings-lock-fieldset form-stack" disabled={isBusy}>
+          <legend className="visually-hidden">{t("navBypass")}</legend>
+          <fieldset className="radio-group">
+            <legend>{t("bypassModeLegend")}</legend>
+            {[
+              { val: "all", label: t("bypassModeAll") },
+              { val: "exclude", label: t("bypassModeExclude") },
+              { val: "whitelist", label: t("bypassModeWhitelist") },
+            ].map((opt) => (
+              <label key={opt.val} className="radio-chip">
+                <input
+                  type="radio"
+                  name="bypass-mode"
+                  value={opt.val}
+                  checked={bypassMode === opt.val}
+                  onChange={() => setBypassMode(opt.val)}
+                />
+                {opt.label}
+              </label>
+            ))}
+          </fieldset>
+
+          <div className="field">
+            <label htmlFor="bypass-rules-box">{t("bypassRulesLabel")}</label>
+            <textarea
+              id="bypass-rules-box"
+              className="textarea"
+              style={{ minBlockSize: 210 }}
+              spellCheck={false}
+              placeholder={t("bypassRulesPlaceholder")}
+              value={bypassRules}
+              onChange={(e) => setBypassRules(e.target.value)}
+            />
+            <span className="field-hint">
+              <IconRoute size={13} /> {t("bypassRefreshHint")}
+            </span>
+          </div>
+        </fieldset>
 
         <div className="row-actions" style={{ justifyContent: "space-between" }}>
           <button type="button" className="btn" disabled={testing} onClick={handleTest}>
             <IconTestPipe size={16} />
             {testing ? t("bypassTestingLabel") : t("bypassTestBtn")}
           </button>
-          <button type="submit" className="btn btn-primary">
+          <button type="submit" className="btn btn-primary" disabled={isBusy}>
             <IconCheck size={16} /> {t("bypassSaveBtn")}
           </button>
         </div>

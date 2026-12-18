@@ -8,6 +8,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -84,6 +85,9 @@ func NewTunnelService(settings *SettingsService, profiles *ProfilesService, auth
 	}
 	core.SetVerboseLogSink(sink)
 	SetAppLogSink(sink)
+	if settings != nil {
+		settings.setTunnelActiveChecker(svc.IsActive)
+	}
 	return svc
 }
 
@@ -230,6 +234,13 @@ func (s *TunnelService) GetStatus() TunnelStatus {
 	return s.status
 }
 
+// IsActive reports whether the tunnel is currently connecting or connected.
+func (s *TunnelService) IsActive() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.status.State == "connected" || s.status.State == "connecting"
+}
+
 func (s *TunnelService) Connect(profileID string) error {
 	if s.profiles == nil || s.settings == nil {
 		return errors.New("services not initialized")
@@ -248,20 +259,8 @@ func (s *TunnelService) Connect(profileID string) error {
 	_ = s.settings.SetActiveSelection(p.ID, p.GroupID)
 
 	mode, obfs, noDTLS, workers := resolveEffectiveProfileConfig(st, p)
-
-	peerAddr := p.ServerAddr
-	switch {
-	case mode == "rawtun" && p.RawPort > 0:
-		host := serverHostFromAddr(p.ServerAddr)
-		if host != "" {
-			peerAddr = net.JoinHostPort(host, itoaSafe(p.RawPort))
-		}
-	case noDTLS && mode != "rawtun" && p.DirectPort > 0:
-		host := serverHostFromAddr(p.ServerAddr)
-		if host != "" {
-			peerAddr = net.JoinHostPort(host, itoaSafe(p.DirectPort))
-		}
-	}
+	ep := resolveTargetEndpoints(st, p, mode, noDTLS)
+	peerAddr := ep.PeerAddr
 
 	s.mu.Lock()
 	s.prevStatsAt = time.Now()
@@ -278,8 +277,8 @@ func (s *TunnelService) Connect(profileID string) error {
 	}
 	s.mu.Unlock()
 	emitEvent("tunnel:state", s.GetStatus())
-	s.AppendLog("INFO", fmt.Sprintf("[TUNNEL] Connecting profile %q (%s) mode=%s vkAuth=%s obfs=%s noDTLS=%v goDns=%s workers=%d bypass=%s",
-		p.Name, peerAddr, mode, st.VkAuthMode, obfs, noDTLS, st.GoDNS, workers, st.BypassMode))
+	s.AppendLog("INFO", fmt.Sprintf("[TUNNEL] Connecting profile %q (%s) listener=%s portSrc=%s ports=[dtls=%d direct=%d raw=%d] mode=%s vkAuth=%s obfs=%s turn=%s noDTLS=%v goDns=%s workers=%d bypass=%s",
+		p.Name, peerAddr, ep.Listener, ep.PortSource, ep.DTLSPort, ep.DirectPort, ep.RawPort, mode, st.VkAuthMode, obfs, st.TurnTransport, noDTLS, st.GoDNS, workers, st.BypassMode))
 
 	dnsFallback := effectiveDNSFallback(st.DNSFallback)
 
@@ -288,19 +287,16 @@ func (s *TunnelService) Connect(profileID string) error {
 	if st.BypassMode != "all" && strings.TrimSpace(st.BypassRules) != "" {
 		bRes := BuildBypassCIDRs(bypassCtx, st.BypassRules, dnsFallback)
 		bypassCIDRs = bRes.CIDRs
+		s.AppendLog("INFO", fmt.Sprintf("[TUNNEL] Bypass (%s): %d CIDR(s) resolved", st.BypassMode, len(bypassCIDRs)))
 		if len(bRes.Unresolved) > 0 {
 			s.AppendLog("WARNING", "Не удалось резолвить bypass домены: "+strings.Join(bRes.Unresolved, ", "))
 		}
+	} else {
+		s.AppendLog("INFO", fmt.Sprintf("[TUNNEL] Bypass (%s): skip domain resolution", st.BypassMode))
 	}
 	bypassCancel()
 
-	diagPorts := map[string]int{}
-	if p.DirectPort > 0 {
-		diagPorts["direct"] = p.DirectPort
-	}
-	if p.RawPort > 0 {
-		diagPorts["raw"] = p.RawPort
-	}
+	diagPorts := ep.diagPortsMap()
 
 	coreInst := core.New(core.Config{
 		PeerAddr:       peerAddr,
@@ -528,6 +524,7 @@ func (s *TunnelService) eventPumpLoop(
 				s.markConnected()
 
 			case "socks_ready":
+				s.AppendLog("INFO", "[TUNNEL] SOCKS5 listener active: "+ev.Data)
 				if st.SetSystemProxy {
 					if err := SetWindowsSystemProxy(true, ev.Data); err != nil {
 						s.AppendLog("WARNING", "Не удалось включить системный прокси: "+err.Error())
@@ -707,6 +704,114 @@ func (s *TunnelService) Reconnect() error {
 	s.AppendLog("INFO", fmt.Sprintf("[TUNNEL] Reconnect requested (profileId=%s)", pid))
 	_ = s.Disconnect()
 	return s.Connect(pid)
+}
+
+const (
+	defaultServerDTLSPort   = 56000
+	defaultServerDirectPort = 56002
+	defaultServerRawPort    = 56003
+)
+
+type resolvedTargetEndpoints struct {
+	PeerAddr   string
+	DTLSAddr   string
+	DTLSPort   int
+	DirectPort int
+	RawPort    int
+	ActivePort int
+	Listener   string // "dtls" | "direct" | "raw"
+	PortSource string // "profile" | "settings" | "default"
+}
+
+func (e resolvedTargetEndpoints) diagPortsMap() map[string]int {
+	return map[string]int{
+		"dtls":   e.DTLSPort,
+		"direct": e.DirectPort,
+		"raw":    e.RawPort,
+	}
+}
+
+func splitServerHostAndPort(addr string, fallbackPort int) (host string, port int) {
+	trimmed := strings.TrimSpace(addr)
+	if trimmed == "" {
+		return "", fallbackPort
+	}
+	if h, pStr, err := net.SplitHostPort(trimmed); err == nil {
+		if p, pErr := strconv.Atoi(strings.TrimSpace(pStr)); pErr == nil && p >= 1 && p <= 65535 {
+			return strings.Trim(strings.TrimSpace(h), "[]"), p
+		}
+		return strings.Trim(strings.TrimSpace(h), "[]"), fallbackPort
+	}
+	if strings.Contains(trimmed, ":") && strings.Count(trimmed, ":") == 1 {
+		if idx := strings.LastIndexByte(trimmed, ':'); idx > 0 {
+			h := strings.TrimSpace(trimmed[:idx])
+			if p, err := strconv.Atoi(strings.TrimSpace(trimmed[idx+1:])); err == nil && p >= 1 && p <= 65535 {
+				return h, p
+			}
+			if h != "" && trimmed[idx+1:] == "" {
+				return h, fallbackPort
+			}
+		}
+	}
+	return strings.Trim(trimmed, "[]"), fallbackPort
+}
+
+// resolveTargetEndpoints determines the server peer address and Direct/Raw ports from profile overrides, Settings defaults, and qWDTT standards.
+func resolveTargetEndpoints(st Settings, p Profile, mode string, noDTLS bool) resolvedTargetEndpoints {
+	host, dtlsPort := splitServerHostAndPort(p.ServerAddr, defaultServerDTLSPort)
+	dtlsAddr := strings.TrimSpace(p.ServerAddr)
+	if host != "" {
+		dtlsAddr = net.JoinHostPort(host, strconv.Itoa(dtlsPort))
+	}
+
+	directPort := defaultServerDirectPort
+	directSource := "default"
+	if p.DirectPort >= 1 && p.DirectPort <= 65535 {
+		directPort = p.DirectPort
+		directSource = "profile"
+	} else if st.DefaultDirectPort >= 1 && st.DefaultDirectPort <= 65535 {
+		directPort = st.DefaultDirectPort
+		directSource = "settings"
+	}
+
+	rawPort := defaultServerRawPort
+	rawSource := "default"
+	if p.RawPort >= 1 && p.RawPort <= 65535 {
+		rawPort = p.RawPort
+		rawSource = "profile"
+	} else if st.DefaultRawPort >= 1 && st.DefaultRawPort <= 65535 {
+		rawPort = st.DefaultRawPort
+		rawSource = "settings"
+	}
+
+	out := resolvedTargetEndpoints{
+		PeerAddr:   dtlsAddr,
+		DTLSAddr:   dtlsAddr,
+		DTLSPort:   dtlsPort,
+		DirectPort: directPort,
+		RawPort:    rawPort,
+		ActivePort: dtlsPort,
+		Listener:   "dtls",
+		PortSource: "profile",
+	}
+
+	switch {
+	case strings.EqualFold(strings.TrimSpace(mode), "rawtun"):
+		out.Listener = "raw"
+		out.ActivePort = rawPort
+		out.PortSource = rawSource
+		if host != "" {
+			out.PeerAddr = net.JoinHostPort(host, strconv.Itoa(rawPort))
+		}
+	case noDTLS:
+		out.Listener = "direct"
+		out.ActivePort = directPort
+		out.PortSource = directSource
+		if host != "" {
+			out.PeerAddr = net.JoinHostPort(host, strconv.Itoa(directPort))
+		}
+	}
+	return out
 }
 
 func resolveEffectiveProfileConfig(st Settings, p Profile) (mode, obfs string, noDTLS bool, workers int) {

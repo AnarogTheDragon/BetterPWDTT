@@ -2,9 +2,14 @@ import { render, screen, fireEvent, waitFor } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import App from "./App";
 import { formatBytes, formatDuration, formatGiB, detectFlagCode } from "./lib/format";
+import { resolveEffectiveEndpoint } from "./lib/ports";
 import { ModalDialog } from "./components/ModalDialog";
 import { ConnectPage } from "./pages/ConnectPage";
+import { DiagnosticsPage } from "./pages/DiagnosticsPage";
+import { BypassPage } from "./pages/BypassPage";
+import { LogsPage } from "./pages/LogsPage";
 import { ProfilesPage } from "./pages/ProfilesPage";
+import { SettingsPage } from "./pages/SettingsPage";
 import { api } from "./lib/api";
 
 describe("BetterPWDTT formatting helpers", () => {
@@ -398,10 +403,16 @@ describe("App English default, explanations & settings validation", () => {
     fireEvent.change(accSlider, { target: { value: "9" } });
     expect(screen.getByText(/9 threads \(1 call\) leaves no safety reserve/i)).toBeInTheDocument();
 
-    // Change VK Auth back to VK Links & Tunnel Mode to SOCKS5 via Settings (zero Save button!) and verify Connect immediately reflects both
+    // Change VK Auth back to VK Links (last option) & Tunnel Mode to SOCKS5 via Settings and verify Connect immediately reflects both;
+    // also verify VK Links is selectable (never removed) and shows an out-of-service warning banner
     fireEvent.click(screen.getByRole("button", { name: "Settings" }));
     const vkAuthSelect = screen.getByLabelText(/VK Auth Mode/i) as HTMLSelectElement;
+    const optionValues = Array.from(vkAuthSelect.options).map((o) => o.value);
+    expect(optionValues).toEqual(["teams", "account", "anonymous"]);
+    const anonOpt = screen.getByRole("option", { name: /VK Links/i }) as HTMLOptionElement;
+    expect(anonOpt.disabled).toBe(false);
     fireEvent.change(vkAuthSelect, { target: { value: "anonymous" } });
+    expect(screen.getByText(/may not work right now while VK blocks anonymous calls/i)).toBeInTheDocument();
     const modeSelect = screen.getByLabelText(/Default Tunnel Mode/i) as HTMLSelectElement;
     fireEvent.change(modeSelect, { target: { value: "socks" } });
 
@@ -410,9 +421,12 @@ describe("App English default, explanations & settings validation", () => {
     });
 
     fireEvent.click(screen.getByRole("button", { name: "Connect" }));
-    expect(screen.getByRole("radio", { name: "VK Links" })).toBeChecked();
+    const vkLinksRadio = screen.getByRole("radio", { name: "VK Links" });
+    expect(vkLinksRadio).toBeChecked();
+    expect(vkLinksRadio).not.toBeDisabled();
     expect(screen.getByRole("radio", { name: "SOCKS5" })).toBeChecked();
-    expect(screen.getByText(/Backup method: uses your own VK call links anonymously/i)).toBeInTheDocument();
+    expect(screen.getByText(/uses your own VK call links anonymously/i)).toBeInTheDocument();
+    expect(screen.getByText(/may not work right now while VK blocks anonymous calls/i)).toBeInTheDocument();
 
     saveSpy.mockRestore();
   });
@@ -518,5 +532,623 @@ describe("App English default, explanations & settings validation", () => {
     expect(screen.getByRole("radio", { name: "Video" })).toBeChecked();
     expect(screen.getByRole("radio", { name: "Video" })).toBeDisabled();
     expect(screen.getByText(/Active profile has 0 VK hashes/i)).toBeInTheDocument();
+  });
+
+  it("renders TURN transport as UDP/TCP radio buttons on Connect and updates settings", async () => {
+    const onUpdateSettings = vi.fn().mockResolvedValue(undefined);
+    const baseSettings = {
+      theme: "dark",
+      language: "en",
+      minimizeToTray: true,
+      startMinimized: false,
+      autoStart: false,
+      autoConnect: false,
+      verboseLogs: false,
+      logsAutoScroll: true,
+      activeProfileId: "",
+      activeGroupId: "default",
+      mode: "vpn",
+      noDtls: false,
+      obfsMode: "audio",
+      turnTransport: "udp",
+      turnHosts: "",
+      turnPort: "",
+      vkAuthMode: "teams",
+      vkAnonPath: "vkcalls",
+      captchaMode: "auto",
+      workers: 18,
+      accountPerHash: 8,
+      goDns: "yandex",
+      dnsFallback: ["77.88.8.8", "1.1.1.1"],
+      customDns: "",
+      socksAddr: "127.0.0.1:1080",
+      socksAuth: false,
+      socksUser: "",
+      socksPass: "",
+      setSystemProxy: false,
+      diagAuto: true,
+      defaultDirectPort: 56003,
+      defaultRawPort: 56004,
+      bypassMode: "all",
+      bypassRules: "",
+      updateCheckEnabled: false,
+      updateRepo: "AnarogTheDragon/BetterPWDTT",
+      lastUpdateCheckAt: 0,
+    };
+
+    render(
+      <ConnectPage
+        lang="en"
+        settings={baseSettings}
+        profiles={[]}
+        tunnel={{
+          state: "disconnected",
+          profileId: "",
+          profileName: "",
+          serverAddr: "",
+          mode: "vpn",
+          vkAuthMode: "teams",
+          activeWorkers: 0,
+          bytesUp: 0,
+          bytesDown: 0,
+          upBps: 0,
+          downBps: 0,
+          connectedSince: 0,
+        }}
+        vkAuth={{
+          loggedIn: false,
+          lastLoginAt: 0,
+          captchaPending: false,
+          captchaMode: "",
+          accountJoinPending: false,
+          accountJoinLink: "",
+        }}
+        onUpdateSettings={onUpdateSettings}
+        onOpenImport={() => {}}
+        onToast={() => {}}
+      />,
+    );
+
+    expect(screen.queryByRole("checkbox", { name: /TURN TCP/i })).toBeNull();
+    const udpRadio = screen.getByRole("radio", { name: "UDP" });
+    const tcpRadio = screen.getByRole("radio", { name: "TCP" });
+    expect(udpRadio).toBeChecked();
+    expect(tcpRadio).not.toBeChecked();
+
+    // Direct No-DTLS works across both UDP and TCP TURN transport and carries clear explanation
+    const noDtlsCb = screen.getByRole("checkbox", { name: /Direct No-DTLS/i });
+    expect(noDtlsCb).not.toBeDisabled();
+    expect(
+      screen.getByText(/applies cleanly with both UDP and TCP TURN transport/i),
+    ).toBeInTheDocument();
+
+    fireEvent.click(tcpRadio);
+    expect(onUpdateSettings).toHaveBeenCalledWith(
+      expect.objectContaining({ turnTransport: "tcp" }),
+    );
+  });
+
+  it("keeps Direct No-DTLS enabled when TURN transport is TCP in disconnected mode and warns on legacy anonymous setting", () => {
+    render(
+      <ConnectPage
+        lang="en"
+        settings={{
+          theme: "dark",
+          language: "en",
+          minimizeToTray: true,
+          startMinimized: false,
+          autoStart: false,
+          autoConnect: false,
+          verboseLogs: false,
+          logsAutoScroll: true,
+          activeProfileId: "",
+          activeGroupId: "default",
+          mode: "vpn",
+          noDtls: true,
+          obfsMode: "audio",
+          turnTransport: "tcp",
+          turnHosts: "",
+          turnPort: "",
+          vkAuthMode: "anonymous",
+          vkAnonPath: "vkcalls",
+          captchaMode: "auto",
+          workers: 18,
+          accountPerHash: 8,
+          goDns: "yandex",
+          dnsFallback: ["77.88.8.8", "1.1.1.1"],
+          customDns: "",
+          socksAddr: "127.0.0.1:1080",
+          socksAuth: false,
+          socksUser: "",
+          socksPass: "",
+          setSystemProxy: false,
+          diagAuto: true,
+          defaultDirectPort: 56003,
+          defaultRawPort: 56004,
+          bypassMode: "all",
+          bypassRules: "",
+          updateCheckEnabled: false,
+          updateRepo: "AnarogTheDragon/BetterPWDTT",
+          lastUpdateCheckAt: 0,
+        }}
+        profiles={[]}
+        tunnel={{
+          state: "disconnected",
+          profileId: "",
+          profileName: "",
+          serverAddr: "",
+          mode: "vpn",
+          vkAuthMode: "anonymous",
+          activeWorkers: 0,
+          bytesUp: 0,
+          bytesDown: 0,
+          upBps: 0,
+          downBps: 0,
+          connectedSince: 0,
+        }}
+        vkAuth={{
+          loggedIn: false,
+          lastLoginAt: 0,
+          captchaPending: false,
+          captchaMode: "",
+          accountJoinPending: false,
+          accountJoinLink: "",
+        }}
+        onUpdateSettings={async () => {}}
+        onOpenImport={() => {}}
+        onToast={() => {}}
+      />,
+    );
+
+    expect(screen.getByRole("radio", { name: "TCP" })).toBeChecked();
+    expect(screen.getByRole("checkbox", { name: /Direct No-DTLS/i })).not.toBeDisabled();
+    expect(screen.getByRole("note")).toHaveTextContent(
+      /may not work right now while VK blocks anonymous calls/i,
+    );
+  });
+
+  it("locks settings across Connect, Bypass, Logs, and Settings tabs while tunnel is active", () => {
+    const activeTunnel = {
+      state: "connected",
+      profileId: "p-1",
+      profileName: "DE",
+      serverAddr: "rtc-de.example.com:56000",
+      mode: "vpn",
+      vkAuthMode: "teams",
+      activeWorkers: 18,
+      bytesUp: 100,
+      bytesDown: 200,
+      upBps: 10,
+      downBps: 20,
+      connectedSince: 1000,
+    };
+    const baseSettings = {
+      theme: "dark",
+      language: "en",
+      minimizeToTray: true,
+      startMinimized: false,
+      autoStart: false,
+      autoConnect: false,
+      verboseLogs: false,
+      logsAutoScroll: true,
+      activeProfileId: "p-1",
+      activeGroupId: "default",
+      mode: "vpn",
+      noDtls: false,
+      obfsMode: "audio",
+      turnTransport: "udp",
+      turnHosts: "",
+      turnPort: "",
+      vkAuthMode: "teams",
+      vkAnonPath: "vkcalls",
+      captchaMode: "auto",
+      workers: 18,
+      accountPerHash: 8,
+      goDns: "yandex",
+      dnsFallback: ["77.88.8.8", "1.1.1.1"],
+      customDns: "",
+      socksAddr: "127.0.0.1:1080",
+      socksAuth: false,
+      socksUser: "",
+      socksPass: "",
+      setSystemProxy: false,
+      diagAuto: true,
+      defaultDirectPort: 56003,
+      defaultRawPort: 56004,
+      bypassMode: "exclude",
+      bypassRules: "1.1.1.1",
+      updateCheckEnabled: false,
+      updateRepo: "AnarogTheDragon/BetterPWDTT",
+      lastUpdateCheckAt: 0,
+    };
+    const vkAuth = {
+      loggedIn: false,
+      lastLoginAt: 0,
+      captchaPending: false,
+      captchaMode: "",
+      accountJoinPending: false,
+      accountJoinLink: "",
+    };
+
+    const { unmount } = render(
+      <ConnectPage
+        lang="en"
+        settings={baseSettings}
+        profiles={[]}
+        tunnel={activeTunnel}
+        vkAuth={vkAuth}
+        onUpdateSettings={async () => {}}
+        onOpenImport={() => {}}
+        onToast={() => {}}
+      />,
+    );
+    expect(screen.getByRole("status")).toHaveTextContent(/Tunnel is active/i);
+    expect(screen.getByRole("radio", { name: "UDP" })).toBeDisabled();
+    expect(screen.getByRole("radio", { name: "TCP" })).toBeDisabled();
+    expect(screen.getByRole("radio", { name: "WireGuard" })).toBeDisabled();
+    expect(screen.getByRole("checkbox", { name: /Direct No-DTLS/i })).toBeDisabled();
+    expect(screen.getByLabelText(/Power \(Threads\)/i)).toBeDisabled();
+    unmount();
+
+    const bypassView = render(
+      <BypassPage
+        lang="en"
+        settings={baseSettings}
+        tunnel={activeTunnel}
+        onUpdateSettings={async () => {}}
+        onToast={() => {}}
+      />,
+    );
+    expect(screen.getByRole("status")).toHaveTextContent(/Tunnel is active/i);
+    expect(screen.getByRole("radio", { name: /Route all traffic/i })).toBeDisabled();
+    expect(screen.getByRole("textbox", { name: /^Rules \(one per line/i })).toBeDisabled();
+    expect(screen.getByRole("button", { name: /Save Routing Rules/i })).toBeDisabled();
+    expect(screen.getByRole("button", { name: /Test & Resolve Rules/i })).not.toBeDisabled();
+    bypassView.unmount();
+
+    const logsView = render(
+      <LogsPage
+        lang="en"
+        logs={[]}
+        verboseLogs={false}
+        autoScroll={true}
+        locked={true}
+        onUpdateLogPrefs={async () => {}}
+        onClearLogs={async () => {}}
+        onToast={() => {}}
+      />,
+    );
+    expect(screen.getByLabelText("Auto-scroll")).toBeDisabled();
+    expect(screen.getByLabelText("Debug")).toBeDisabled();
+    expect(screen.getByRole("button", { name: /Open log folder/i })).not.toBeDisabled();
+    logsView.unmount();
+
+    render(
+      <SettingsPage
+        lang="en"
+        settings={baseSettings}
+        tunnel={activeTunnel}
+        appInfo={null}
+        vkAuth={vkAuth}
+        updateResult={null}
+        onUpdateResult={() => {}}
+        onUpdateSettings={async () => {}}
+        onResetSettings={async () => {}}
+        onRefreshAppInfo={async () => {}}
+        onToast={() => {}}
+      />,
+    );
+    expect(screen.getByRole("status")).toHaveTextContent(/Tunnel is active/i);
+    expect(screen.getByLabelText(/Color Theme/i)).toBeDisabled();
+    expect(screen.getByLabelText(/Interface Language/i)).toBeDisabled();
+    expect(screen.getByLabelText(/TURN Relay Transport/i)).toBeDisabled();
+    expect(screen.getByLabelText(/Minimum Workers/i)).toBeDisabled();
+    expect(screen.getByLabelText(/DNS for VK/i)).toBeDisabled();
+    expect(screen.getByLabelText(/SOCKS5 Listen Address/i)).toBeDisabled();
+    expect(screen.getByLabelText(/Auto-start with Windows/i)).toBeDisabled();
+    expect(screen.getByLabelText(/Check for updates automatically on startup/i)).toBeDisabled();
+    expect(screen.getByRole("button", { name: /Reset Defaults/i })).toBeDisabled();
+    expect(screen.getByRole("button", { name: /Open Config Folder/i })).not.toBeDisabled();
+    expect(screen.getByRole("button", { name: /Open GitHub Page/i })).not.toBeDisabled();
+  });
+
+  it("locks Diagnostics tools while tunnel is active and uses Account/Anonymous (never Teams) for Check VK Hashes", async () => {
+    const activeTunnel = {
+      state: "connected",
+      profileId: "p-1",
+      profileName: "DE",
+      serverAddr: "rtc-de.example.com:56000",
+      mode: "vpn",
+      vkAuthMode: "teams",
+      activeWorkers: 18,
+      bytesUp: 0,
+      bytesDown: 0,
+      upBps: 0,
+      downBps: 0,
+      connectedSince: 1000,
+    };
+    const baseSettings = {
+      theme: "dark",
+      language: "en",
+      minimizeToTray: true,
+      startMinimized: false,
+      autoStart: false,
+      autoConnect: false,
+      verboseLogs: false,
+      logsAutoScroll: true,
+      activeProfileId: "p-1",
+      activeGroupId: "default",
+      mode: "vpn",
+      noDtls: false,
+      obfsMode: "audio",
+      turnTransport: "udp",
+      turnHosts: "",
+      turnPort: "",
+      vkAuthMode: "teams",
+      vkAnonPath: "vkcalls",
+      captchaMode: "auto",
+      workers: 18,
+      accountPerHash: 8,
+      goDns: "yandex",
+      dnsFallback: ["77.88.8.8", "1.1.1.1"],
+      customDns: "",
+      socksAddr: "127.0.0.1:1080",
+      socksAuth: false,
+      socksUser: "",
+      socksPass: "",
+      setSystemProxy: false,
+      diagAuto: true,
+      defaultDirectPort: 56003,
+      defaultRawPort: 56004,
+      bypassMode: "all",
+      bypassRules: "",
+      updateCheckEnabled: false,
+      updateRepo: "AnarogTheDragon/BetterPWDTT",
+      lastUpdateCheckAt: 0,
+    };
+    const vkLoggedOut = {
+      loggedIn: false,
+      lastLoginAt: 0,
+      captchaPending: false,
+      captchaMode: "",
+      accountJoinPending: false,
+      accountJoinLink: "",
+    };
+
+    const lockedView = render(
+      <DiagnosticsPage
+        lang="en"
+        settings={baseSettings}
+        profiles={[
+          {
+            id: "p-1",
+            name: "DE",
+            groupId: "default",
+            serverAddr: "rtc-de.example.com:56000",
+            password: "pw",
+            hashes: ["abc12345"],
+            workers: 18,
+            rawPort: 0,
+            directPort: 0,
+            diagKey: "",
+            adminPort: 56002,
+            adminPin: "",
+            modeOverride: "",
+            obfsOverride: "",
+            noDtlsOverride: "",
+            subscriptionId: "",
+            sortOrder: 0,
+            lastLatencyMs: 0,
+            createdAt: 1,
+            updatedAt: 1,
+          },
+        ]}
+        tunnel={activeTunnel}
+        vkAuth={vkLoggedOut}
+        onToast={() => {}}
+      />,
+    );
+    expect(screen.getByRole("status")).toHaveTextContent(/Tunnel is active/i);
+    expect(screen.getByRole("button", { name: /Start NetDiag/i })).toBeDisabled();
+    fireEvent.click(screen.getByRole("tab", { name: /Check VK Hashes/i }));
+    expect(screen.getByRole("button", { name: /Verify Hashes/i })).toBeDisabled();
+    fireEvent.click(screen.getByRole("tab", { name: /DNS \/ DoH Probe/i }));
+    expect(screen.getByRole("button", { name: /Test DNS/i })).toBeDisabled();
+    lockedView.unmount();
+
+    const checkSpy = vi.spyOn(api.diagnostics, "CheckHashes").mockImplementation(
+      () =>
+        Object.assign(
+          Promise.resolve([
+            {
+              index: 0,
+              hash: "abc12345",
+              status: "auth",
+              message:
+                "Anonymous calls are disabled by VK — sign in via VK Account to check/use this hash (or use VK Teams without hashes)",
+            },
+          ]),
+          { cancel: () => {}, cancelOn: () => {} },
+        ) as unknown as ReturnType<typeof api.diagnostics.CheckHashes>,
+    );
+
+    render(
+      <DiagnosticsPage
+        lang="en"
+        settings={baseSettings}
+        profiles={[]}
+        tunnel={{ ...activeTunnel, state: "disconnected" }}
+        vkAuth={vkLoggedOut}
+        onToast={() => {}}
+      />,
+    );
+    fireEvent.click(screen.getByRole("tab", { name: /Check VK Hashes/i }));
+    fireEvent.change(screen.getByLabelText(/VK call links or hashes/i), {
+      target: { value: "abc12345" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: /Verify Hashes/i }));
+
+    await waitFor(() => {
+      expect(checkSpy).toHaveBeenCalledWith("abc12345", "anonymous", "vkcalls", "auto");
+    });
+    expect(screen.getByText(/VK rejected anonymous hash verification/i)).toBeInTheDocument();
+    checkSpy.mockRestore();
+  });
+
+  it("resolves Direct No-DTLS (56002) and Raw-IP (56003) ports by default and allows custom profile port editing", async () => {
+    const baseSettings = {
+      theme: "dark",
+      language: "en",
+      minimizeToTray: true,
+      startMinimized: false,
+      autoStart: false,
+      autoConnect: false,
+      verboseLogs: false,
+      logsAutoScroll: true,
+      activeProfileId: "p-sub",
+      activeGroupId: "default",
+      mode: "vpn",
+      noDtls: false,
+      obfsMode: "unified",
+      turnTransport: "udp",
+      turnHosts: "",
+      turnPort: "",
+      vkAuthMode: "teams",
+      vkAnonPath: "vkcalls",
+      captchaMode: "auto",
+      workers: 18,
+      accountPerHash: 8,
+      goDns: "yandex",
+      dnsFallback: ["77.88.8.8", "1.1.1.1"],
+      customDns: "",
+      socksAddr: "127.0.0.1:1080",
+      socksAuth: false,
+      socksUser: "",
+      socksPass: "",
+      setSystemProxy: false,
+      diagAuto: true,
+      defaultDirectPort: 56002,
+      defaultRawPort: 56003,
+      bypassMode: "all",
+      bypassRules: "",
+      updateCheckEnabled: false,
+      updateRepo: "AnarogTheDragon/BetterPWDTT",
+      lastUpdateCheckAt: 0,
+    };
+    const subProfile = {
+      id: "p-sub",
+      name: "Германия [РУМОСТ]",
+      groupId: "default",
+      serverAddr: "rtc-de.tehdom.info:56000",
+      password: "pw",
+      hashes: [],
+      workers: 16,
+      rawPort: 0,
+      directPort: 0,
+      diagKey: "",
+      adminPort: 56002,
+      adminPin: "",
+      modeOverride: "",
+      obfsOverride: "",
+      noDtlsOverride: "",
+      subscriptionId: "sub-1",
+      sortOrder: 0,
+      lastLatencyMs: 0,
+      createdAt: 1,
+      updatedAt: 1,
+    };
+
+    expect(
+      resolveEffectiveEndpoint(subProfile, baseSettings, "vpn", false).targetAddr,
+    ).toBe("rtc-de.tehdom.info:56000");
+    expect(
+      resolveEffectiveEndpoint(subProfile, baseSettings, "vpn", true).targetAddr,
+    ).toBe("rtc-de.tehdom.info:56002");
+    expect(
+      resolveEffectiveEndpoint(subProfile, baseSettings, "rawtun", false).targetAddr,
+    ).toBe("rtc-de.tehdom.info:56003");
+
+    const disconnectedTunnel = {
+      state: "disconnected",
+      profileId: "",
+      profileName: "",
+      serverAddr: "",
+      mode: "vpn",
+      vkAuthMode: "teams",
+      activeWorkers: 0,
+      bytesUp: 0,
+      bytesDown: 0,
+      upBps: 0,
+      downBps: 0,
+      connectedSince: 0,
+      socksAddr: "",
+      error: "",
+    };
+    const vkAuth = {
+      loggedIn: false,
+      lastLoginAt: 0,
+      captchaPending: false,
+      captchaMode: "",
+      accountJoinPending: false,
+      accountJoinLink: "",
+    };
+
+    const view = render(
+      <ConnectPage
+        lang="en"
+        settings={{ ...baseSettings, noDtls: true }}
+        profiles={[subProfile]}
+        tunnel={disconnectedTunnel}
+        vkAuth={vkAuth}
+        onUpdateSettings={async () => {}}
+        onOpenImport={() => {}}
+        onToast={() => {}}
+      />,
+    );
+    expect(screen.getByText("rtc-de.tehdom.info:56002")).toBeInTheDocument();
+    expect(screen.getByText("Direct :56002")).toBeInTheDocument();
+
+    view.rerender(
+      <ConnectPage
+        lang="en"
+        settings={{ ...baseSettings, mode: "rawtun", noDtls: false }}
+        profiles={[subProfile]}
+        tunnel={disconnectedTunnel}
+        vkAuth={vkAuth}
+        onUpdateSettings={async () => {}}
+        onOpenImport={() => {}}
+        onToast={() => {}}
+      />,
+    );
+    expect(screen.getByText("rtc-de.tehdom.info:56003")).toBeInTheDocument();
+    expect(screen.getByText("Raw-IP :56003")).toBeInTheDocument();
+
+    const saveProfSpy = vi.spyOn(api.profiles, "SaveProfile").mockImplementation(
+      (p) =>
+        Object.assign(Promise.resolve(p), {
+          cancel: () => {},
+          cancelOn: () => {},
+        }) as unknown as ReturnType<typeof api.profiles.SaveProfile>,
+    );
+    fireEvent.click(screen.getByRole("button", { name: /^Ports$/i }));
+    fireEvent.change(screen.getByLabelText(/^DTLS Port/i), { target: { value: "56010" } });
+    fireEvent.change(screen.getByLabelText(/^Direct No-DTLS Port/i), {
+      target: { value: "56012" },
+    });
+    fireEvent.change(screen.getByLabelText(/^Raw-IP Port/i), {
+      target: { value: "56013" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: /^Save$/i }));
+
+    await waitFor(() => {
+      expect(saveProfSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          serverAddr: "rtc-de.tehdom.info:56010",
+          directPort: 56012,
+          rawPort: 56013,
+        }),
+      );
+    });
+    saveProfSpy.mockRestore();
   });
 });
