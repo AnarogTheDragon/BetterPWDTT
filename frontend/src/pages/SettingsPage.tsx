@@ -1204,6 +1204,23 @@ export function SettingsPage({
           </div>
 
           <div className="field">
+            <label className="checkbox-row">
+              <input
+                type="checkbox"
+                checked={draft.connectTimeoutEnabled}
+                onChange={(e) =>
+                  applyImmediate({
+                    ...draft,
+                    connectTimeoutEnabled: e.target.checked,
+                  })
+                }
+              />
+              <span>{t("connectTimeoutEnabledLabel")}</span>
+            </label>
+            <span className="field-hint">{t("connectTimeoutEnabledHint")}</span>
+          </div>
+
+          <div className="field">
             <label className="checkbox-row" htmlFor="set-verbose-logs">
               <input
                 id="set-verbose-logs"

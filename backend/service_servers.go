@@ -186,6 +186,7 @@ func (s *ServersService) ensureLoadedLocked() {
 		}
 	}
 	s.loaded = true
+	AppLog("INFO", appTrf("[SERVERS] Loaded %d managed server(s)", "[SERVERS] Загружено серверов: %d", len(s.servers)))
 }
 
 func (s *ServersService) persistLocked() error {
@@ -289,7 +290,7 @@ func (s *ServersService) SaveServer(m ManagedServer) (ManagedServer, error) {
 	err := s.persistLocked()
 	s.mu.Unlock()
 	if err == nil {
-		AppLogf("INFO", "[SERVERS] Saved server %q (%s:%s)", m.Name, m.IP, m.SSHPort)
+		AppLog("INFO", appTrf("[SERVERS] Saved server %q (%s:%s)", "[SERVERS] Сохранён сервер %q (%s:%s)", m.Name, m.IP, m.SSHPort))
 		emitEvent("servers:changed", s.ListServers())
 	}
 	return m, err
@@ -311,7 +312,7 @@ func (s *ServersService) DeleteServer(id string) error {
 	err := s.persistLocked()
 	s.mu.Unlock()
 	if err == nil {
-		AppLogf("INFO", "[SERVERS] Deleted server %q (id=%s)", deletedName, id)
+		AppLog("INFO", appTrf("[SERVERS] Deleted server %q (id=%s)", "[SERVERS] Удалён сервер %q (id=%s)", deletedName, id))
 		emitEvent("servers:changed", s.ListServers())
 	}
 	return err
@@ -567,7 +568,7 @@ func (s *ServersService) DeployServer(serverID string) error {
 	if !ok {
 		return errors.New("server not found")
 	}
-	AppLogf("INFO", "[SERVERS] Starting SSH deploy on %q (%s)", srv.Name, srv.IP)
+	AppLog("INFO", appTrf("[SERVERS] Starting SSH deploy on %q (%s)", "[SERVERS] Запуск деплоя по SSH на %q (%s)", srv.Name, srv.IP))
 
 	s.deployMu.Lock()
 	if s.deployActive {
@@ -637,11 +638,22 @@ func (s *ServersService) DeployMultipleServers(serverIDs []string) error {
 	return firstErr
 }
 
+func (s *ServersService) deployLanguage() string {
+	if s != nil && s.settings != nil {
+		if strings.EqualFold(strings.TrimSpace(s.settings.GetSettings().Language), "ru") {
+			return "ru"
+		}
+	}
+	return "en"
+}
+
 func (s *ServersService) deploySingleInternal(ctx context.Context, srv ManagedServer) error {
-	s.emitDeployProgress(srv.ID, 0.02, "Подключение по SSH...", "running", "")
+	deployLang := s.deployLanguage()
+	core.SetLogLanguage(deployLang)
+	s.emitDeployProgress(srv.ID, 0.02, appTr("Connecting via SSH...", "Подключение по SSH..."), "running", "")
 	client, err := s.dialSSH(srv)
 	if err != nil {
-		s.emitDeployProgress(srv.ID, 0, "Ошибка SSH", "error", err.Error())
+		s.emitDeployProgress(srv.ID, 0, appTr("SSH error", "Ошибка SSH"), "error", err.Error())
 		return err
 	}
 	s.deployMu.Lock()
@@ -656,19 +668,19 @@ func (s *ServersService) deploySingleInternal(ctx context.Context, srv ManagedSe
 		s.deployMu.Unlock()
 	}()
 
-	s.emitDeployProgress(srv.ID, 0.04, "Определение архитектуры VPS...", "running", "")
+	s.emitDeployProgress(srv.ID, 0.04, appTr("Detecting VPS CPU architecture...", "Определение архитектуры VPS..."), "running", "")
 	archOut, err := sshRunCapture(ctx, client, srv.SSHLogin, srv.SSHPassword, "uname -m", nil)
 	if err != nil && strings.TrimSpace(archOut) == "" {
 		err = fmt.Errorf("detect VPS arch: %w", err)
-		s.emitDeployProgress(srv.ID, 0, "Ошибка определения архитектуры", "error", err.Error())
+		s.emitDeployProgress(srv.ID, 0, appTr("Failed to detect architecture", "Ошибка определения архитектуры"), "error", err.Error())
 		return err
 	}
 	archName, serverBin, err := deployassets.ServerBinaryForArch(strings.TrimSpace(archOut))
 	if err != nil {
-		s.emitDeployProgress(srv.ID, 0, "Неподдерживаемая архитектура VPS", "error", err.Error())
+		s.emitDeployProgress(srv.ID, 0, appTr("Unsupported VPS architecture", "Неподдерживаемая архитектура VPS"), "error", err.Error())
 		return err
 	}
-	s.emitDeployLog(srv.ID, fmt.Sprintf("Архитектура VPS: %s (%d байт)", archName, len(serverBin)))
+	s.emitDeployLog(srv.ID, appTrf("VPS architecture: %s (%d bytes)", "Архитектура VPS: %s (%d байт)", archName, len(serverBin)))
 
 	adminToken := strings.TrimSpace(srv.AdminAPIToken)
 	if adminToken == "" {
@@ -679,13 +691,16 @@ func (s *ServersService) deploySingleInternal(ctx context.Context, srv ManagedSe
 		mainPass = generateMainPassword()
 	}
 
-	s.emitDeployProgress(srv.ID, 0.06, "Загрузка wdtt-server и deploy.sh...", "running", "")
-	if err := sftpUploadBytes(client, "/tmp/deploy.sh", deployassets.DeployScript(), 0o700); err != nil {
-		s.emitDeployProgress(srv.ID, 0, "Ошибка SFTP (deploy.sh)", "error", err.Error())
+	scriptName := "deploy_" + deployLang + ".sh"
+	scriptBytes := deployassets.DeployScriptForLanguage(deployLang)
+	AppLog("INFO", appTrf("[SERVERS] Selected %s deployment script (lang=%s) for %q (%s)", "[SERVERS] Выбран скрипт деплоя %s (lang=%s) для %q (%s)", scriptName, deployLang, srv.Name, srv.IP))
+	s.emitDeployProgress(srv.ID, 0.06, appTrf("Uploading wdtt-server and %s...", "Загрузка wdtt-server и %s...", scriptName), "running", "")
+	if err := sftpUploadBytes(client, "/tmp/deploy.sh", scriptBytes, 0o700); err != nil {
+		s.emitDeployProgress(srv.ID, 0, appTr("SFTP upload error (deploy.sh)", "Ошибка SFTP (deploy.sh)"), "error", err.Error())
 		return err
 	}
 	if err := sftpUploadBytes(client, "/tmp/wdtt-server", serverBin, 0o755); err != nil {
-		s.emitDeployProgress(srv.ID, 0, "Ошибка SFTP (wdtt-server)", "error", err.Error())
+		s.emitDeployProgress(srv.ID, 0, appTr("SFTP upload error (wdtt-server)", "Ошибка SFTP (wdtt-server)"), "error", err.Error())
 		return err
 	}
 	if err := sftpUploadBytes(client, "/tmp/wdtt-admin.token", []byte(adminToken), 0o600); err != nil {
@@ -754,7 +769,7 @@ func (s *ServersService) deploySingleInternal(ctx context.Context, srv ManagedSe
 	runCmd := "chmod 600 /tmp/wdtt-admin.token /tmp/wdtt-main.password /tmp/wdtt-bot.token && env " +
 		strings.Join(envParts, " ") + " bash /tmp/deploy.sh"
 
-	s.emitDeployProgress(srv.ID, 0.10, "Выполнение deploy.sh...", "running", "")
+	s.emitDeployProgress(srv.ID, 0.10, appTrf("Executing %s...", "Выполнение %s...", scriptName), "running", "")
 	output, execErr := sshRunCapture(ctx, client, srv.SSHLogin, srv.SSHPassword, runCmd, func(line string) {
 		if m := progressLineRe.FindStringSubmatch(line); len(m) == 3 {
 			if val, err := strconv.ParseFloat(m[1], 64); err == nil {
@@ -772,7 +787,7 @@ func (s *ServersService) deploySingleInternal(ctx context.Context, srv ManagedSe
 	}
 
 	if ctx.Err() != nil {
-		s.emitDeployProgress(srv.ID, 0, "Отменено", "cancelled", ctx.Err().Error())
+		s.emitDeployProgress(srv.ID, 0, appTr("Cancelled", "Отменено"), "cancelled", ctx.Err().Error())
 		return ctx.Err()
 	}
 
@@ -788,7 +803,7 @@ func (s *ServersService) deploySingleInternal(ctx context.Context, srv ManagedSe
 		srv.LastDeployStatus = "error: " + msg
 		srv.LastDeployAt = time.Now().Unix()
 		_, _ = s.SaveServer(srv)
-		s.emitDeployProgress(srv.ID, 0, "Ошибка деплоя", "error", msg)
+		s.emitDeployProgress(srv.ID, 0, appTr("Deploy error", "Ошибка деплоя"), "error", msg)
 		return errors.New(msg)
 	}
 
@@ -803,7 +818,7 @@ func (s *ServersService) deploySingleInternal(ctx context.Context, srv ManagedSe
 		return err
 	}
 
-	s.emitDeployProgress(srv.ID, 1.0, "Сервер развёрнут и активен!", "success", "")
+	s.emitDeployProgress(srv.ID, 1.0, appTr("Server deployed and active!", "Сервер развёрнут и активен!"), "success", "")
 	return nil
 }
 
@@ -813,14 +828,16 @@ func (s *ServersService) UninstallServer(serverID string) error {
 	if !ok {
 		return errors.New("server not found")
 	}
-	AppLogf("INFO", "[SERVERS] Starting SSH uninstall on %q (%s)", srv.Name, srv.IP)
+	deployLang := s.deployLanguage()
+	core.SetLogLanguage(deployLang)
+	AppLog("INFO", appTrf("[SERVERS] Starting SSH uninstall on %q (%s, scriptLang=%s)", "[SERVERS] Запуск SSH удаления на %q (%s, scriptLang=%s)", srv.Name, srv.IP, deployLang))
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
 
-	s.emitDeployProgress(srv.ID, 0.05, "Подключение к серверу...", "running", "")
+	s.emitDeployProgress(srv.ID, 0.05, appTr("Connecting to server...", "Подключение к серверу..."), "running", "")
 	client, err := s.dialSSH(srv)
 	if err != nil {
-		s.emitDeployProgress(srv.ID, 0, "Ошибка SSH", "error", err.Error())
+		s.emitDeployProgress(srv.ID, 0, appTr("SSH error", "Ошибка SSH"), "error", err.Error())
 		return err
 	}
 	defer client.Close()
@@ -838,21 +855,21 @@ func (s *ServersService) UninstallServer(serverID string) error {
 		sshPort = 22
 	}
 
-	s.emitDeployProgress(srv.ID, 0.25, "Запуск uninstall через deploy.sh...", "running", "")
-	_ = sftpUploadBytes(client, "/tmp/deploy.sh", deployassets.DeployScript(), 0o700)
+	s.emitDeployProgress(srv.ID, 0.25, appTr("Running uninstall via deploy script...", "Запуск uninstall через deploy.sh..."), "running", "")
+	_ = sftpUploadBytes(client, "/tmp/deploy.sh", deployassets.DeployScriptForLanguage(deployLang), 0o700)
 	cmd := fmt.Sprintf("env WDTT_DTLS_PORT=%d WDTT_WG_PORT=%d WDTT_ADMIN_PORT=%d WDTT_SSH_PORT=%d bash /tmp/deploy.sh uninstall || true",
 		dtlsPort, wgPort, srv.AdminPort, sshPort)
 	_, err = sshRunCapture(ctx, client, srv.SSHLogin, srv.SSHPassword, cmd, func(line string) {
 		s.emitDeployLog(srv.ID, line)
 	})
 	if err != nil {
-		s.emitDeployProgress(srv.ID, 0, "Ошибка удаления", "error", err.Error())
+		s.emitDeployProgress(srv.ID, 0, appTr("Uninstall failed", "Ошибка удаления"), "error", err.Error())
 		return err
 	}
 	srv.LastDeployStatus = "uninstalled"
 	srv.LastDeployAt = time.Now().Unix()
 	_, _ = s.SaveServer(srv)
-	s.emitDeployProgress(srv.ID, 1.0, "WDTT удалён с сервера (passwords.json сохранён)", "success", "")
+	s.emitDeployProgress(srv.ID, 1.0, appTr("WDTT uninstalled from server (passwords.json preserved)", "WDTT удалён с сервера (passwords.json сохранён)"), "success", "")
 	return nil
 }
 
@@ -862,7 +879,7 @@ func (s *ServersService) CheckServerSSH(serverID string) (ServerSSHStatus, error
 	if !ok {
 		return ServerSSHStatus{}, errors.New("server not found")
 	}
-	AppLogf("INFO", "[SERVERS] Checking server status over SSH: %q (%s)", srv.Name, srv.IP)
+	AppLog("INFO", appTrf("[SERVERS] Checking server status over SSH: %q (%s)", "[SERVERS] Проверка статуса сервера по SSH: %q (%s)", srv.Name, srv.IP))
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 
@@ -1041,14 +1058,14 @@ func (s *ServersService) AdminCreatePassword(serverID, vkHash string, days, maxD
 	}
 	raw, err := s.adminRequest(serverID, http.MethodPost, "/admin/passwords", form)
 	if err != nil {
-		AppLogf("ERROR", "[SERVERS] AdminCreatePassword failed on server id=%s: %v", serverID, err)
+		AppLog("ERROR", appTrf("[SERVERS] AdminCreatePassword failed on server id=%s: %v", "[SERVERS] Ошибка создания пароля на сервере id=%s: %v", serverID, err))
 		return AdminPasswordRecord{}, err
 	}
 	var w adminAPIWireRecord
 	if err := json.Unmarshal(raw, &w); err != nil {
 		return AdminPasswordRecord{}, err
 	}
-	AppLogf("INFO", "[SERVERS] Created client password slot on server id=%s (label=%q, maxDevices=%d, days=%d)", serverID, label, maxDevices, days)
+	AppLog("INFO", appTrf("[SERVERS] Created client password slot on server id=%s (label=%q, maxDevices=%d, days=%d)", "[SERVERS] Создан клиентский пароль на сервере id=%s (метка=%q, макс.устройств=%d, дней=%d)", serverID, label, maxDevices, days))
 	return w.toPublic(), nil
 }
 
@@ -1069,14 +1086,14 @@ func (s *ServersService) AdminUpdatePassword(serverID, password, label, vkHash s
 	}
 	raw, err := s.adminRequest(serverID, http.MethodPost, "/admin/passwords/update", form)
 	if err != nil {
-		AppLogf("ERROR", "[SERVERS] AdminUpdatePassword failed on server id=%s: %v", serverID, err)
+		AppLog("ERROR", appTrf("[SERVERS] AdminUpdatePassword failed on server id=%s: %v", "[SERVERS] Ошибка обновления пароля на сервере id=%s: %v", serverID, err))
 		return AdminPasswordRecord{}, err
 	}
 	var w adminAPIWireRecord
 	if err := json.Unmarshal(raw, &w); err != nil {
 		return AdminPasswordRecord{}, err
 	}
-	AppLogf("INFO", "[SERVERS] Updated client password slot on server id=%s (label=%q, maxDevices=%d, days=%d)", serverID, label, maxDevices, days)
+	AppLog("INFO", appTrf("[SERVERS] Updated client password slot on server id=%s (label=%q, maxDevices=%d, days=%d)", "[SERVERS] Обновлён клиентский пароль на сервере id=%s (метка=%q, макс.устройств=%d, дней=%d)", serverID, label, maxDevices, days))
 	return w.toPublic(), nil
 }
 
@@ -1093,14 +1110,14 @@ func (s *ServersService) adminPasswordAction(serverID, path, password string) (A
 	form.Set("password", password)
 	raw, err := s.adminRequest(serverID, http.MethodPost, path, form)
 	if err != nil {
-		AppLogf("ERROR", "[SERVERS] %s failed on server id=%s: %v", path, serverID, err)
+		AppLog("ERROR", appTrf("[SERVERS] %s failed on server id=%s: %v", "[SERVERS] Запрос %s завершился ошибкой на сервере id=%s: %v", path, serverID, err))
 		return AdminPasswordRecord{}, err
 	}
 	var w adminAPIWireRecord
 	if err := json.Unmarshal(raw, &w); err != nil {
 		return AdminPasswordRecord{}, err
 	}
-	AppLogf("INFO", "[SERVERS] %s succeeded on server id=%s", path, serverID)
+	AppLog("INFO", appTrf("[SERVERS] %s succeeded on server id=%s", "[SERVERS] Запрос %s выполнен успешно на сервере id=%s", path, serverID))
 	return w.toPublic(), nil
 }
 
@@ -1110,14 +1127,14 @@ func (s *ServersService) AdminUnbindDevice(serverID, password, deviceID string) 
 	form.Set("device_id", deviceID)
 	raw, err := s.adminRequest(serverID, http.MethodPost, "/admin/passwords/unbind-device", form)
 	if err != nil {
-		AppLogf("ERROR", "[SERVERS] AdminUnbindDevice failed on server id=%s: %v", serverID, err)
+		AppLog("ERROR", appTrf("[SERVERS] AdminUnbindDevice failed on server id=%s: %v", "[SERVERS] Ошибка отвязки устройства на сервере id=%s: %v", serverID, err))
 		return AdminPasswordRecord{}, err
 	}
 	var w adminAPIWireRecord
 	if err := json.Unmarshal(raw, &w); err != nil {
 		return AdminPasswordRecord{}, err
 	}
-	AppLogf("INFO", "[SERVERS] Unbound device on server id=%s", serverID)
+	AppLog("INFO", appTrf("[SERVERS] Unbound device on server id=%s", "[SERVERS] Устройство отвязано на сервере id=%s", serverID))
 	return w.toPublic(), nil
 }
 
@@ -1126,7 +1143,7 @@ func (s *ServersService) AdminDeletePassword(serverID, password string) error {
 	form.Set("password", password)
 	_, err := s.adminRequest(serverID, http.MethodPost, "/admin/passwords/delete", form)
 	if err == nil {
-		AppLogf("INFO", "[SERVERS] Deleted client password slot on server id=%s", serverID)
+		AppLog("INFO", appTrf("[SERVERS] Deleted client password slot on server id=%s", "[SERVERS] Удалён клиентский пароль на сервере id=%s", serverID))
 	}
 	return err
 }

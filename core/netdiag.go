@@ -102,10 +102,10 @@ func parseDiagToken(token string) ([]byte, error) {
 	}
 	secret, err := base64.RawURLEncoding.DecodeString(token)
 	if err != nil {
-		return nil, fmt.Errorf("ключ диагностики: %w", err)
+		return nil, fmt.Errorf(tr("diag key: %w", "ключ диагностики: %w"), err)
 	}
 	if len(secret) != 32 {
-		return nil, fmt.Errorf("ключ диагностики: длина %d вместо 32", len(secret))
+		return nil, fmt.Errorf(tr("diag key: length %d instead of 32", "ключ диагностики: длина %d вместо 32"), len(secret))
 	}
 	return secret, nil
 }
@@ -259,15 +259,27 @@ func cloneFactMap(in map[string]string) map[string]string {
 }
 
 // Названия шагов (одни и те же в приложении и в логе).
-var diagStepTitles = map[string]string{
-	"turn":     "TURN-сервер VK",
-	"server":   "Ответ сервера через VK",
-	"password": "Пароль и устройство",
-	"mtu":      "Крупные пакеты",
-	"ports":    "Другие порты сервера",
-	"relay":    "Выход VK в интернет",
-	"altrelay": "Другой TURN-сервер VK",
-	"legacy":   "Обычное подключение",
+func diagStepTitle(id string) string {
+	switch id {
+	case "turn":
+		return tr("VK TURN server", "TURN-сервер VK")
+	case "server":
+		return tr("Server reply via VK", "Ответ сервера через VK")
+	case "password":
+		return tr("Password and device", "Пароль и устройство")
+	case "mtu":
+		return tr("Large packets", "Крупные пакеты")
+	case "ports":
+		return tr("Other server ports", "Другие порты сервера")
+	case "relay":
+		return tr("VK internet egress", "Выход VK в интернет")
+	case "altrelay":
+		return tr("Alternate VK TURN server", "Другой TURN-сервер VK")
+	case "legacy":
+		return tr("Standard connection", "Обычное подключение")
+	default:
+		return ""
+	}
 }
 
 type diagReporter struct {
@@ -275,13 +287,13 @@ type diagReporter struct {
 }
 
 func (r *diagReporter) step(id string, st diagStepState, text string) {
-	title := diagStepTitles[id]
+	title := diagStepTitle(id)
 	emitDiag(diagEvent{Ev: "step", Run: r.run, Step: id, Title: title, State: st, Text: text})
 	if st == diagRun {
 		return
 	}
 	mark := map[diagStepState]string{diagOK: "✓", diagFail: "✗", diagWarn: "!", diagSkip: "–"}[st]
-	log.Printf("[ДИАГ] %s %s: %s", mark, title, text)
+	log.Printf(tr("[DIAG] %s %s: %s", "[ДИАГ] %s %s: %s"), mark, title, text)
 }
 
 // ─── Конфигурация и результат ───
@@ -450,7 +462,7 @@ func (cfg *diagConfig) openRelay(ctx context.Context, creds *Credentials, idx in
 		r.relay = res.pc
 	case <-time.After(10 * time.Second):
 		r.Close()
-		return nil, errors.New("TURN Allocate: таймаут")
+		return nil, errors.New(tr("TURN Allocate: timeout", "TURN Allocate: таймаут"))
 	case <-ctx.Done():
 		r.Close()
 		return nil, ctx.Err()
@@ -575,7 +587,9 @@ func (r *diagRelay) probe(ctx context.Context, dst *net.UDPAddr, k diagKeyRef, p
 const diagSameDstGap = 220 * time.Millisecond
 
 // diagOldServerTitle — итог для сервера, который не умеет отвечать на пробы.
-const diagOldServerTitle = "Старая версия сервера — диагностика недоступна"
+func diagOldServerTitle() string {
+	return tr("Old server version — diagnostics unavailable", "Старая версия сервера — диагностика недоступна")
+}
 
 // legacyCheckAddr — куда пробовать обычное подключение: порт WG сервера
 // (в режиме WG это и есть адрес профиля, в Raw/Direct — из -diag-ports).
@@ -650,7 +664,7 @@ func (r *diagRelay) stunCheck(ctx context.Context, family4 bool) (bool, string) 
 		}
 	}
 	if len(addrs) == 0 {
-		return false, "не удалось найти адреса публичных STUN-серверов (DNS)"
+		return false, tr("failed to resolve public STUN server addresses (DNS)", "не удалось найти адреса публичных STUN-серверов (DNS)")
 	}
 
 	done := make(chan string, len(addrs))
@@ -703,21 +717,31 @@ func runDiagnostics(ctx context.Context, cfg *diagConfig, trigger string) diagVe
 	run := time.Now().UnixMilli()*10 + diagRunSeq.Add(1)%10
 	rep := &diagReporter{run: run}
 	emitDiag(diagEvent{Ev: "start", Run: run, Trigger: trigger, Mode: cfg.Listener})
-	log.Printf("[ДИАГ] ═══ Проверка соединения (%s) ═══", map[string]string{"auto": "автоматически", "manual": "по запросу"}[trigger])
+	triggerLabel := trigger
+	switch trigger {
+	case "auto":
+		triggerLabel = tr("automatic", "автоматически")
+	case "manual":
+		triggerLabel = tr("manual", "по запросу")
+	}
+	log.Printf(tr("[DIAG] ═══ Connection diagnostics (%s) ═══", "[ДИАГ] ═══ Проверка соединения (%s) ═══"), triggerLabel)
 
 	v := cfg.diagnose(ctx, rep)
 	if trigger == "auto" && v.Code == "path_ok" {
 		// Проверка запустилась потому, что туннель не поднялся, а путь при
 		// этом цел — значит, сбой был временным или внутри рукопожатия.
 		v.Sev = "warn"
-		v.Title = "Сервер доступен, туннель не поднялся"
-		v.Text = "VK пропускает трафик, сервер отвечает, пароль действует. Скорее всего, сбой временный — переподключитесь. Если повторяется, попробуйте режим Raw."
+		v.Title = tr("Server reachable, tunnel did not come up", "Сервер доступен, туннель не поднялся")
+		v.Text = tr(
+			"VK passes traffic, the server responds, and the password is valid. This is likely a temporary glitch — try reconnecting. If it persists, try Raw mode.",
+			"VK пропускает трафик, сервер отвечает, пароль действует. Скорее всего, сбой временный — переподключитесь. Если повторяется, попробуйте режим Raw.",
+		)
 	}
 	if v.Facts == nil {
 		v.Facts = map[string]string{}
 	}
 	emitDiag(diagEvent{Ev: "verdict", Run: run, Code: v.Code, Sev: v.Sev, Title: v.Title, Text: v.Text, Actions: v.Actions, Facts: v.Facts})
-	log.Printf("[ДИАГ] Итог: %s. %s", v.Title, v.Text)
+	log.Printf(tr("[DIAG] Verdict: %s. %s", "[ДИАГ] Итог: %s. %s"), v.Title, v.Text)
 	emitDiag(diagEvent{Ev: "end", Run: run})
 	return v
 }
@@ -768,36 +792,69 @@ func (cfg *diagConfig) diagnose(ctx context.Context, rep *diagReporter) diagVerd
 	}
 	keys, err := cfg.keys()
 	if err != nil {
-		return diagVerdict{Code: "config", Sev: "error", Title: "Не задан пароль подключения",
-			Text: "Без пароля проверить сервер нельзя. Укажите пароль в «Секретах».", Facts: facts}
+		return diagVerdict{
+			Code:  "config",
+			Sev:   "error",
+			Title: tr("Connection password not set", "Не задан пароль подключения"),
+			Text:  tr("Cannot verify the server without a password. Enter the password in Secrets.", "Без пароля проверить сервер нельзя. Укажите пароль в «Секретах»."),
+			Facts: facts,
+		}
 	}
 
 	// 1. TURN ──────────────────────────────────────────────────────────
-	rep.step("turn", diagRun, "Получаем relay…")
+	rep.step("turn", diagRun, tr("Acquiring relay…", "Получаем relay…"))
 	creds, err := cfg.Creds(ctx, false)
 	if err != nil {
 		if getVkAuthMode() == vkAuthModeTeams {
-			rep.step("turn", diagFail, "VK Teams не выдал доступ к TURN: "+shortErr(err))
-			return diagVerdict{Code: "vk_creds", Sev: "error", Title: "VK Teams не выдал доступ к TURN",
-				Text:  "Приложение не смогло само создать звонок. Проверьте интернет и DNS и повторите через минуту. Если не проходит, в настройках туннеля переключитесь на «Ссылки VK».",
-				Facts: withFact(facts, "error", shortErr(err))}
+			rep.step("turn", diagFail, tr("VK Teams failed to issue TURN credentials: ", "VK Teams не выдал доступ к TURN: ")+shortErr(err))
+			return diagVerdict{
+				Code:  "vk_creds",
+				Sev:   "error",
+				Title: tr("VK Teams failed to issue TURN credentials", "VK Teams не выдал доступ к TURN"),
+				Text: tr(
+					"Could not create a call automatically. Check your internet connection and DNS and try again in a minute. If it keeps failing, switch to \"VK Links\" in tunnel settings.",
+					"Приложение не смогло само создать звонок. Проверьте интернет и DNS и повторите через минуту. Если не проходит, в настройках туннеля переключитесь на «Ссылки VK».",
+				),
+				Facts: withFact(facts, "error", shortErr(err)),
+			}
 		}
 		if isVkAnonDisabledError(err) {
-			rep.step("turn", diagFail, "VK: анонимный вход в звонки отключён")
-			return diagVerdict{Code: "vk_anon_disabled", Sev: "error", Title: "VK отключил анонимный вход",
-				Text:  "Ссылка рабочая, но VK больше не пускает в звонки без аккаунта. Включите «Вход через аккаунт VK» в настройках туннеля и войдите в VK.",
-				Facts: withFact(facts, "error", shortErr(err))}
+			rep.step("turn", diagFail, tr("VK: anonymous calls are disabled", "VK: анонимный вход в звонки отключён"))
+			return diagVerdict{
+				Code:  "vk_anon_disabled",
+				Sev:   "error",
+				Title: tr("VK disabled anonymous login", "VK отключил анонимный вход"),
+				Text: tr(
+					"The call link is valid, but VK no longer allows joining calls without an account. Enable \"Sign in with VK account\" in tunnel settings and sign in to VK.",
+					"Ссылка рабочая, но VK больше не пускает в звонки без аккаунта. Включите «Вход через аккаунт VK» в настройках туннеля и войдите в VK.",
+				),
+				Facts: withFact(facts, "error", shortErr(err)),
+			}
 		}
 		if callErr, ok := asCallUnavailableError(err); ok {
-			rep.step("turn", diagFail, fmt.Sprintf("VK: ссылка на звонок недействительна (код %d)", callErr.Code))
-			return diagVerdict{Code: "vk_call_invalid", Sev: "error", Title: "Ссылка на звонок VK не работает",
-				Text:  "VK отвечает, что звонка нет или ссылка недействительна: звонок завершён или хеш устарел. Обновите VK-хеши или возьмите новую ссылку у администратора.",
-				Facts: withFact(facts, "error", shortErr(err))}
+			rep.step("turn", diagFail, trf("VK: call link is invalid (code %d)", "VK: ссылка на звонок недействительна (код %d)", callErr.Code))
+			return diagVerdict{
+				Code:  "vk_call_invalid",
+				Sev:   "error",
+				Title: tr("VK call link is not working", "Ссылка на звонок VK не работает"),
+				Text: tr(
+					"VK reports that the call does not exist or the link is invalid: the call ended or the hash expired. Update VK hashes or get a new link from your administrator.",
+					"VK отвечает, что звонка нет или ссылка недействительна: звонок завершён или хеш устарел. Обновите VK-хеши или возьмите новую ссылку у администратора.",
+				),
+				Facts: withFact(facts, "error", shortErr(err)),
+			}
 		}
-		rep.step("turn", diagFail, "VK не выдал доступ к TURN: "+shortErr(err))
-		return diagVerdict{Code: "vk_creds", Sev: "error", Title: "VK не выдал доступ к TURN",
-			Text:  "Не удалось получить TURN-креды по ссылке на звонок. Проверьте VK-хеши (вкладка «Хеши») или решите капчу и подключитесь снова.",
-			Facts: withFact(facts, "error", shortErr(err))}
+		rep.step("turn", diagFail, tr("VK failed to issue TURN credentials: ", "VK не выдал доступ к TURN: ")+shortErr(err))
+		return diagVerdict{
+			Code:  "vk_creds",
+			Sev:   "error",
+			Title: tr("VK failed to issue TURN credentials", "VK не выдал доступ к TURN"),
+			Text: tr(
+				"Could not obtain TURN credentials from the call link. Check your VK hashes (Hashes tab) or solve the captcha and reconnect.",
+				"Не удалось получить TURN-креды по ссылке на звонок. Проверьте VK-хеши (вкладка «Хеши») или решите капчу и подключитесь снова.",
+			),
+			Facts: withFact(facts, "error", shortErr(err)),
+		}
 	}
 
 	transport := normalizeTurnTransport(cfg.TP.Transport)
@@ -807,7 +864,7 @@ func (cfg *diagConfig) diagnose(ctx context.Context, rep *diagReporter) diagVerd
 		// Квоту на этих кредах могли выбрать воркеры — берём свежие.
 		select {
 		case <-ctx.Done():
-			return diagVerdict{Code: "cancelled", Sev: "warn", Title: "Проверка прервана", Facts: facts}
+			return diagVerdict{Code: "cancelled", Sev: "warn", Title: tr("Diagnostics cancelled", "Проверка прервана"), Facts: facts}
 		case <-time.After(1500 * time.Millisecond):
 		}
 		if fresh, ferr := cfg.Creds(ctx, true); ferr == nil {
@@ -818,36 +875,53 @@ func (cfg *diagConfig) diagnose(ctx context.Context, rep *diagReporter) diagVerd
 	if err != nil {
 		firstErr := err
 		alt := otherTransport(transport)
-		rep.step("turn", diagRun, fmt.Sprintf("%s не прошёл, пробуем %s…", strings.ToUpper(transport), strings.ToUpper(alt)))
+		rep.step("turn", diagRun, trf("%s failed, trying %s…", "%s не прошёл, пробуем %s…", strings.ToUpper(transport), strings.ToUpper(alt)))
 		altRelay, altErr := cfg.openRelay(ctx, creds, 0, alt, keys)
 		if altErr == nil {
 			altRelay.Close()
-			rep.step("turn", diagWarn, fmt.Sprintf("%s до VK не проходит, %s работает", strings.ToUpper(transport), strings.ToUpper(alt)))
-			return diagVerdict{Code: "turn_transport", Sev: "warn",
-				Title:   fmt.Sprintf("%s до VK не проходит", strings.ToUpper(transport)),
-				Text:    fmt.Sprintf("Сеть не пропускает %s до TURN-серверов VK, а %s проходит. Переключите транспорт TURN на %s.", strings.ToUpper(transport), strings.ToUpper(alt), strings.ToUpper(alt)),
+			rep.step("turn", diagWarn, trf("%s to VK is blocked, %s works", "%s до VK не проходит, %s работает", strings.ToUpper(transport), strings.ToUpper(alt)))
+			return diagVerdict{
+				Code:    "turn_transport",
+				Sev:     "warn",
+				Title:   trf("%s to VK is blocked", "%s до VK не проходит", strings.ToUpper(transport)),
+				Text:    trf("The network blocks %s to VK TURN servers, while %s works. Switch TURN transport to %s.", "Сеть не пропускает %s до TURN-серверов VK, а %s проходит. Переключите транспорт TURN на %s.", strings.ToUpper(transport), strings.ToUpper(alt), strings.ToUpper(alt)),
 				Actions: []string{"switch_" + alt},
-				Facts:   withFact(facts, "error", shortErr(firstErr))}
+				Facts:   withFact(facts, "error", shortErr(firstErr)),
+			}
 		}
-		rep.step("turn", diagFail, "relay не выдан: "+shortErr(firstErr))
+		rep.step("turn", diagFail, tr("relay not allocated: ", "relay не выдан: ")+shortErr(firstErr))
 		if isQuotaErr(firstErr) {
-			return diagVerdict{Code: "turn_quota", Sev: "warn", Title: "Квота TURN VK исчерпана",
-				Text:  "VK временно не выдаёт новые relay на эти креды. Уменьшите число потоков или подождите пару минут.",
-				Facts: withFact(facts, "error", shortErr(firstErr))}
+			return diagVerdict{
+				Code:  "turn_quota",
+				Sev:   "warn",
+				Title: tr("VK TURN quota exhausted", "Квота TURN VK исчерпана"),
+				Text: tr(
+					"VK is temporarily out of relay allocations for these credentials. Reduce the worker count or wait a couple of minutes.",
+					"VK временно не выдаёт новые relay на эти креды. Уменьшите число потоков или подождите пару минут.",
+				),
+				Facts: withFact(facts, "error", shortErr(firstErr)),
+			}
 		}
-		return diagVerdict{Code: "turn_unreachable", Sev: "error", Title: "TURN-серверы VK недоступны",
-			Text:  "Ни по UDP, ни по TCP не удалось получить relay VK. Проверьте интернет или смените сеть (Wi-Fi ↔ мобильная).",
-			Facts: withFact(facts, "error", shortErr(firstErr))}
+		return diagVerdict{
+			Code:  "turn_unreachable",
+			Sev:   "error",
+			Title: tr("VK TURN servers unreachable", "TURN-серверы VK недоступны"),
+			Text: tr(
+				"Failed to allocate a VK relay over either UDP or TCP. Check your internet connection or switch networks (Wi-Fi ↔ mobile).",
+				"Ни по UDP, ни по TCP не удалось получить relay VK. Проверьте интернет или смените сеть (Wi-Fi ↔ мобильная).",
+			),
+			Facts: withFact(facts, "error", shortErr(firstErr)),
+		}
 	}
 	defer relay.Close()
 	facts["turn"] = relay.target.Addr
 	facts["transport"] = relay.target.Transport
-	rep.step("turn", diagOK, fmt.Sprintf("relay %s (%s), %d мс", relay.target.Addr, strings.ToUpper(relay.target.Transport), time.Since(t0).Milliseconds()))
+	rep.step("turn", diagOK, trf("relay %s (%s), %d ms", "relay %s (%s), %d мс", relay.target.Addr, strings.ToUpper(relay.target.Transport), time.Since(t0).Milliseconds()))
 
 	// 2. Проба на порт режима + параллельно другие порты и STUN ─────────
 	passID := wrapKeyID(cfg.Password)
 	targetName := diagListenerTitle(cfg.Listener)
-	rep.step("server", diagRun, fmt.Sprintf("Проба на %s, порт %d…", targetName, cfg.Peer.Port))
+	rep.step("server", diagRun, trf("Probing %s, port %d…", "Проба на %s, порт %d…", targetName, cfg.Peer.Port))
 
 	type portResult struct {
 		l   diagListener
@@ -875,7 +949,7 @@ func (cfg *diagConfig) diagnose(ctx context.Context, rep *diagReporter) diagVerd
 	main := <-mainCh
 
 	if main.ok {
-		rep.step("server", diagOK, fmt.Sprintf("%s, порт %d ответил за %d мс", targetName, cfg.Peer.Port, main.rtt.Milliseconds()))
+		rep.step("server", diagOK, trf("%s, port %d replied in %d ms", "%s, порт %d ответил за %d мс", targetName, cfg.Peer.Port, main.rtt.Milliseconds()))
 		facts["rtt_ms"] = strconv.FormatInt(main.rtt.Milliseconds(), 10)
 		facts["reply_key"] = main.key
 
@@ -884,14 +958,14 @@ func (cfg *diagConfig) diagnose(ctx context.Context, rep *diagReporter) diagVerd
 			rep.step("password", diagFail, v.Title)
 			return v
 		}
-		passText := "пароль действует"
+		passText := tr("password is valid", "пароль действует")
 		if main.key == "pass" {
-			passText = "пароль верный, сервер его принял"
+			passText = tr("password is valid, accepted by server", "пароль верный, сервер его принял")
 		}
 		rep.step("password", diagOK, passText)
 
 		// 4. Крупные пакеты
-		rep.step("mtu", diagRun, "Проверяем пакеты по 1100 байт…")
+		rep.step("mtu", diagRun, tr("Testing 1100-byte packets…", "Проверяем пакеты по 1100 байт…"))
 		var up, down diagProbeResult
 		var wg sync.WaitGroup
 		wg.Add(2)
@@ -912,22 +986,30 @@ func (cfg *diagConfig) diagnose(ctx context.Context, rep *diagReporter) diagVerd
 		wg.Wait()
 		switch {
 		case up.ok && down.ok:
-			rep.step("mtu", diagOK, "1100 байт проходят в обе стороны")
+			rep.step("mtu", diagOK, tr("1100 bytes pass in both directions", "1100 байт проходят в обе стороны"))
 		default:
-			dir := "в обе стороны"
+			dirFact := "в обе стороны"
+			dirText := tr("in both directions", "в обе стороны")
 			if up.ok {
-				dir = "от сервера к вам"
+				dirFact = "от сервера к вам"
+				dirText = tr("from server to you", "от сервера к вам")
 			} else if down.ok {
-				dir = "от вас к серверу"
+				dirFact = "от вас к серверу"
+				dirText = tr("from you to server", "от вас к серверу")
 			}
-			rep.step("mtu", diagFail, "крупные пакеты не проходят "+dir)
+			rep.step("mtu", diagFail, tr("large packets dropped ", "крупные пакеты не проходят ")+dirText)
 			actions := []string{}
 			if cfg.Listener == "dtls" && cfg.rawMatches(main.reply) {
 				actions = append(actions, "switch_raw")
 			}
-			return diagVerdict{Code: "mtu", Sev: "error", Title: "Крупные пакеты не проходят",
-				Text:    "Мелкие пакеты до сервера доходят, а пакеты около 1100 байт теряются " + dir + ". Из-за этого не завершается рукопожатие. Попробуйте режим Raw или другую сеть.",
-				Actions: actions, Facts: withFact(facts, "mtu_dir", dir)}
+			return diagVerdict{
+				Code:    "mtu",
+				Sev:     "error",
+				Title:   tr("Large packets are blocked", "Крупные пакеты не проходят"),
+				Text:    trf("Small packets reach the server, but ~1100-byte packets are lost %s. This prevents the handshake from completing. Try Raw mode or another network.", "Мелкие пакеты до сервера доходят, а пакеты около 1100 байт теряются %s. Из-за этого не завершается рукопожатие. Попробуйте режим Raw или другую сеть.", dirText),
+				Actions: actions,
+				Facts:   withFact(facts, "mtu_dir", dirFact),
+			}
 		}
 
 		// Всё прошло.
@@ -935,12 +1017,17 @@ func (cfg *diagConfig) diagnose(ctx context.Context, rep *diagReporter) diagVerd
 		if cfg.Listener == "dtls" && cfg.rawMatches(main.reply) {
 			actions = append(actions, "switch_raw")
 		}
-		return diagVerdict{Code: "path_ok", Sev: "ok", Title: "Путь до сервера в порядке",
-			Text:    "VK пропускает трафик, сервер отвечает, пароль действует, крупные пакеты проходят.",
-			Actions: actions, Facts: facts}
+		return diagVerdict{
+			Code:    "path_ok",
+			Sev:     "ok",
+			Title:   tr("Path to server is healthy", "Путь до сервера в порядке"),
+			Text:    tr("VK passes traffic, the server responds, the password is valid, and large packets get through.", "VK пропускает трафик, сервер отвечает, пароль действует, крупные пакеты проходят."),
+			Actions: actions,
+			Facts:   facts,
+		}
 	}
 
-	rep.step("server", diagFail, fmt.Sprintf("%s, порт %d не ответил", targetName, cfg.Peer.Port))
+	rep.step("server", diagFail, trf("%s, port %d did not reply", "%s, порт %d не ответил", targetName, cfg.Peer.Port))
 
 	// Ответы с других портов.
 	var alive []portResult
@@ -956,13 +1043,13 @@ func (cfg *diagConfig) diagnose(ctx context.Context, rep *diagReporter) diagVerd
 			for _, a := range alive {
 				names = append(names, fmt.Sprintf("%s %d", diagListenerTitle(a.l.Name), a.l.Port))
 			}
-			rep.step("ports", diagOK, "отвечает: "+strings.Join(names, ", "))
+			rep.step("ports", diagOK, tr("responding: ", "отвечает: ")+strings.Join(names, ", "))
 		} else {
 			var names []string
 			for _, l := range others {
 				names = append(names, fmt.Sprintf("%s %d", diagListenerTitle(l.Name), l.Port))
 			}
-			rep.step("ports", diagFail, "молчат: "+strings.Join(names, ", "))
+			rep.step("ports", diagFail, tr("silent: ", "молчат: ")+strings.Join(names, ", "))
 		}
 	}
 
@@ -971,10 +1058,17 @@ func (cfg *diagConfig) diagnose(ctx context.Context, rep *diagReporter) diagVerd
 	// Именно данные, а не число воркеров: воркер на мёртвом relay числится
 	// живым, пока не упадёт.
 	if len(alive) == 0 && cfg.TunnelReceiving != nil && cfg.TunnelReceiving() {
-		rep.step("server", diagSkip, "сервер не отвечает на пробы, но данные по туннелю идут")
-		return diagVerdict{Code: "server_old", Sev: "warn", Title: diagOldServerTitle,
-			Text:  "Туннель работает, но на сервере старая версия wdtt-server: она не отвечает на диагностические пробы. Обновите сервер, чтобы проверка могла называть причины сбоев.",
-			Facts: facts}
+		rep.step("server", diagSkip, tr("server ignores probes, but tunnel traffic is flowing", "сервер не отвечает на пробы, но данные по туннелю идут"))
+		return diagVerdict{
+			Code:  "server_old",
+			Sev:   "warn",
+			Title: diagOldServerTitle(),
+			Text: tr(
+				"The tunnel is working, but wdtt-server is an older version that does not answer diagnostic probes. Update the server so diagnostics can pinpoint failures.",
+				"Туннель работает, но на сервере старая версия wdtt-server: она не отвечает на диагностические пробы. Обновите сервер, чтобы проверка могла называть причины сбоев.",
+			),
+			Facts: facts,
+		}
 	}
 
 	// Сервер версии до 1.4.5 на пробы молчит, но подключиться к нему можно.
@@ -982,32 +1076,42 @@ func (cfg *diagConfig) diagnose(ctx context.Context, rep *diagReporter) diagVerd
 	// как «пинг» профиля, в любом режиме: удалось — сервер рабочий, просто
 	// старый; пароль при этом верный (иначе сервер не принял бы пакеты).
 	if legacyAddr := cfg.legacyCheckAddr(); len(alive) == 0 && legacyAddr != nil {
-		rep.step("legacy", diagRun, fmt.Sprintf("Пробуем обычное подключение (WG, порт %d)…", legacyAddr.Port))
+		rep.step("legacy", diagRun, trf("Trying standard connection (WG, port %d)…", "Пробуем обычное подключение (WG, порт %d)…", legacyAddr.Port))
 		lctx, lcancel := context.WithTimeout(ctx, diagLegacyTimeout)
 		ltp := *cfg.TP
 		ltp.NoDTLS, ltp.RawMode = false, false
 		rtt, lerr := RunPing(lctx, &ltp, legacyAddr, creds)
 		lcancel()
 		if lerr == nil {
-			rep.step("server", diagSkip, "на пробы не отвечает — старая версия сервера")
+			rep.step("server", diagSkip, tr("no reply to probes — old server version", "на пробы не отвечает — старая версия сервера"))
 			if len(others) > 0 {
-				rep.step("ports", diagSkip, "старый сервер — проверить нельзя")
+				rep.step("ports", diagSkip, tr("old server — cannot verify", "старый сервер — проверить нельзя"))
 			}
-			rep.step("legacy", diagOK, fmt.Sprintf("подключение по WG работает, %d мс", rtt))
-			text := fmt.Sprintf("Сервер работает: подключение по WG проходит за %d мс, пароль верный. "+
-				"Но на нём старая версия wdtt-server — она не отвечает на диагностические пробы, поэтому подробная проверка недоступна. "+
-				"Обновите сервер, чтобы проверка могла называть причины сбоев.", rtt)
+			rep.step("legacy", diagOK, trf("WG connection works, %d ms", "подключение по WG работает, %d мс", rtt))
+			text := trf(
+				"Server is working: WG connection succeeds in %d ms and password is valid. "+
+					"However, it runs an older wdtt-server that ignores diagnostic probes, so detailed checks are unavailable. "+
+					"Update the server so diagnostics can pinpoint failures.",
+				"Сервер работает: подключение по WG проходит за %d мс, пароль верный. "+
+					"Но на нём старая версия wdtt-server — она не отвечает на диагностические пробы, поэтому подробная проверка недоступна. "+
+					"Обновите сервер, чтобы проверка могла называть причины сбоев.",
+				rtt,
+			)
 			if cfg.Listener != "dtls" {
-				text += fmt.Sprintf(" Если режим %s не подключается, переключитесь на WG.", diagListenerTitle(cfg.Listener))
+				text += trf(" If %s mode fails to connect, switch to WG.", " Если режим %s не подключается, переключитесь на WG.", diagListenerTitle(cfg.Listener))
 			}
-			return diagVerdict{Code: "server_old", Sev: "warn", Title: diagOldServerTitle,
+			return diagVerdict{
+				Code:  "server_old",
+				Sev:   "warn",
+				Title: diagOldServerTitle(),
 				Text:  text,
-				Facts: withFact(withFact(facts, "rtt_ms", strconv.FormatInt(rtt, 10)), "legacy", "true")}
+				Facts: withFact(withFact(facts, "rtt_ms", strconv.FormatInt(rtt, 10)), "legacy", "true"),
+			}
 		}
 		if ctx.Err() != nil {
-			return diagVerdict{Code: "cancelled", Sev: "warn", Title: "Проверка прервана", Facts: facts}
+			return diagVerdict{Code: "cancelled", Sev: "warn", Title: tr("Diagnostics cancelled", "Проверка прервана"), Facts: facts}
 		}
-		rep.step("legacy", diagFail, "не подключилось: "+shortErr(lerr))
+		rep.step("legacy", diagFail, tr("connection failed: ", "не подключилось: ")+shortErr(lerr))
 	}
 
 	if len(alive) > 0 {
@@ -1016,7 +1120,7 @@ func (cfg *diagConfig) diagnose(ctx context.Context, rep *diagReporter) diagVerd
 			rep.step("password", diagFail, v.Title)
 			return v
 		}
-		rep.step("password", diagOK, "пароль действует")
+		rep.step("password", diagOK, tr("password is valid", "пароль действует"))
 		actions := []string{}
 		switch {
 		case a.l.Name == "raw" && cfg.Listener != "raw":
@@ -1024,21 +1128,25 @@ func (cfg *diagConfig) diagnose(ctx context.Context, rep *diagReporter) diagVerd
 		case a.l.Name == "dtls" && cfg.Listener != "dtls":
 			actions = append(actions, "switch_wg")
 		}
-		return diagVerdict{Code: "port_closed", Sev: "error",
-			Title:   fmt.Sprintf("Порт %d не отвечает", cfg.Peer.Port),
-			Text:    fmt.Sprintf("Сервер работает и отвечает на %s (порт %d), но порт %s %d молчит: он закрыт файрволом, не включён на сервере или в настройках указан неверный порт.", diagListenerTitle(a.l.Name), a.l.Port, targetName, cfg.Peer.Port),
-			Actions: actions, Facts: withFact(facts, "alive_port", fmt.Sprintf("%s=%d", a.l.Name, a.l.Port))}
+		return diagVerdict{
+			Code:    "port_closed",
+			Sev:     "error",
+			Title:   trf("Port %d is not responding", "Порт %d не отвечает", cfg.Peer.Port),
+			Text:    trf("The server is up and replies on %s (port %d), but %s port %d is silent: it is blocked by a firewall, disabled on the server, or misconfigured in settings.", "Сервер работает и отвечает на %s (порт %d), но порт %s %d молчит: он закрыт файрволом, не включён на сервере или в настройках указан неверный порт.", diagListenerTitle(a.l.Name), a.l.Port, targetName, cfg.Peer.Port),
+			Actions: actions,
+			Facts:   withFact(facts, "alive_port", fmt.Sprintf("%s=%d", a.l.Name, a.l.Port)),
+		}
 	}
 
 	// Никто не ответил. Выпускает ли VK трафик вообще?
-	rep.step("relay", diagRun, "STUN-запрос через relay к публичным серверам…")
+	rep.step("relay", diagRun, tr("Sending STUN check via relay to public servers…", "STUN-запрос через relay к публичным серверам…"))
 	stunOK, stunWho := relay.stunCheck(ctx, cfg.Peer.IP.To4() != nil)
 	if stunOK {
-		rep.step("relay", diagOK, "relay VK выпускает трафик (ответил "+stunWho+")")
+		rep.step("relay", diagOK, trf("VK relay allows egress traffic (replied %s)", "relay VK выпускает трафик (ответил %s)", stunWho))
 	} else if stunWho != "" {
 		rep.step("relay", diagSkip, stunWho)
 	} else {
-		rep.step("relay", diagFail, "публичные STUN-серверы через relay не отвечают")
+		rep.step("relay", diagFail, tr("public STUN servers did not reply via relay", "публичные STUN-серверы через relay не отвечают"))
 	}
 
 	// Другой TURN-сервер VK.
@@ -1058,44 +1166,61 @@ func (cfg *diagConfig) diagnose(ctx context.Context, rep *diagReporter) diagVerd
 		}
 	}
 	if altIdx > 0 {
-		rep.step("altrelay", diagRun, "Пробуем через другой TURN-сервер…")
+		rep.step("altrelay", diagRun, tr("Trying another TURN server…", "Пробуем через другой TURN-сервер…"))
 		alt, err := cfg.openRelay(ctx, creds, altIdx, relay.target.Transport, keys)
 		if err == nil {
 			res := alt.probeAnyKey(ctx, cfg.Peer, passID, cfg.DeviceID, 0, 0)
 			altAddr := alt.target.Addr
 			alt.Close()
 			if res.ok {
-				rep.step("altrelay", diagOK, fmt.Sprintf("через %s сервер ответил", altAddr))
+				rep.step("altrelay", diagOK, trf("server replied via %s", "через %s сервер ответил", altAddr))
 				if v, bad := passwordVerdict(res.reply.Status, facts); bad {
 					return v
 				}
 				altHost, _, _ := net.SplitHostPort(altAddr)
 				badHost, _, _ := net.SplitHostPort(relay.target.Addr)
-				return diagVerdict{Code: "bad_relay", Sev: "warn", Title: "Сбоит отдельный TURN-сервер VK",
-					Text:    fmt.Sprintf("Через %s сервер не отвечает, а через %s отвечает. Обычно это временно: переподключитесь. Если повторяется — закрепите рабочий TURN-адрес.", badHost, altHost),
+				return diagVerdict{
+					Code:    "bad_relay",
+					Sev:     "warn",
+					Title:   tr("Specific VK TURN server is failing", "Сбоит отдельный TURN-сервер VK"),
+					Text:    trf("The server does not respond via %s, but responds via %s. Usually temporary — try reconnecting. If it persists, pin the working TURN host.", "Через %s сервер не отвечает, а через %s отвечает. Обычно это временно: переподключитесь. Если повторяется — закрепите рабочий TURN-адрес.", badHost, altHost),
 					Actions: []string{"reconnect", "use_turn:" + altHost},
-					Facts:   withFact(facts, "good_turn", altHost)}
+					Facts:   withFact(facts, "good_turn", altHost),
+				}
 			}
-			rep.step("altrelay", diagFail, fmt.Sprintf("через %s тоже нет ответа", altAddr))
+			rep.step("altrelay", diagFail, trf("no reply via %s either", "через %s тоже нет ответа", altAddr))
 		} else {
-			rep.step("altrelay", diagSkip, "второй relay не выдан: "+shortErr(err))
+			rep.step("altrelay", diagSkip, tr("second relay not allocated: ", "второй relay не выдан: ")+shortErr(err))
 		}
 	}
 
 	if !stunOK && stunWho == "" {
-		return diagVerdict{Code: "relay_blocked", Sev: "error", Title: "VK не выпускает трафик",
-			Text:  "Relay VK выдан, но не пропускает трафик даже к публичным серверам. Это ограничение VK или сети, а не вашего сервера. Попробуйте позже, другую сеть или TCP.",
-			Facts: facts, Actions: []string{"switch_" + otherTransport(relay.target.Transport)}}
+		return diagVerdict{
+			Code:    "relay_blocked",
+			Sev:     "error",
+			Title:   tr("VK is blocking outbound traffic", "VK не выпускает трафик"),
+			Text:    tr("A VK relay was allocated, but it does not pass traffic even to public STUN servers. This is a VK or network restriction, not your server. Try later, switch networks, or try TCP.", "Relay VK выдан, но не пропускает трафик даже к публичным серверам. Это ограничение VK или сети, а не вашего сервера. Попробуйте позже, другую сеть или TCP."),
+			Facts:   facts,
+			Actions: []string{"switch_" + otherTransport(relay.target.Transport)},
+		}
 	}
 
 	if len(cfg.DiagKey) == wrapKeyLen {
-		return diagVerdict{Code: "server_unreachable", Sev: "error", Title: "Сервер не отвечает",
-			Text:  fmt.Sprintf("VK пропускает трафик, но сервер %s молчит на всех портах. Сервер выключен, порт закрыт файрволом или VK не пропускает трафик к этому IP. Пароль тут ни при чём — с ключом сервера он ответил бы и на неверный.", cfg.Peer.IP),
-			Facts: facts}
+		return diagVerdict{
+			Code:  "server_unreachable",
+			Sev:   "error",
+			Title: tr("Server is not responding", "Сервер не отвечает"),
+			Text:  trf("VK passes traffic, but server %s is silent on all ports. The server may be down, the port blocked by a firewall, or VK may be blocking traffic to this IP. The password is not the issue — with a server diag key it would reply even to a wrong password.", "VK пропускает трафик, но сервер %s молчит на всех портах. Сервер выключен, порт закрыт файрволом или VK не пропускает трафик к этому IP. Пароль тут ни при чём — с ключом сервера он ответил бы и на неверный.", cfg.Peer.IP),
+			Facts: facts,
+		}
 	}
-	return diagVerdict{Code: "no_reply", Sev: "error", Title: "Сервер не отвечает",
-		Text:  fmt.Sprintf("VK пропускает трафик, но сервер %s не ответил. Возможные причины: неверный пароль, сервер выключен или устарел, порт закрыт, VK блокирует этот IP. Попросите у администратора новую ссылку — с ней причину можно назвать точно.", cfg.Peer.IP),
-		Facts: facts}
+	return diagVerdict{
+		Code:  "no_reply",
+		Sev:   "error",
+		Title: tr("Server is not responding", "Сервер не отвечает"),
+		Text:  trf("VK passes traffic, but server %s did not respond. Possible causes: wrong password, server down or outdated, port closed, or VK blocking this IP. Ask your administrator for a new link to identify the exact cause.", "VK пропускает трафик, но сервер %s не ответил. Возможные причины: неверный пароль, сервер выключен или устарел, порт закрыт, VK блокирует этот IP. Попросите у администратора новую ссылку — с ней причину можно назвать точно.", cfg.Peer.IP),
+		Facts: facts,
+	}
 }
 
 // rawMatches: сервер слушает Raw на том же порту, что настроен у клиента —
@@ -1119,17 +1244,49 @@ func passwordVerdict(status string, facts map[string]string) (diagVerdict, bool)
 	case diagStatusOK, "", "no_password":
 		return diagVerdict{}, false
 	case diagStatusUnknown:
-		return diagVerdict{Code: "password_unknown", Sev: "error", Title: "Пароль не найден на сервере",
-			Text: "Сервер доступен, но такого пароля на нём нет: опечатка, пароль удалён или ссылка от другого сервера. Попросите у администратора новую ссылку.", Facts: facts}, true
+		return diagVerdict{
+			Code:  "password_unknown",
+			Sev:   "error",
+			Title: tr("Password not found on server", "Пароль не найден на сервере"),
+			Text: tr(
+				"The server is reachable, but this password does not exist on it: typo, password deleted, or link from a different server. Ask your administrator for a new link.",
+				"Сервер доступен, но такого пароля на нём нет: опечатка, пароль удалён или ссылка от другого сервера. Попросите у администратора новую ссылку.",
+			),
+			Facts: facts,
+		}, true
 	case diagStatusExpired:
-		return diagVerdict{Code: "password_expired", Sev: "error", Title: "Срок действия пароля истёк",
-			Text: "Сервер доступен, но срок действия пароля закончился. Продлите доступ у администратора.", Facts: facts}, true
+		return diagVerdict{
+			Code:  "password_expired",
+			Sev:   "error",
+			Title: tr("Password expired", "Срок действия пароля истёк"),
+			Text: tr(
+				"The server is reachable, but your connection password has expired. Renew access with your administrator.",
+				"Сервер доступен, но срок действия пароля закончился. Продлите доступ у администратора.",
+			),
+			Facts: facts,
+		}, true
 	case diagStatusDeactivated:
-		return diagVerdict{Code: "password_deactivated", Sev: "error", Title: "Пароль отключён",
-			Text: "Сервер доступен, но администратор отключил этот пароль.", Facts: facts}, true
+		return diagVerdict{
+			Code:  "password_deactivated",
+			Sev:   "error",
+			Title: tr("Password disabled", "Пароль отключён"),
+			Text: tr(
+				"The server is reachable, but the administrator has disabled this password.",
+				"Сервер доступен, но администратор отключил этот пароль.",
+			),
+			Facts: facts,
+		}, true
 	case diagStatusDeviceLimit:
-		return diagVerdict{Code: "device_limit", Sev: "error", Title: "Достигнут лимит устройств",
-			Text: "Пароль действует, но к нему уже привязано максимальное число устройств. Отвяжите старое устройство или попросите увеличить лимит.", Facts: facts}, true
+		return diagVerdict{
+			Code:  "device_limit",
+			Sev:   "error",
+			Title: tr("Device limit reached", "Достигнут лимит устройств"),
+			Text: tr(
+				"The password is valid, but the maximum number of devices is already bound to it. Unbind an old device or ask to increase the limit.",
+				"Пароль действует, но к нему уже привязано максимальное число устройств. Отвяжите старое устройство или попросите увеличить лимит.",
+			),
+			Facts: facts,
+		}, true
 	}
 	return diagVerdict{}, false
 }

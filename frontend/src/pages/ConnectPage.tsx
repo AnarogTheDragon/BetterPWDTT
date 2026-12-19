@@ -41,6 +41,7 @@ interface ConnectPageProps {
   lang: Lang;
   settings: Settings;
   profiles: Profile[];
+  subscriptionsCount?: number;
   tunnel: TunnelStatus;
   vkAuth: VKAuthState;
   onUpdateSettings: (next: Settings) => Promise<void>;
@@ -67,6 +68,7 @@ export function ConnectPage({
   lang,
   settings,
   profiles,
+  subscriptionsCount,
   tunnel,
   vkAuth,
   onUpdateSettings,
@@ -77,6 +79,7 @@ export function ConnectPage({
   const t = useT(lang);
   const [nowSec, setNowSec] = useState(() => Math.floor(Date.now() / 1000));
   const [pinging, setPinging] = useState(false);
+  const [refreshingSubs, setRefreshingSubs] = useState(false);
   const [busyToggle, setBusyToggle] = useState(false);
 
   const [quotaOpen, setQuotaOpen] = useState(false);
@@ -169,6 +172,31 @@ export function ConnectPage({
       await onUpdateSettings({ ...settings, activeProfileId: id });
     } catch (err) {
       onToast(err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  const handleRefreshAllSubs = async () => {
+    if (refreshingSubs) return;
+    if (subscriptionsCount === 0) {
+      onToast(t("noSubscriptionsToast"));
+      return;
+    }
+    setRefreshingSubs(true);
+    try {
+      const res = await api.profiles.RefreshAllSubscriptions();
+      const added = res?.added ?? 0;
+      const updated = res?.updated ?? 0;
+      const count = res?.profiles?.length ?? 0;
+      if (added === 0 && updated === 0 && count === 0) {
+        onToast(t("noSubscriptionsToast"));
+      } else {
+        onToast(`${t("subsUpdatedPrefix")} +${added} / ${updated}`);
+      }
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : String(err));
+    } finally {
+      await onRefreshProfiles?.();
+      setRefreshingSubs(false);
     }
   };
 
@@ -309,6 +337,16 @@ export function ConnectPage({
           <button type="button" className="btn" onClick={onOpenImport}>
             <IconClipboardPlus size={16} />
             {t("importLink")}
+          </button>
+          <button
+            type="button"
+            className="btn"
+            title={t("updateSubsTooltip")}
+            disabled={refreshingSubs}
+            onClick={handleRefreshAllSubs}
+          >
+            <IconRefresh size={16} className={refreshingSubs ? "spin" : undefined} />
+            {refreshingSubs ? t("updatingSubsBtn") : t("updateSubsBtn")}
           </button>
           {activeProfile && (
             <button

@@ -339,6 +339,7 @@ export interface Settings {
     "socksPass": string;
     "setSystemProxy": boolean;
     "diagAuto": boolean;
+    "connectTimeoutEnabled": boolean;
     "defaultDirectPort": number;
     "defaultRawPort": number;
 

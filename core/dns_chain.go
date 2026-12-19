@@ -25,6 +25,7 @@ import (
 	"net/http"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -96,7 +97,7 @@ func (c *dnsChain) markFailed(i int, err error) {
 	c.announced[i] = false
 	c.mu.Unlock()
 	if first {
-		log.Printf("[DNS] %s не отвечает (%v) — пробуем следующий", c.upstreams[i], shortDNSErr(err))
+		log.Printf(tr("[DNS] %s unreachable (%v) — trying next", "[DNS] %s не отвечает (%v) — пробуем следующий"), c.upstreams[i], shortDNSErr(err))
 	} else {
 		VerboseErrorf("[DNS] upstream %s failed (cooldown active): %v", c.upstreams[i], err)
 	}
@@ -110,11 +111,11 @@ func (c *dnsChain) markOK(i int) {
 	c.announced[i] = true
 	c.mu.Unlock()
 	if announce {
-		via := "Яндекс"
+		via := tr("Yandex", "Яндекс")
 		if u.network {
-			via = "DNS сети"
+			via = tr("Network DNS", "DNS сети")
 		}
-		log.Printf("[DNS] Выбранный DNS не отвечает — запросы идут через %s (%s)", via, u)
+		log.Printf(tr("[DNS] Selected DNS timed out — falling back to %s (%s)", "[DNS] Выбранный DNS не отвечает — запросы идут через %s (%s)"), via, u)
 	}
 }
 
@@ -267,7 +268,7 @@ func shortDNSErr(err error) string {
 	}
 	var ne net.Error
 	if errors.As(err, &ne) && ne.Timeout() {
-		return "таймаут"
+		return tr("timeout", "таймаут")
 	}
 	s := err.Error()
 	if len(s) > 80 {
@@ -389,7 +390,34 @@ func buildDNSUpstreams(arg string, network []string) []dnsUpstream {
 	return ups
 }
 
+var (
+	dnsResolverMu     sync.Mutex
+	dnsLastArg        string
+	dnsLastNetworkCSV string
+	dnsLastLangRU     atomic.Bool
+	dnsLastResolver   *net.Resolver
+	dnsLastChain      *dnsChain
+)
+
 func setupGlobalResolver(arg string, networkDNS []string) {
+	normNet := parseDNSFallback(strings.Join(networkDNS, ","))
+	netCSV := strings.Join(normNet, ",")
+	wantRU := IsLogLanguageRU()
+
+	dnsResolverMu.Lock()
+	defer dnsResolverMu.Unlock()
+	if dnsLastResolver != nil && net.DefaultResolver == dnsLastResolver &&
+		dnsLastArg == arg && dnsLastNetworkCSV == netCSV && dnsLastLangRU.Load() == wantRU {
+		return
+	}
+	if dnsLastChain != nil {
+		dnsLastChain.mu.Lock()
+		if dnsLastChain.client != nil {
+			dnsLastChain.client.CloseIdleConnections()
+		}
+		dnsLastChain.mu.Unlock()
+	}
+
 	ups := buildDNSUpstreams(arg, networkDNS)
 	label := goDNSLabel(arg)
 	var primary, fallback, network []string
@@ -405,25 +433,31 @@ func setupGlobalResolver(arg string, networkDNS []string) {
 	}
 	switch {
 	case strings.EqualFold(strings.TrimSpace(arg), "operator"):
-		log.Printf("[КЛИЕНТ] DNS для VK: операторский — DNS сети (%s), запасной — Яндекс", orNone(network))
+		log.Printf(tr("[CLIENT] DNS for VK: operator — network DNS (%s), fallback Yandex", "[КЛИЕНТ] DNS для VK: операторский — DNS сети (%s), запасной — Яндекс"), orNone(network))
 	case len(fallback) > 0:
-		log.Printf("[КЛИЕНТ] DNS для VK: %s (%s), запасной — DNS сети (%s)", label, strings.Join(primary, ", "), strings.Join(fallback, ", "))
+		log.Printf(tr("[CLIENT] DNS for VK: %s (%s), fallback network DNS (%s)", "[КЛИЕНТ] DNS для VK: %s (%s), запасной — DNS сети (%s)"), label, strings.Join(primary, ", "), strings.Join(fallback, ", "))
 	default:
-		log.Printf("[КЛИЕНТ] DNS для VK: %s (%s)", label, strings.Join(primary, ", "))
+		log.Printf(tr("[CLIENT] DNS for VK: %s (%s)", "[КЛИЕНТ] DNS для VK: %s (%s)"), label, strings.Join(primary, ", "))
 	}
 
 	chain := newDNSChain(label, ups)
-	net.DefaultResolver = &net.Resolver{
+	res := &net.Resolver{
 		PreferGo: true,
 		Dial: func(ctx context.Context, network, address string) (net.Conn, error) {
 			return &chainConn{chain: chain, ctx: ctx}, nil
 		},
 	}
+	net.DefaultResolver = res
+	dnsLastArg = arg
+	dnsLastNetworkCSV = netCSV
+	dnsLastLangRU.Store(wantRU)
+	dnsLastResolver = res
+	dnsLastChain = chain
 }
 
 func orNone(list []string) string {
 	if len(list) == 0 {
-		return "нет данных о DNS сети"
+		return tr("no network DNS detected", "нет данных о DNS сети")
 	}
 	return strings.Join(list, ", ")
 }

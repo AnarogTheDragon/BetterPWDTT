@@ -186,7 +186,7 @@ func WorkerGroup(
 ) {
 	// Каскадный запуск: ждем свою очередь
 	if waitReady != nil {
-		log.Printf("[ГРУППА #%d] Жду запуска предыдущей группы", groupID)
+		log.Printf(tr("[GROUP #%d] Waiting for previous group to start", "[ГРУППА #%d] Жду запуска предыдущей группы"), groupID)
 		select {
 		case <-waitReady:
 		case <-ctx.Done():
@@ -211,7 +211,7 @@ func WorkerGroup(
 	if len(shortHash) > 8 {
 		shortHash = shortHash[:8]
 	}
-	log.Printf("[ГРУППА #%d] Запрашиваю креды (хеш %s…)", groupID, shortHash)
+	log.Printf(tr("[GROUP #%d] Requesting creds (hash %s…)", "[ГРУППА #%d] Запрашиваю креды (хеш %s…)"), groupID, shortHash)
 
 	credStreamID := groupID * 100
 	user, pass, turnURLs, err := GetCreds(ctx, hash, credStreamID)
@@ -222,12 +222,12 @@ func WorkerGroup(
 			tp.OnTurnURLs(turnURLs)
 		}
 	} else {
-		log.Printf("[ГРУППА #%d] Ошибка кредов: %v", groupID, err)
+		log.Printf(tr("[GROUP #%d] Creds error: %v", "[ГРУППА #%d] Ошибка кредов: %v"), groupID, err)
 		markDiagCredsFailed()
 		return
 	}
 
-	log.Printf("[ГРУППА #%d] Креды OK, TURN %s, воркеров: %d", groupID, strings.Join(creds.TurnURLs, ", "), len(workerIDs))
+	log.Printf(tr("[GROUP #%d] Creds OK, TURN %s, workers: %d", "[ГРУППА #%d] Креды OK, TURN %s, воркеров: %d"), groupID, strings.Join(creds.TurnURLs, ", "), len(workerIDs))
 	markDiagCredsReady()
 
 	var wg sync.WaitGroup
@@ -242,7 +242,7 @@ func WorkerGroup(
 		now := time.Now().Unix()
 		last := lastCredRefresh.Load()
 		if last > 0 && now-last < 15 {
-			log.Printf("[TURN] Креды обновлялись %d с назад, пропускаю (%s)", now-last, reason)
+			log.Printf(tr("[TURN] Creds refreshed %ds ago, skipping (%s)", "[TURN] Креды обновлялись %d с назад, пропускаю (%s)"), now-last, reason)
 			return true
 		}
 
@@ -252,7 +252,7 @@ func WorkerGroup(
 		}
 		u, p, urls, refreshErr := GetCreds(ctx, hash, credStreamID)
 		if refreshErr != nil {
-			log.Printf("[TURN] Не удалось обновить креды после %s: %v", reason, refreshErr)
+			log.Printf(tr("[TURN] Failed to refresh creds after %s: %v", "[TURN] Не удалось обновить креды после %s: %v"), reason, refreshErr)
 			return false
 		}
 
@@ -263,7 +263,7 @@ func WorkerGroup(
 			tp.OnTurnURLs(urls)
 		}
 		lastCredRefresh.Store(time.Now().Unix())
-		log.Printf("[TURN] Креды обновлены после %s, TURN %s", reason, strings.Join(urls, ", "))
+		log.Printf(tr("[TURN] Creds refreshed after %s, TURN %s", "[TURN] Креды обновлены после %s, TURN %s"), reason, strings.Join(urls, ", "))
 		return true
 	}
 
@@ -273,7 +273,7 @@ func WorkerGroup(
 			delayMs := 500 + rand.Intn(250)
 			time.Sleep(time.Duration(delayMs) * time.Millisecond)
 			close(signalReady)
-			log.Printf("[ГРУППА #%d] Запущена, стартует следующая", groupID)
+			log.Printf(tr("[GROUP #%d] Started, launching next", "[ГРУППА #%d] Запущена, стартует следующая"), groupID)
 		}()
 	}
 
@@ -350,7 +350,7 @@ func WorkerGroup(
 
 					turnAllocAttrMissing := strings.Contains(errStrLower, "turn allocate") &&
 						strings.Contains(errStrLower, "attribute not found")
-					isTurnQuota := strings.Contains(errStrLower, "quota") || strings.Contains(errStr, "486")
+					isTurnQuota := strings.Contains(errStrLower, "quota") || strings.Contains(errStrLower, "квота") || strings.Contains(errStr, "486")
 					quotaRetry = isTurnQuota
 					turnCredRefreshNeeded := !isTurnQuota && (turnAllocAttrMissing ||
 						strings.Contains(errStrLower, "turn allocate auth") ||
@@ -365,12 +365,13 @@ func WorkerGroup(
 						strings.Contains(errStrLower, "flood control") ||
 						strings.Contains(errStrLower, "ip mismatch") ||
 						strings.Contains(errStrLower, "error 29") {
-						errStr += " (ошибка со стороны ВК)"
+						errStr += tr(" (VK rate/policy error)", " (ошибка со стороны ВК)")
 					}
 
 					if strings.Contains(errStr, "хеш мёртв") ||
+						strings.Contains(errStrLower, "call link dead") ||
 						strings.Contains(errStr, "FATAL_AUTH") {
-						log.Printf("[ВОРКЕР #%d] Фатальная ошибка: %s", wid, errStr)
+						log.Printf(tr("[WORKER #%d] Fatal error: %s", "[ВОРКЕР #%d] Фатальная ошибка: %s"), wid, errStr)
 						VerboseErrorf("[WORKER #%d] died permanently (group=%d, alive=%s): %s", wid, groupID, time.Since(sessStarted).Round(time.Millisecond), errStr)
 						return
 					}
@@ -384,7 +385,7 @@ func WorkerGroup(
 					if isTurnQuota {
 						quotaStreak++
 						timeoutStreak = 0
-						log.Printf("[ВОРКЕР #%d] [TURN] Квота relay исчерпана (%d-й раз подряд), повтор через %v: %s", wid, quotaStreak, quotaRetryDelay(quotaStreak).Truncate(time.Second), errStr)
+						log.Printf(tr("[WORKER #%d] [TURN] Relay quota reached (%dx in a row), retrying in %v: %s", "[ВОРКЕР #%d] [TURN] Квота relay исчерпана (%d-й раз подряд), повтор через %v: %s"), wid, quotaStreak, quotaRetryDelay(quotaStreak).Truncate(time.Second), errStr)
 						// Повторный отказ: на этих кредах слотов нет — берём
 						// свежие (у них своя квота). В режиме аккаунта VK креды
 						// выдаёт приложение через авторизацию — его не дёргаем.
@@ -393,27 +394,27 @@ func WorkerGroup(
 						}
 					} else if turnAllocAttrMissing {
 						timeoutStreak = 0
-						log.Printf("[ВОРКЕР #%d] [TURN] Allocate вернул неполный ответ, обновляем TURN-креды и повторяем (попытка %d): %s", wid, attempt, errStr)
+						log.Printf(tr("[WORKER #%d] [TURN] Allocate incomplete response, refreshing TURN creds and retrying (attempt %d): %s", "[ВОРКЕР #%d] [TURN] Allocate вернул неполный ответ, обновляем TURN-креды и повторяем (попытка %d): %s"), wid, attempt, errStr)
 						refreshCreds("TURN Allocate attribute-not-found")
 					} else if turnCredRefreshNeeded {
 						timeoutStreak = 0
-						log.Printf("[ВОРКЕР #%d] [TURN] Ошибка allocation/кредов, обновляем TURN-креды и повторяем (попытка %d): %s", wid, attempt, errStr)
+						log.Printf(tr("[WORKER #%d] [TURN] Allocation/credential error, refreshing TURN creds and retrying (attempt %d): %s", "[ВОРКЕР #%d] [TURN] Ошибка allocation/кредов, обновляем TURN-креды и повторяем (попытка %d): %s"), wid, attempt, errStr)
 						refreshCreds("TURN allocation error")
 					} else if isConnTimeout {
 						timeoutStreak++
-						log.Printf("[ВОРКЕР #%d] Ошибка (попытка %d): %s", wid, attempt, errStr)
+						log.Printf(tr("[WORKER #%d] Error (attempt %d): %s", "[ВОРКЕР #%d] Ошибка (попытка %d): %s"), wid, attempt, errStr)
 						relayCount := len(credsSnapshot.TurnURLs)
 						if relayCount < 2 {
 							relayCount = 2
 						}
 						if len(tp.Hosts) == 0 && timeoutStreak >= relayCount && getVkAuthMode() != "account" {
-							log.Printf("[ВОРКЕР #%d] [TURN] Таймауты на всех (%d) relay подряд — запрашиваем свежие TURN-креды", wid, timeoutStreak)
+							log.Printf(tr("[WORKER #%d] [TURN] Timed out across all (%d) relays — refreshing TURN creds", "[ВОРКЕР #%d] [TURN] Таймауты на всех (%d) relay подряд — запрашиваем свежие TURN-креды"), wid, timeoutStreak)
 							refreshCreds("repeated TURN/handshake timeout")
 							timeoutStreak = 0
 						}
 					} else {
 						timeoutStreak = 0
-						log.Printf("[ВОРКЕР #%d] Ошибка (попытка %d): %s", wid, attempt, errStr)
+						log.Printf(tr("[WORKER #%d] Error (attempt %d): %s", "[ВОРКЕР #%d] Ошибка (попытка %d): %s"), wid, attempt, errStr)
 					}
 
 					// Если ошибка STUN (credentials invalid), воркер не сможет переподключиться. Завершаем.
@@ -421,7 +422,7 @@ func WorkerGroup(
 						strings.Contains(errStrLower, "cannot create socket")
 
 					if isStunDeath {
-						log.Printf("[ВОРКЕР #%d] Невосстановимая TURN/STUN ошибка, завершение: %s", wid, errStr)
+						log.Printf(tr("[WORKER #%d] Unrecoverable TURN/STUN error, exiting: %s", "[ВОРКЕР #%d] Невосстановимая TURN/STUN ошибка, завершение: %s"), wid, errStr)
 						VerboseErrorf("[WORKER #%d] died permanently on STUN/TURN error (alive=%s): %s", wid, time.Since(sessStarted).Round(time.Millisecond), errStr)
 						return
 					}
@@ -463,7 +464,7 @@ func WorkerGroup(
 	}
 
 	wg.Wait()
-	log.Printf("[ГРУППА #%d] Все воркеры остановлены", groupID)
+	log.Printf(tr("[GROUP #%d] All workers stopped", "[ГРУППА #%d] Все воркеры остановлены"), groupID)
 }
 
 // ParseHashes — парсит строку хешей

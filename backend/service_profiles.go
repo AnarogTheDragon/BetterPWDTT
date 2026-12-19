@@ -198,6 +198,11 @@ func (s *ProfilesService) ensureLoadedLocked() {
 		}}
 	}
 	s.loaded = true
+	AppLog("INFO", appTrf(
+		"[PROFILES] Loaded %d profile(s), %d group(s), %d subscription(s)",
+		"[PROFILES] Загружено: профилей=%d, групп=%d, подписок=%d",
+		len(s.state.Profiles), len(s.state.Groups), len(s.state.Subscriptions),
+	))
 }
 
 func protectProfile(p Profile) Profile {
@@ -387,9 +392,9 @@ func (s *ProfilesService) SaveProfile(p Profile) (Profile, error) {
 		return Profile{}, err
 	}
 	if updated {
-		AppLogf("INFO", "[PROFILES] Updated profile %q (%s)", p.Name, p.ServerAddr)
+		AppLog("INFO", appTrf("[PROFILES] Updated profile %q (%s)", "[PROFILES] Обновлён профиль %q (%s)", p.Name, p.ServerAddr))
 	} else {
-		AppLogf("INFO", "[PROFILES] Created profile %q (%s)", p.Name, p.ServerAddr)
+		AppLog("INFO", appTrf("[PROFILES] Created profile %q (%s)", "[PROFILES] Создан профиль %q (%s)", p.Name, p.ServerAddr))
 	}
 	if s.settings != nil && s.settings.GetSettings().ActiveProfileID == "" {
 		_ = s.settings.SetActiveSelection(p.ID, p.GroupID)
@@ -440,7 +445,7 @@ func (s *ProfilesService) DeleteProfile(id string) error {
 	if err != nil {
 		return err
 	}
-	AppLogf("INFO", "[PROFILES] Deleted profile %q (id=%s)", deletedName, id)
+	AppLog("INFO", appTrf("[PROFILES] Deleted profile %q (id=%s)", "[PROFILES] Удалён профиль %q (id=%s)", deletedName, id))
 	if s.settings != nil && s.settings.GetSettings().ActiveProfileID == id {
 		_ = s.settings.SetActiveSelection(fallbackID, "")
 	}
@@ -458,7 +463,7 @@ func (s *ProfilesService) SetActiveProfile(id string) error {
 			return err
 		}
 	}
-	AppLogf("INFO", "[PROFILES] Selected server profile %q (%s, id=%s)", p.Name, p.ServerAddr, p.ID)
+	AppLog("INFO", appTrf("[PROFILES] Selected server profile %q (%s, id=%s)", "[PROFILES] Выбран профиль %q (%s, id=%s)", p.Name, p.ServerAddr, p.ID))
 	return nil
 }
 
@@ -522,7 +527,7 @@ func (s *ProfilesService) SaveGroup(g ProfileGroup) (ProfileGroup, error) {
 	err := s.persistLocked()
 	s.mu.Unlock()
 	if err == nil {
-		AppLogf("INFO", "[PROFILES] Saved group %q (id=%s)", g.Name, g.ID)
+		AppLog("INFO", appTrf("[PROFILES] Saved group %q (id=%s)", "[PROFILES] Сохранена группа %q (id=%s)", g.Name, g.ID))
 		emitEvent("groups:changed", s.ListGroups())
 	}
 	return g, err
@@ -552,7 +557,7 @@ func (s *ProfilesService) DeleteGroup(id string, moveToGroupID string) error {
 	err := s.persistLocked()
 	s.mu.Unlock()
 	if err == nil {
-		AppLogf("INFO", "[PROFILES] Deleted group id=%s", id)
+		AppLog("INFO", appTrf("[PROFILES] Deleted group id=%s", "[PROFILES] Удалена группа id=%s", id))
 		emitEvent("groups:changed", s.ListGroups())
 		emitEvent("profiles:changed", s.ListProfiles())
 	}
@@ -579,7 +584,7 @@ func (s *ProfilesService) DeleteSubscription(id string) error {
 	err := s.persistLocked()
 	s.mu.Unlock()
 	if err == nil {
-		AppLogf("INFO", "[SUBSCRIPTION] Deleted subscription id=%s", id)
+		AppLog("INFO", appTrf("[SUBSCRIPTION] Deleted subscription id=%s", "[SUBSCRIPTION] Удалена подписка id=%s", id))
 	}
 	return err
 }
@@ -876,11 +881,11 @@ func parseWdttURI(raw, groupID string) (Profile, error) {
 func (s *ProfilesService) ParseAndImportURI(raw string, groupID string) (ImportResult, error) {
 	parsed, err := ParseImportPayload(raw, groupID)
 	if err != nil {
-		AppLogf("ERROR", "[PROFILES] Failed parsing import payload: %v", err)
+		AppLog("ERROR", appTrf("[PROFILES] Failed parsing import payload: %v", "[PROFILES] Ошибка разбора импортированных данных: %v", err))
 		return ImportResult{}, err
 	}
 	res := s.upsertImportedProfiles(parsed, groupID, "")
-	AppLogf("INFO", "[PROFILES] Imported URI/JSON payload: added=%d updated=%d profiles=%d", res.Added, res.Updated, len(res.Profiles))
+	AppLog("INFO", appTrf("[PROFILES] Imported URI/JSON payload: added=%d updated=%d profiles=%d", "[PROFILES] Импорт URI/JSON: добавлено=%d обновлено=%d всего=%d", res.Added, res.Updated, len(res.Profiles)))
 	return res, nil
 }
 
@@ -1056,13 +1061,13 @@ func (s *ProfilesService) ImportSubscription(subURL string, groupName string) (I
 	if parsedURL != nil {
 		urlHost = parsedURL.Host
 	}
-	AppLogf("INFO", "[SUBSCRIPTION] Fetching subscription from %s...", urlHost)
+	AppLog("INFO", appTrf("[SUBSCRIPTION] Fetching subscription from %s...", "[SUBSCRIPTION] Загрузка подписки с %s...", urlHost))
 
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, subURL, nil)
 	if err != nil {
-		AppLogf("ERROR", "[SUBSCRIPTION] Invalid request for %s: %v", urlHost, err)
+		AppLog("ERROR", appTrf("[SUBSCRIPTION] Invalid request for %s: %v", "[SUBSCRIPTION] Некорректный запрос для %s: %v", urlHost, err))
 		return ImportResult{}, err
 	}
 	req.Header.Set("User-Agent", "BetterPWDTT/"+AppVersion)
@@ -1070,12 +1075,12 @@ func (s *ProfilesService) ImportSubscription(subURL string, groupName string) (I
 	client := &http.Client{Timeout: 15 * time.Second}
 	resp, err := client.Do(req)
 	if err != nil {
-		AppLogf("ERROR", "[SUBSCRIPTION] Request to %s failed: %v", urlHost, err)
+		AppLog("ERROR", appTrf("[SUBSCRIPTION] Request to %s failed: %v", "[SUBSCRIPTION] Ошибка запроса к %s: %v", urlHost, err))
 		return ImportResult{}, err
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		AppLogf("ERROR", "[SUBSCRIPTION] %s returned HTTP %d", urlHost, resp.StatusCode)
+		AppLog("ERROR", appTrf("[SUBSCRIPTION] %s returned HTTP %d", "[SUBSCRIPTION] %s вернул HTTP %d", urlHost, resp.StatusCode))
 		return ImportResult{}, fmt.Errorf("HTTP %d from subscription endpoint", resp.StatusCode)
 	}
 	bodyBytes, err := io.ReadAll(io.LimitReader(resp.Body, 2<<20))
@@ -1177,7 +1182,7 @@ func (s *ProfilesService) ImportSubscription(subURL string, groupName string) (I
 	s.mu.Unlock()
 
 	res := s.upsertImportedProfiles(parsed, groupID, subID)
-	AppLogf("INFO", "[SUBSCRIPTION] Updated %q (%s): added=%d updated=%d profiles=%d", resolvedName, urlHost, res.Added, res.Updated, len(res.Profiles))
+	AppLog("INFO", appTrf("[SUBSCRIPTION] Updated %q (%s): added=%d updated=%d profiles=%d", "[SUBSCRIPTION] Обновлена %q (%s): добавлено=%d обновлено=%d всего=%d", resolvedName, urlHost, res.Added, res.Updated, len(res.Profiles)))
 	emitEvent("groups:changed", s.ListGroups())
 	return res, nil
 }
@@ -1196,15 +1201,53 @@ func (s *ProfilesService) RefreshSubscription(subID string) (ImportResult, error
 	}
 	s.mu.Unlock()
 	if !found {
-		AppLogf("ERROR", "[SUBSCRIPTION] Refresh failed: subscription id=%s not found", subID)
+		AppLog("ERROR", appTrf("[SUBSCRIPTION] Refresh failed: subscription id=%s not found", "[SUBSCRIPTION] Ошибка обновления: подписка id=%s не найдена", subID))
 		return ImportResult{}, errors.New("subscription not found")
 	}
-	AppLogf("INFO", "[SUBSCRIPTION] Refresh triggered for %q (id=%s)", target.Name, subID)
+	AppLog("INFO", appTrf("[SUBSCRIPTION] Refresh triggered for %q (id=%s)", "[SUBSCRIPTION] Обновление подписки %q (id=%s)", target.Name, subID))
 	nameArg := target.Name
 	if u, err := url.Parse(target.URL); err == nil && (nameArg == u.Host || nameArg == "Подписка" || nameArg == "Subscription") {
 		nameArg = ""
 	}
 	return s.ImportSubscription(target.URL, nameArg)
+}
+
+// RefreshAllSubscriptions refreshes every saved subscription URL sequentially, returning aggregate
+// added/updated counts and continuing cleanly even if an individual feed fails.
+func (s *ProfilesService) RefreshAllSubscriptions() (ImportResult, error) {
+	subs := s.ListSubscriptions()
+	if len(subs) == 0 {
+		AppLog("INFO", appTr("[SUBSCRIPTION] Refresh all requested, but no subscriptions exist", "[SUBSCRIPTION] Запрошено обновление всех подписок, но подписок нет"))
+		return ImportResult{}, nil
+	}
+
+	AppLog("INFO", appTrf("[SUBSCRIPTION] Refreshing all %d subscription(s)...", "[SUBSCRIPTION] Обновление всех подписок (%d)...", len(subs)))
+	var total ImportResult
+	var errs []string
+	for _, sub := range subs {
+		res, err := s.RefreshSubscription(sub.ID)
+		if err != nil {
+			errs = append(errs, fmt.Sprintf("%s: %v", sub.Name, err))
+			continue
+		}
+		total.Added += res.Added
+		total.Updated += res.Updated
+		if total.GroupID == "" {
+			total.GroupID = res.GroupID
+		}
+		total.Profiles = append(total.Profiles, res.Profiles...)
+	}
+	AppLog("INFO", appTrf(
+		"[SUBSCRIPTION] Finished refreshing %d subscription(s): added=%d, updated=%d, failed=%d",
+		"[SUBSCRIPTION] Обновление %d подписок завершено: добавлено=%d, обновлено=%d, ошибок=%d",
+		len(subs), total.Added, total.Updated, len(errs),
+	))
+	if len(errs) > 0 {
+		msg := strings.Join(errs, "; ")
+		total.Error = msg
+		return total, errors.New(msg)
+	}
+	return total, nil
 }
 
 func BuildQwdttURI(p Profile) string {
@@ -1357,12 +1400,12 @@ func (s *ProfilesService) FetchProfileStatuses(profileIDs []string) map[string]P
 
 // UnbindProfileSelfDevice releases the current device slot via /api/profile/unbind and refreshes status.
 func (s *ProfilesService) UnbindProfileSelfDevice(profileID string) (ProfileSelfStatus, error) {
-	AppLogf("INFO", "[PROFILES] Requesting device unbind for profile id=%s", profileID)
+	AppLog("INFO", appTrf("[PROFILES] Requesting device unbind for profile id=%s", "[PROFILES] Запрос отвязки устройства для профиля id=%s", profileID))
 	if _, err := s.profileSelfAPICallWithTimeout(profileID, "unbind", 10*time.Second); err != nil {
-		AppLogf("ERROR", "[PROFILES] Device unbind failed (id=%s): %v", profileID, err)
+		AppLog("ERROR", appTrf("[PROFILES] Device unbind failed (id=%s): %v", "[PROFILES] Не удалось отвязать устройство (id=%s): %v", profileID, err))
 		return ProfileSelfStatus{}, err
 	}
-	AppLogf("INFO", "[PROFILES] Device unbound for profile id=%s", profileID)
+	AppLog("INFO", appTrf("[PROFILES] Device unbound for profile id=%s", "[PROFILES] Устройство отвязано для профиля id=%s", profileID))
 	return s.profileSelfAPICallWithTimeout(profileID, "status", 10*time.Second)
 }
 

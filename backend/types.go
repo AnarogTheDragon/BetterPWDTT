@@ -71,6 +71,9 @@ func getOrCreateDeviceIDAt(path string, readFn func(string) ([]byte, error)) str
 	cleanPath := filepath.Clean(path)
 	id, err := readDeviceIDFile(path, readFn)
 	if err == nil && id != "" {
+		if deviceIDCache[cleanPath] == "" {
+			AppLog("INFO", appTrf("[APP] Loaded persistent device_id (%s)", "[APP] Загружен постоянный device_id (%s)", id))
+		}
 		deviceIDCache[cleanPath] = id
 		return id
 	}
@@ -108,6 +111,7 @@ func getOrCreateDeviceIDAt(path string, readFn func(string) ([]byte, error)) str
 				_ = f.Close()
 				if writeErr == nil {
 					deviceIDCache[cleanPath] = newID
+					AppLog("INFO", appTrf("[APP] Generated and saved persistent device_id (%s)", "[APP] Создан и сохранён постоянный device_id (%s)", newID))
 				}
 				return newID
 			}

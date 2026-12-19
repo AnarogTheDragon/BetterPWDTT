@@ -147,7 +147,10 @@ func getVKCredsViaVKCallsPath(ctx context.Context, link string, streamID int) (s
 		return "", "", nil, newVKCallsFailure("setup", vkCallsFailureSetup, fmt.Errorf("create tls client: %w", err))
 	}
 
-	log.Printf("[STREAM %d] [VKCalls] Имя: %s, device_id=%s, UA: %s", streamID, name, deviceID, profile.UserAgent)
+	log.Printf(tr(
+		"[STREAM %d] [VKCalls] Name: %s, device_id=%s, UA: %s",
+		"[STREAM %d] [VKCalls] Имя: %s, device_id=%s, UA: %s",
+	), streamID, name, deviceID, profile.UserAgent)
 
 	doRequest := func(step string, url string) (map[string]interface{}, error) {
 		req, err := fhttp.NewRequestWithContext(ctx, "POST", url, bytes.NewReader(nil))
@@ -166,7 +169,10 @@ func getVKCredsViaVKCallsPath(ctx context.Context, link string, streamID int) (s
 		}
 		defer func() {
 			if closeErr := httpResp.Body.Close(); closeErr != nil {
-				log.Printf("[VKCalls] Ошибка закрытия ответа: %v", closeErr)
+				log.Printf(tr(
+					"[VKCalls] Response close error: %v",
+					"[VKCalls] Ошибка закрытия ответа: %v",
+				), closeErr)
 			}
 		}()
 
@@ -204,7 +210,10 @@ func getVKCredsViaVKCallsPath(ctx context.Context, link string, streamID int) (s
 		return "", "", nil, newVKCallsFailure(step1, vkCallsFailureParse, fmt.Errorf("parse token: %w (resp: %s)", err, truncateVKCallsResp(resp1)))
 	}
 	anonymTokenEnc := neturl.QueryEscape(anonymToken)
-	log.Printf("[STREAM %d] [VKCalls] Шаг 1: anonymous_token получен (%d симв.)", streamID, len(anonymToken))
+	log.Printf(tr(
+		"[STREAM %d] [VKCalls] Step 1: anonymous_token received (%d chars)",
+		"[STREAM %d] [VKCalls] Шаг 1: anonymous_token получен (%d симв.)",
+	), streamID, len(anonymToken))
 
 	step2 := "step2 messages.getCallPreview"
 	step2URL := fmt.Sprintf(
@@ -217,9 +226,15 @@ func getVKCredsViaVKCallsPath(ctx context.Context, link string, streamID int) (s
 	}
 	if apiErr := vkCallsAPIError(resp2); apiErr != nil {
 		if captchaErr, ok := apiErr.(*VkCaptchaError); ok {
-			log.Printf("[STREAM %d] [VKCalls] Шаг 2: VK просит капчу (sid=%q, redirect_uri=%t)", streamID, captchaErr.CaptchaSid, captchaErr.RedirectURI != "")
+			log.Printf(tr(
+				"[STREAM %d] [VKCalls] Step 2: VK requests captcha (sid=%q, redirect_uri=%t)",
+				"[STREAM %d] [VKCalls] Шаг 2: VK просит капчу (sid=%q, redirect_uri=%t)",
+			), streamID, captchaErr.CaptchaSid, captchaErr.RedirectURI != "")
 		} else if callErr, ok := asCallUnavailableError(apiErr); ok {
-			log.Printf("[STREAM %d] [VKCalls] Шаг 2: ошибка звонка, повтор бесполезен: %v", streamID, callErr)
+			log.Printf(tr(
+				"[STREAM %d] [VKCalls] Step 2: call unavailable, retry useless: %v",
+				"[STREAM %d] [VKCalls] Шаг 2: ошибка звонка, повтор бесполезен: %v",
+			), streamID, callErr)
 		}
 		return "", "", nil, newVKCallsFailure(step2, vkCallsAPIErrorKind(apiErr), apiErr)
 	}
@@ -232,7 +247,10 @@ func getVKCredsViaVKCallsPath(ctx context.Context, link string, streamID int) (s
 	if err != nil {
 		return "", "", nil, newVKCallsFailure(step2, vkCallsFailureParse, fmt.Errorf("parse secret: %w", err))
 	}
-	log.Printf("[STREAM %d] [VKCalls] Шаг 2: user_id=%s, secret получен (%d симв.)", streamID, userIDStr, len(secret))
+	log.Printf(tr(
+		"[STREAM %d] [VKCalls] Step 2: user_id=%s, secret received (%d chars)",
+		"[STREAM %d] [VKCalls] Шаг 2: user_id=%s, secret получен (%d симв.)",
+	), streamID, userIDStr, len(secret))
 
 	step3 := "step3 messages.getAnonymCallToken"
 	step3URL := fmt.Sprintf(
@@ -246,9 +264,15 @@ func getVKCredsViaVKCallsPath(ctx context.Context, link string, streamID int) (s
 	}
 	if apiErr := vkCallsAPIError(resp3); apiErr != nil {
 		if captchaErr, ok := apiErr.(*VkCaptchaError); ok {
-			log.Printf("[STREAM %d] [VKCalls] Шаг 3: VK просит капчу (sid=%q, redirect_uri=%t)", streamID, captchaErr.CaptchaSid, captchaErr.RedirectURI != "")
+			log.Printf(tr(
+				"[STREAM %d] [VKCalls] Step 3: VK requests captcha (sid=%q, redirect_uri=%t)",
+				"[STREAM %d] [VKCalls] Шаг 3: VK просит капчу (sid=%q, redirect_uri=%t)",
+			), streamID, captchaErr.CaptchaSid, captchaErr.RedirectURI != "")
 		} else if callErr, ok := asCallUnavailableError(apiErr); ok {
-			log.Printf("[STREAM %d] [VKCalls] Шаг 3: ошибка звонка, повтор бесполезен: %v", streamID, callErr)
+			log.Printf(tr(
+				"[STREAM %d] [VKCalls] Step 3: call unavailable, retry useless: %v",
+				"[STREAM %d] [VKCalls] Шаг 3: ошибка звонка, повтор бесполезен: %v",
+			), streamID, callErr)
 		}
 		return "", "", nil, newVKCallsFailure(step3, vkCallsAPIErrorKind(apiErr), apiErr)
 	}
@@ -256,7 +280,10 @@ func getVKCredsViaVKCallsPath(ctx context.Context, link string, streamID int) (s
 	if err != nil {
 		return "", "", nil, newVKCallsFailure(step3, vkCallsFailureParse, fmt.Errorf("parse token: %w (resp: %s)", err, truncateVKCallsResp(resp3)))
 	}
-	log.Printf("[STREAM %d] [VKCalls] Шаг 3: OK anonymToken получен (%d симв.)", streamID, len(okAnonymToken))
+	log.Printf(tr(
+		"[STREAM %d] [VKCalls] Step 3: OK anonymToken received (%d chars)",
+		"[STREAM %d] [VKCalls] Шаг 3: OK anonymToken получен (%d симв.)",
+	), streamID, len(okAnonymToken))
 
 	okDeviceID := uuid.New().String()
 	step4 := "step4 auth.anonymLogin"
@@ -273,7 +300,10 @@ func getVKCredsViaVKCallsPath(ctx context.Context, link string, streamID int) (s
 	if err != nil {
 		return "", "", nil, newVKCallsFailure(step4, vkCallsFailureParse, fmt.Errorf("parse session_key: %w (resp: %s)", err, truncateVKCallsResp(resp4)))
 	}
-	log.Printf("[STREAM %d] [VKCalls] Шаг 4: OK session_key получен (%d симв.)", streamID, len(sessionKey))
+	log.Printf(tr(
+		"[STREAM %d] [VKCalls] Step 4: OK session_key received (%d chars)",
+		"[STREAM %d] [VKCalls] Шаг 4: OK session_key получен (%d симв.)",
+	), streamID, len(sessionKey))
 
 	step5 := "step5 vchat.joinConversationByLink"
 	step5URL := fmt.Sprintf(
@@ -301,7 +331,10 @@ func getVKCredsViaVKCallsPath(ctx context.Context, link string, streamID int) (s
 		return "", "", nil, newVKCallsFailure(step5, vkCallsFailureParse, fmt.Errorf("turn_server.urls empty"))
 	}
 
-	log.Printf("[STREAM %d] [VKCalls] Готово, TURN %s", streamID, strings.Join(addrs, ", "))
+	log.Printf(tr(
+		"[STREAM %d] [VKCalls] Ready, TURN %s",
+		"[STREAM %d] [VKCalls] Готово, TURN %s",
+	), streamID, strings.Join(addrs, ", "))
 	return user, pass, addrs, nil
 }
 
@@ -350,7 +383,10 @@ func parseVKCallsTURNAddresses(resp map[string]interface{}) []string {
 	for i, u := range urls {
 		s, ok := u.(string)
 		if !ok {
-			log.Printf("[VKCalls] turn_server.urls[%d]: не строка (%T), пропускаю", i, u)
+			log.Printf(tr(
+				"[VKCalls] turn_server.urls[%d]: not a string (%T), skipping",
+				"[VKCalls] turn_server.urls[%d]: не строка (%T), пропускаю",
+			), i, u)
 			continue
 		}
 		log.Printf("[VKCalls] turn_server.urls[%d]=%s", i, s)
@@ -374,7 +410,10 @@ func vkCallsAPIError(resp map[string]interface{}) error {
 	}
 	if int(code) == 14 {
 		if errJSON, err := json.Marshal(errObj); err == nil {
-			log.Printf("[VKCalls] Ответ VK с капчей: %s", truncateVKCallsLog(string(errJSON), 300))
+			log.Printf(tr(
+				"[VKCalls] VK captcha response: %s",
+				"[VKCalls] Ответ VK с капчей: %s",
+			), truncateVKCallsLog(string(errJSON), 300))
 		}
 		return parseVkCaptchaError(errObj)
 	}

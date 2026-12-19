@@ -19,6 +19,7 @@ import (
 	"testing"
 	"time"
 
+	"betterpwdtt/backend/deployassets"
 	"betterpwdtt/core"
 
 	"github.com/wailsapp/wails/v3/pkg/application"
@@ -1228,4 +1229,182 @@ func TestHeadlessCLIAndConfigResolution(t *testing.T) {
 	if ep.PeerAddr != "198.51.100.42:56202" || ep.Listener != "direct" {
 		t.Fatalf("expected no-dtls directPort=56202 from profile %s, got %+v", saved.ID, ep)
 	}
+}
+
+func TestDeployScriptSelectionLanguageAndFallback(t *testing.T) {
+	enScript := string(deployassets.DeployScriptForLanguage("en"))
+	ruScript := string(deployassets.DeployScriptForLanguage("ru"))
+	fallbackEmpty := string(deployassets.DeployScriptForLanguage(""))
+	fallbackOther := string(deployassets.DeployScriptForLanguage("fr"))
+
+	if !strings.Contains(enScript, "Installing base dependencies") || !strings.Contains(enScript, "WDTT_DEPLOY_OK") {
+		t.Fatal("expected English deploy script markers")
+	}
+	for _, r := range enScript {
+		if r >= 0x0400 && r <= 0x04FF {
+			t.Fatalf("unexpected Cyrillic character %q in English deploy script", r)
+		}
+	}
+	if !strings.Contains(ruScript, "Установка базовых зависимостей") || !strings.Contains(ruScript, "WDTT_DEPLOY_OK") {
+		t.Fatal("expected Russian deploy script markers")
+	}
+	if fallbackEmpty != enScript || fallbackOther != enScript {
+		t.Fatal("expected empty/unknown language to fall back to English deploy script")
+	}
+
+	t.Setenv("APPDATA", t.TempDir())
+	_, _ = EnsureAppDirs()
+	stSvc := NewSettingsService()
+	profSvc := NewProfilesService(stSvc)
+	srvSvc := NewServersService(stSvc, profSvc)
+	if got := srvSvc.deployLanguage(); got != "en" {
+		t.Fatalf("expected default deployLanguage=en, got %q", got)
+	}
+	st := stSvc.GetSettings()
+	st.Language = "ru"
+	if _, err := stSvc.SaveSettings(st); err != nil {
+		t.Fatal(err)
+	}
+	if got := srvSvc.deployLanguage(); got != "ru" {
+		t.Fatalf("expected deployLanguage=ru after setting Language=ru, got %q", got)
+	}
+}
+
+func TestConnectTimeoutSettingsAndAutoDisconnect(t *testing.T) {
+	t.Setenv("APPDATA", t.TempDir())
+	_, _ = EnsureAppDirs()
+
+	if !DefaultSettings().ConnectTimeoutEnabled {
+		t.Fatal("expected ConnectTimeoutEnabled to default to true")
+	}
+
+	// Legacy settings.json without connectTimeoutEnabled must keep true.
+	legacyJSON := []byte(`{"language":"en","mode":"vpn","workers":16}`)
+	if err := AtomicWrite(settingsFilePath(), legacyJSON, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	stSvc := NewSettingsService()
+	loaded := stSvc.GetSettings()
+	if !loaded.ConnectTimeoutEnabled {
+		t.Fatal("expected legacy settings without connectTimeoutEnabled to preserve default true")
+	}
+
+	// Test auto-disconnect when tunnel stays stuck in "connecting" state.
+	profSvc := NewProfilesService(stSvc)
+	tun := NewTunnelService(stSvc, profSvc, nil)
+	tun.connectTimeout = 50 * time.Millisecond
+	tun.mu.Lock()
+	tun.connectAttemptID = 42
+	tun.status = TunnelStatus{
+		State:       "connecting",
+		ProfileName: "StuckWGNoDTLS",
+		Mode:        "vpn",
+		ServerAddr:  "203.0.113.99:56002",
+	}
+	tun.connectTimer = time.AfterFunc(tun.connectTimeout, func() {
+		tun.handleConnectTimeout(42, tun.connectTimeout)
+	})
+	tun.mu.Unlock()
+
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		st := tun.GetStatus()
+		if st.State == "error" {
+			if !strings.Contains(st.Error, "timed out") {
+				t.Fatalf("expected timeout error message, got %q", st.Error)
+			}
+			// Also verify markConnected stops a pending timer cleanly.
+			tun.mu.Lock()
+			tun.connectAttemptID = 43
+			tun.status = TunnelStatus{State: "connecting", ProfileName: "Healthy", Mode: "vpn", ServerAddr: "203.0.113.99:56000"}
+			tun.connectTimer = time.AfterFunc(100*time.Millisecond, func() {
+				tun.handleConnectTimeout(43, 100*time.Millisecond)
+			})
+			tun.mu.Unlock()
+			tun.markConnected()
+			time.Sleep(140 * time.Millisecond)
+			if final := tun.GetStatus(); final.State != "connected" {
+				t.Fatalf("expected markConnected to cancel timeout timer and stay connected, got %+v", final)
+			}
+			return
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	t.Fatalf("timed out waiting for auto-disconnect; final state=%+v", tun.GetStatus())
+}
+
+func TestRefreshAllSubscriptionsSequentialAndPartialFailure(t *testing.T) {
+	t.Setenv("APPDATA", t.TempDir())
+	_, _ = EnsureAppDirs()
+	stSvc := NewSettingsService()
+	profSvc := NewProfilesService(stSvc)
+
+	emptyRes, err := profSvc.RefreshAllSubscriptions()
+	if err != nil || emptyRes.Added != 0 || emptyRes.Updated != 0 {
+		t.Fatalf("expected clean empty result with 0 subs, got (%+v, %v)", emptyRes, err)
+	}
+
+	var mode atomicInt32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, "/fail") && mode.Load() == 1 {
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		name := "Good-1"
+		port := 56000
+		if strings.HasPrefix(r.URL.Path, "/fail") {
+			name = "Sub2-Node"
+			port = 56010
+		}
+		payload, _ := json.Marshal([]map[string]any{{
+			"name":     name,
+			"peer":     fmt.Sprintf("198.51.100.10:%d", port),
+			"password": "sub-pass",
+		}})
+		_, _ = w.Write(payload)
+	}))
+	defer srv.Close()
+
+	if _, err := profSvc.ImportSubscription(srv.URL+"/ok.json", "Sub OK"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := profSvc.ImportSubscription(srv.URL+"/fail.json", "Sub Flaky"); err != nil {
+		t.Fatal(err)
+	}
+
+	resAll, err := profSvc.RefreshAllSubscriptions()
+	if err != nil {
+		t.Fatalf("expected both subscriptions to refresh cleanly, got %v", err)
+	}
+	if resAll.Updated < 2 {
+		t.Fatalf("expected >= 2 updated profiles across both feeds, got %+v", resAll)
+	}
+
+	// Partial failure still aggregates working feeds and returns descriptive error.
+	mode.Store(1)
+	resPartial, errPartial := profSvc.RefreshAllSubscriptions()
+	if errPartial == nil {
+		t.Fatal("expected aggregate error when one subscription returns HTTP 500")
+	}
+	if resPartial.Updated < 1 || resPartial.Error == "" {
+		t.Fatalf("expected working feed updates to be preserved alongside error, got %+v", resPartial)
+	}
+}
+
+type atomicInt32 struct {
+	mu  sync.Mutex
+	val int32
+}
+
+func (a *atomicInt32) Load() int32 {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.val
+}
+
+func (a *atomicInt32) Store(v int32) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.val = v
 }

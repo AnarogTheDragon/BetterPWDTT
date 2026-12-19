@@ -73,8 +73,9 @@ const fallbackSettings: Settings = {
   socksPass: "",
   setSystemProxy: false,
   diagAuto: true,
-  defaultDirectPort: 56003,
-  defaultRawPort: 56004,
+  defaultDirectPort: 56002,
+  defaultRawPort: 56003,
+  connectTimeoutEnabled: true,
   bypassMode: "all",
   bypassRules: "",
   updateCheckEnabled: false,
@@ -399,6 +400,7 @@ export function App() {
             lang={lang}
             settings={settings}
             profiles={profiles}
+            subscriptionsCount={subscriptions.length}
             tunnel={tunnel}
             vkAuth={vkAuth}
             onUpdateSettings={handleUpdateSettings}

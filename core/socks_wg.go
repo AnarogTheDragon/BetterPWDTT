@@ -198,6 +198,6 @@ func startUserspaceWireGuard(conf, customDNS string) (*device.Device, *netstack.
 		dev.Close()
 		return nil, nil, fmt.Errorf("Up: %w", err)
 	}
-	log.Printf("[SOCKS] WireGuard поднят: адрес %v, MTU %d, DNS %v, keepalive %ds, endpoint %s", cfg.addresses, cfg.mtu, cfg.dns, cfg.keepalive, cfg.endpoint)
+	log.Printf(tr("[SOCKS] WireGuard ready: addr %v, MTU %d, DNS %v, keepalive %ds, endpoint %s", "[SOCKS] WireGuard поднят: адрес %v, MTU %d, DNS %v, keepalive %ds, endpoint %s"), cfg.addresses, cfg.mtu, cfg.dns, cfg.keepalive, cfg.endpoint)
 	return dev, tnet, nil
 }

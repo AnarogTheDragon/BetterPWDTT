@@ -41,7 +41,10 @@ func announceVkAnonDisabled() {
 	once := &vkAnonDisabledOnce
 	vkAnonDisabledMu.Unlock()
 	once.Do(func() {
-		log.Printf("[VK Auth] VK отключил анонимный вход в звонки — нужен вход через аккаунт VK")
+		log.Print(tr(
+			"[VK Auth] VK disabled anonymous calls — VK account login is required",
+			"[VK Auth] VK отключил анонимный вход в звонки — нужен вход через аккаунт VK",
+		))
 		if cb := getRuntimeHooks().OnVkAnonDisabled; cb != nil {
 			cb()
 			return

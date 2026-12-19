@@ -23,13 +23,13 @@ func checkConfigDenied(resp string) error {
 	reason := strings.TrimPrefix(resp, "DENIED:")
 	switch reason {
 	case "wrong_password":
-		return fmt.Errorf("FATAL_AUTH: неверный пароль подключения")
+		return fmt.Errorf("FATAL_AUTH: %s", tr("invalid connection password", "неверный пароль подключения"))
 	case "expired":
-		return fmt.Errorf("FATAL_AUTH: срок действия пароля истёк")
+		return fmt.Errorf("FATAL_AUTH: %s", tr("connection password has expired", "срок действия пароля истёк"))
 	case "device_mismatch":
-		return fmt.Errorf("FATAL_AUTH: пароль привязан к другому устройству")
+		return fmt.Errorf("FATAL_AUTH: %s", tr("password is bound to another device / device limit reached", "пароль привязан к другому устройству"))
 	default:
-		return fmt.Errorf("FATAL_AUTH: доступ запрещён (%s)", reason)
+		return fmt.Errorf("FATAL_AUTH: "+tr("access denied (%s)", "доступ запрещён (%s)"), reason)
 	}
 }
 
@@ -59,7 +59,7 @@ func requestConfigPayload(
 
 	for attempt := 1; ; attempt++ {
 		if _, err := conn.Write([]byte(payload)); err != nil {
-			return "", fmt.Errorf("отправка %s: %w", reqLabel, err)
+			return "", fmt.Errorf(trf("send %s: %%w", "отправка %s: %%w", reqLabel), err)
 		}
 
 		readUntil := deadline
@@ -70,7 +70,7 @@ func requestConfigPayload(
 			}
 		}
 		if err := conn.SetReadDeadline(readUntil); err != nil {
-			return "", fmt.Errorf("установка дедлайна: %w", err)
+			return "", fmt.Errorf(tr("set read deadline: %w", "установка дедлайна: %w"), err)
 		}
 
 		n, err := conn.Read(b)
@@ -83,9 +83,9 @@ func requestConfigPayload(
 				DebugLogf("[CONFIG] %s timeout on attempt #%d, retransmitting", reqLabel, attempt)
 				continue
 			}
-			return "", fmt.Errorf("CONFIG_TIMEOUT: чтение ответа %s: %w", respLabel, err)
+			return "", fmt.Errorf("CONFIG_TIMEOUT: "+trf("reading %s reply: %%w", "чтение ответа %s: %%w", respLabel), err)
 		}
-		return "", fmt.Errorf("чтение ответа %s: %w", respLabel, err)
+		return "", fmt.Errorf(trf("reading %s reply: %%w", "чтение ответа %s: %%w", respLabel), err)
 	}
 }
 
@@ -95,7 +95,7 @@ func requestConfigWithOptions(
 	totalTimeout, retryInterval time.Duration,
 ) (string, error) {
 	payload := fmt.Sprintf("GETCONF:%s|%s|%s", localPort, deviceID, password)
-	resp, err := requestConfigPayload(conn, payload, totalTimeout, retryInterval, "GETCONF", "конфига")
+	resp, err := requestConfigPayload(conn, payload, totalTimeout, retryInterval, "GETCONF", tr("config", "конфига"))
 	if err != nil {
 		return "", err
 	}
@@ -123,7 +123,7 @@ func RequestConfigDirect(conn net.Conn, localPort, deviceID, password string) (s
 func SendAuth(conn net.Conn, deviceID, password string) error {
 	payload := fmt.Sprintf("AUTH:%s|%s", deviceID, password)
 	if _, err := conn.Write([]byte(payload)); err != nil {
-		return fmt.Errorf("отправка AUTH: %w", err)
+		return fmt.Errorf(tr("send AUTH: %w", "отправка AUTH: %w"), err)
 	}
 
 	return nil
@@ -137,16 +137,16 @@ func parseRawConfigReply(resp string) (ip, dnsCSV string, mtu int, err error) {
 		return "", "", 0, deniedErr
 	}
 	if !strings.HasPrefix(resp, "RAWCONF:") {
-		return "", "", 0, fmt.Errorf("неожиданный ответ RAWCONF: %q", resp)
+		return "", "", 0, fmt.Errorf(tr("unexpected RAWCONF reply: %q", "неожиданный ответ RAWCONF: %q"), resp)
 	}
 
 	parts := strings.Split(strings.TrimPrefix(resp, "RAWCONF:"), "|")
 	if len(parts) != 3 {
-		return "", "", 0, fmt.Errorf("некорректный формат RAWCONF: %q", resp)
+		return "", "", 0, fmt.Errorf(tr("invalid RAWCONF format: %q", "некорректный формат RAWCONF: %q"), resp)
 	}
 	mtuVal, convErr := strconv.Atoi(strings.TrimSpace(parts[2]))
 	if convErr != nil {
-		return "", "", 0, fmt.Errorf("некорректный MTU в RAWCONF: %q", parts[2])
+		return "", "", 0, fmt.Errorf(tr("invalid MTU in RAWCONF: %q", "некорректный MTU в RAWCONF: %q"), parts[2])
 	}
 	return strings.TrimSpace(parts[0]), strings.TrimSpace(parts[1]), mtuVal, nil
 }

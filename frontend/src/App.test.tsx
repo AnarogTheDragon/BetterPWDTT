@@ -160,6 +160,7 @@ describe("App English default, explanations & settings validation", () => {
           socksPass: "",
           setSystemProxy: false,
           diagAuto: true,
+          connectTimeoutEnabled: true,
           defaultDirectPort: 56003,
           defaultRawPort: 56004,
           bypassMode: "all",
@@ -287,6 +288,7 @@ describe("App English default, explanations & settings validation", () => {
         socksPass: "",
         setSystemProxy: false,
         diagAuto: true,
+        connectTimeoutEnabled: true,
         defaultDirectPort: 56003,
         defaultRawPort: 56004,
         bypassMode: "all",
@@ -466,6 +468,7 @@ describe("App English default, explanations & settings validation", () => {
           socksPass: "",
           setSystemProxy: false,
           diagAuto: true,
+          connectTimeoutEnabled: true,
           defaultDirectPort: 56003,
           defaultRawPort: 56004,
           bypassMode: "all",
@@ -567,6 +570,7 @@ describe("App English default, explanations & settings validation", () => {
       socksPass: "",
       setSystemProxy: false,
       diagAuto: true,
+      connectTimeoutEnabled: true,
       defaultDirectPort: 56003,
       defaultRawPort: 56004,
       bypassMode: "all",
@@ -663,6 +667,7 @@ describe("App English default, explanations & settings validation", () => {
           socksPass: "",
           setSystemProxy: false,
           diagAuto: true,
+          connectTimeoutEnabled: true,
           defaultDirectPort: 56003,
           defaultRawPort: 56004,
           bypassMode: "all",
@@ -753,6 +758,7 @@ describe("App English default, explanations & settings validation", () => {
       socksPass: "",
       setSystemProxy: false,
       diagAuto: true,
+      connectTimeoutEnabled: true,
       defaultDirectPort: 56003,
       defaultRawPort: 56004,
       bypassMode: "exclude",
@@ -898,6 +904,7 @@ describe("App English default, explanations & settings validation", () => {
       socksPass: "",
       setSystemProxy: false,
       diagAuto: true,
+      connectTimeoutEnabled: true,
       defaultDirectPort: 56003,
       defaultRawPort: 56004,
       bypassMode: "all",
@@ -1027,6 +1034,7 @@ describe("App English default, explanations & settings validation", () => {
       socksPass: "",
       setSystemProxy: false,
       diagAuto: true,
+      connectTimeoutEnabled: true,
       defaultDirectPort: 56002,
       defaultRawPort: 56003,
       bypassMode: "all",
@@ -1150,5 +1158,247 @@ describe("App English default, explanations & settings validation", () => {
       );
     });
     saveProfSpy.mockRestore();
+  });
+
+  it("refreshes all subscriptions from Connect tab header", async () => {
+    const baseSettings = {
+      theme: "dark",
+      language: "en",
+      minimizeToTray: true,
+      startMinimized: false,
+      autoStart: false,
+      autoConnect: false,
+      verboseLogs: false,
+      logsAutoScroll: true,
+      activeProfileId: "p1",
+      activeGroupId: "sub-1",
+      mode: "vpn",
+      noDtls: false,
+      obfsMode: "audio",
+      turnTransport: "udp",
+      turnHosts: "",
+      turnPort: "",
+      vkAuthMode: "teams",
+      vkAnonPath: "vkcalls",
+      captchaMode: "auto",
+      workers: 18,
+      accountPerHash: 2,
+      goDns: "yandex",
+      dnsFallback: [],
+      customDns: "",
+      socksAddr: "127.0.0.1:1080",
+      socksAuth: false,
+      socksUser: "",
+      socksPass: "",
+      setSystemProxy: false,
+      diagAuto: true,
+      connectTimeoutEnabled: true,
+      defaultDirectPort: 56002,
+      defaultRawPort: 56003,
+      bypassMode: "all",
+      bypassRules: "",
+      updateCheckEnabled: false,
+      updateRepo: "AnarogTheDragon/BetterPWDTT",
+      lastUpdateCheckAt: 0,
+    };
+    const subProfile = {
+      id: "p1",
+      name: "Germany",
+      groupId: "sub-1",
+      subscriptionId: "sub-1",
+      serverAddr: "rtc-de.example.com:56000",
+      directPort: 0,
+      rawPort: 0,
+      password: "pw",
+      hashes: [],
+      modeOverride: "",
+      noDtlsOverride: "",
+      obfsOverride: "",
+      turnTransportOverride: "",
+      diagKey: "",
+      workers: 18,
+      adminPort: 0,
+      adminPin: "",
+      deviceBound: true,
+      sortOrder: 0,
+      lastLatencyMs: 0,
+      createdAt: 1,
+      updatedAt: 1,
+    };
+    const disconnectedTunnel = {
+      state: "disconnected",
+      profileId: "",
+      profileName: "",
+      serverAddr: "",
+      mode: "vpn",
+      vkAuthMode: "teams",
+      activeWorkers: 0,
+      bytesUp: 0,
+      bytesDown: 0,
+      upBps: 0,
+      downBps: 0,
+      connectedSince: 0,
+      socksAddr: "",
+      error: "",
+    };
+    const vkAuth = {
+      loggedIn: false,
+      lastLoginAt: 0,
+      captchaPending: false,
+      captchaMode: "",
+      accountJoinPending: false,
+      accountJoinLink: "",
+    };
+
+    const toastFn = vi.fn();
+    const refreshProfilesFn = vi.fn(async () => {});
+    const refreshAllSpy = vi.spyOn(api.profiles, "RefreshAllSubscriptions").mockImplementation(
+      () =>
+        Object.assign(
+          Promise.resolve({ added: 1, updated: 2, groupId: "sub-1", profiles: [subProfile], error: "" }),
+          { cancel: () => {}, cancelOn: () => {} },
+        ) as unknown as ReturnType<typeof api.profiles.RefreshAllSubscriptions>,
+    );
+
+    const view = render(
+      <ConnectPage
+        lang="en"
+        settings={baseSettings}
+        profiles={[subProfile]}
+        subscriptionsCount={0}
+        tunnel={disconnectedTunnel}
+        vkAuth={vkAuth}
+        onUpdateSettings={async () => {}}
+        onRefreshProfiles={refreshProfilesFn}
+        onOpenImport={() => {}}
+        onToast={toastFn}
+      />,
+    );
+
+    // Zero subscriptions shows immediate guidance without calling backend
+    fireEvent.click(screen.getByRole("button", { name: /Update Subscriptions/i }));
+    expect(refreshAllSpy).not.toHaveBeenCalled();
+    expect(toastFn).toHaveBeenCalledWith(expect.stringMatching(/No saved subscriptions found/i));
+
+    // When subscriptions exist, clicks trigger RefreshAllSubscriptions + parent refresh + toast
+    view.rerender(
+      <ConnectPage
+        lang="en"
+        settings={baseSettings}
+        profiles={[subProfile]}
+        subscriptionsCount={1}
+        tunnel={disconnectedTunnel}
+        vkAuth={vkAuth}
+        onUpdateSettings={async () => {}}
+        onRefreshProfiles={refreshProfilesFn}
+        onOpenImport={() => {}}
+        onToast={toastFn}
+      />,
+    );
+    fireEvent.click(screen.getByRole("button", { name: /Update Subscriptions/i }));
+    await waitFor(() => {
+      expect(refreshAllSpy).toHaveBeenCalledTimes(1);
+      expect(refreshProfilesFn).toHaveBeenCalledTimes(1);
+      expect(toastFn).toHaveBeenCalledWith("Subscriptions updated: +1 / 2");
+    });
+    refreshAllSpy.mockRestore();
+  });
+
+  it("toggles 15s auto-disconnect on connect timeout immediately in Settings", async () => {
+    const saveFn = vi.fn(async (next) => next);
+    const baseSettings = {
+      theme: "dark",
+      language: "en",
+      minimizeToTray: true,
+      startMinimized: false,
+      autoStart: false,
+      autoConnect: false,
+      verboseLogs: false,
+      logsAutoScroll: true,
+      activeProfileId: "",
+      activeGroupId: "",
+      mode: "vpn",
+      noDtls: false,
+      obfsMode: "audio",
+      turnTransport: "udp",
+      turnHosts: "",
+      turnPort: "",
+      vkAuthMode: "teams",
+      vkAnonPath: "vkcalls",
+      captchaMode: "auto",
+      workers: 18,
+      accountPerHash: 2,
+      goDns: "yandex",
+      dnsFallback: [],
+      customDns: "",
+      socksAddr: "127.0.0.1:1080",
+      socksAuth: false,
+      socksUser: "",
+      socksPass: "",
+      setSystemProxy: false,
+      diagAuto: true,
+      connectTimeoutEnabled: true,
+      defaultDirectPort: 56002,
+      defaultRawPort: 56003,
+      bypassMode: "all",
+      bypassRules: "",
+      updateCheckEnabled: false,
+      updateRepo: "AnarogTheDragon/BetterPWDTT",
+      lastUpdateCheckAt: 0,
+    };
+
+    render(
+      <SettingsPage
+        lang="en"
+        settings={baseSettings}
+        tunnel={{
+          state: "disconnected",
+          profileId: "",
+          profileName: "",
+          serverAddr: "",
+          mode: "vpn",
+          vkAuthMode: "teams",
+          activeWorkers: 0,
+          bytesUp: 0,
+          bytesDown: 0,
+          upBps: 0,
+          downBps: 0,
+          connectedSince: 0,
+          socksAddr: "",
+          error: "",
+        }}
+        vkAuth={{
+          loggedIn: false,
+          lastLoginAt: 0,
+          captchaPending: false,
+          captchaMode: "",
+          accountJoinPending: false,
+          accountJoinLink: "",
+        }}
+        appInfo={{
+          version: "2.0.11",
+          configDir: "C:\\AppData\\BetterPWDTT",
+          isAdmin: true,
+          deviceId: "dev-1",
+          uriRegistered: true,
+          autoStart: false,
+          githubRepo: "AnarogTheDragon/BetterPWDTT",
+          githubUrl: "https://github.com/AnarogTheDragon/BetterPWDTT",
+        }}
+        updateResult={null}
+        onUpdateResult={() => {}}
+        onUpdateSettings={saveFn}
+        onResetSettings={async () => {}}
+        onRefreshAppInfo={async () => {}}
+        onToast={() => {}}
+      />,
+    );
+
+    const toggle = screen.getByLabelText(/Auto-disconnect on connect timeout \(15s\)/i) as HTMLInputElement;
+    expect(toggle.checked).toBe(true);
+    fireEvent.click(toggle);
+    await waitFor(() => {
+      expect(saveFn).toHaveBeenCalledWith(expect.objectContaining({ connectTimeoutEnabled: false }));
+    });
   });
 });

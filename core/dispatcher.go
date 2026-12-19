@@ -195,7 +195,7 @@ func (d *Dispatcher) Register(w *WorkerSlot) {
 	d.workers = append(d.workers, w)
 	count := len(d.workers)
 	d.mu.Unlock()
-	log.Printf("[ДИСП] Воркер #%d зарегистрирован (всего: %d)", w.ID, count)
+	log.Printf(tr("[DISP] Worker #%d registered (total: %d)", "[ДИСП] Воркер #%d зарегистрирован (всего: %d)"), w.ID, count)
 }
 
 func (d *Dispatcher) Unregister(slot *WorkerSlot) {
@@ -213,7 +213,7 @@ func (d *Dispatcher) Unregister(slot *WorkerSlot) {
 	}
 	d.rrCount = 0
 	d.mu.Unlock()
-	log.Printf("[ДИСП] Воркер #%d отключён (осталось: %d)", slot.ID, remaining)
+	log.Printf(tr("[DISP] Worker #%d disconnected (remaining: %d)", "[ДИСП] Воркер #%d отключён (осталось: %d)"), slot.ID, remaining)
 }
 
 // readLoop читает пакеты (из локального WG-loopback или TUN) и распределяет
@@ -239,7 +239,7 @@ func (d *Dispatcher) readLoop() {
 	case <-d.ready:
 	}
 	if d.rawIO != nil {
-		rawDiagf("readLoop: разблокирован, начинаю читать из rawIO (%s)", d.rawIO.Desc())
+		rawDiagf("readLoop: unblocked, reading from rawIO (%s)", d.rawIO.Desc())
 	}
 
 	buf := make([]byte, readBufSize)
@@ -265,7 +265,7 @@ func (d *Dispatcher) readLoop() {
 				if d.rawIO != nil {
 					src = "rawIO"
 				}
-				rawDiagf("readLoop: первая ошибка чтения из %s: %v", src, err)
+				rawDiagf("readLoop: first read error from %s: %v", src, err)
 			}
 			time.Sleep(10 * time.Millisecond)
 			continue
@@ -279,16 +279,16 @@ func (d *Dispatcher) readLoop() {
 		if d.rawIO != nil {
 			c := d.tunReadCount.Add(1)
 			if c%200 == 0 {
-				rawDiagf("readLoop: прочитано из TUN=%d отправлено=%d дропнуто=%d",
+				rawDiagf("readLoop: read from TUN=%d forwarded=%d dropped=%d",
 					c, d.tunSentCount.Load(), d.tunDroppedCount.Load())
 			}
 		}
 
 		if atomic.CompareAndSwapUint32(&d.firstPktUp, 0, 1) {
 			if d.rawIO != nil {
-				log.Printf("[ДИСП] Первый пакет из TUN (%d байт)", n)
+				log.Printf(tr("[DISP] First packet from TUN (%d bytes)", "[ДИСП] Первый пакет из TUN (%d байт)"), n)
 			} else {
-				log.Printf("[ДИСП] Первый пакет от WireGuard (%d байт, %s)", n, addr.String())
+				log.Printf(tr("[DISP] First packet from WireGuard (%d bytes, %s)", "[ДИСП] Первый пакет от WireGuard (%d байт, %s)"), n, addr.String())
 			}
 		}
 
@@ -411,7 +411,7 @@ func (d *Dispatcher) readLoop() {
 			if d.rawIO != nil {
 				c := d.tunDroppedCount.Add(1)
 				if c == 1 || c%50 == 0 {
-					rawDiagf("readLoop: пакет из TUN ДРОПНУТ — все воркеры перегружены (дропнуто всего=%d)", c)
+					rawDiagf("readLoop: TUN packet DROPPED — all workers congested (totalDropped=%d)", c)
 				}
 			}
 		}
@@ -435,7 +435,7 @@ func (d *Dispatcher) writeLoop() {
 		case pkt := <-d.ReturnCh:
 			if d.rawIO != nil {
 				if atomic.CompareAndSwapUint32(&d.firstPktDown, 0, 1) {
-					log.Printf("[ДИСП] Первый пакет в TUN (%d байт)", len(pkt))
+					log.Printf(tr("[DISP] First packet to TUN (%d bytes)", "[ДИСП] Первый пакет в TUN (%d байт)"), len(pkt))
 				}
 				if err := d.rawIO.WritePacket(pkt); err != nil {
 					if d.ctx.Err() != nil {
@@ -443,7 +443,7 @@ func (d *Dispatcher) writeLoop() {
 						return
 					}
 					if atomic.CompareAndSwapUint32(&d.firstWriteErr, 0, 1) {
-						rawDiagf("writeLoop: первая ошибка записи в rawIO: %v", err)
+						rawDiagf("writeLoop: first write error to rawIO: %v", err)
 					}
 				}
 				d.stats.TotalBytesDown.Add(int64(len(pkt)))
@@ -458,7 +458,7 @@ func (d *Dispatcher) writeLoop() {
 			}
 			addr := *addrPtr
 			if atomic.CompareAndSwapUint32(&d.firstPktDown, 0, 1) {
-				log.Printf("[ДИСП] Первый пакет в WireGuard (%d байт, %s)", len(pkt), addr.String())
+				log.Printf(tr("[DISP] First packet to WireGuard (%d bytes, %s)", "[ДИСП] Первый пакет в WireGuard (%d байт, %s)"), len(pkt), addr.String())
 			}
 			if _, err := d.localConn.WriteTo(pkt, addr); err != nil {
 				if d.ctx.Err() != nil {

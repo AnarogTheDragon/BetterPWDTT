@@ -55,8 +55,12 @@ func (s *DiagnosticsService) tunnelActive() bool {
 }
 
 func (s *DiagnosticsService) PingProfile(profileID string) (PingResult, error) {
+	return s.pingProfileWithStream(profileID, 999)
+}
+
+func (s *DiagnosticsService) pingProfileWithStream(profileID string, streamID int) (PingResult, error) {
 	if s.tunnelActive() {
-		AppLog("WARNING", "[DIAG] Blocked PingProfile while tunnel is active")
+		AppLog("WARNING", appTr("[DIAG] Blocked PingProfile while tunnel is active", "[DIAG] Проверка задержки недоступна при активном туннеле"))
 		return PingResult{ProfileID: profileID, LatencyMs: -1, Error: errDiagLockedWhileActive.Error()}, errDiagLockedWhileActive
 	}
 	if s.profiles == nil {
@@ -69,6 +73,7 @@ func (s *DiagnosticsService) PingProfile(profileID string) (PingResult, error) {
 	st := DefaultSettings()
 	if s.settings != nil {
 		st = s.settings.GetSettings()
+		core.SetLogLanguage(st.Language)
 	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
@@ -77,16 +82,24 @@ func (s *DiagnosticsService) PingProfile(profileID string) (PingResult, error) {
 	mode, obfs, noDTLS, _ := resolveEffectiveProfileConfig(st, p)
 	ep := resolveTargetEndpoints(st, p, mode, noDTLS)
 
-	// core.RunPing always executes a DTLS handshake, so latency pings target the DTLS listener.
+	AppLog("INFO", appTrf(
+		"[DIAG] Pinging %q (%s, listener=%s, obfs=%s, vkAuth=%s)...",
+		"[DIAG] Проверка %q (%s, listener=%s, obfs=%s, vkAuth=%s)...",
+		p.Name, ep.PeerAddr, ep.Listener, obfs, st.VkAuthMode,
+	))
+
 	rtt, err := core.Ping(ctx, core.PingConfig{
-		PeerAddr:       ep.DTLSAddr,
+		PeerAddr:       ep.PeerAddr,
 		Password:       p.Password,
 		Hashes:         p.Hashes,
 		TurnTransport:  st.TurnTransport,
 		TurnHosts:      core.ParseTurnHosts(st.TurnHosts),
 		TurnPort:       st.TurnPort,
 		ObfsMode:       obfs,
-		NoDTLS:         false,
+		NoDTLS:         noDTLS || mode == "rawtun",
+		RawMode:        mode == "rawtun",
+		DeviceID:       GetOrCreateDeviceID(),
+		StreamID:       streamID,
 		VkAuthMode:     st.VkAuthMode,
 		VkAnonPath:     st.VkAnonPath,
 		GoDNS:          st.GoDNS,
@@ -99,27 +112,28 @@ func (s *DiagnosticsService) PingProfile(profileID string) (PingResult, error) {
 		res.LatencyMs = -1
 		res.Error = err.Error()
 		s.profiles.UpdateLatency(p.ID, -1)
-		AppLogf("WARNING", "[DIAG] Ping %q (%s) failed: %v", p.Name, p.ServerAddr, err)
+		AppLog("WARNING", appTrf("[DIAG] Ping %q (%s) failed: %v", "[DIAG] Пинг %q (%s) завершился ошибкой: %v", p.Name, ep.PeerAddr, err))
 		return res, err
 	}
 	res.LatencyMs = rtt
 	s.profiles.UpdateLatency(p.ID, rtt)
-	AppLogf("INFO", "[DIAG] Ping %q (%s): %dms", p.Name, p.ServerAddr, rtt)
+	AppLog("INFO", appTrf("[DIAG] Ping %q (%s): %dms", "[DIAG] Пинг %q (%s): %d мс", p.Name, ep.PeerAddr, rtt))
 	return res, nil
 }
 
 func (s *DiagnosticsService) PingAllProfiles() ([]PingResult, error) {
 	if s.tunnelActive() {
-		AppLog("WARNING", "[DIAG] Blocked PingAllProfiles while tunnel is active")
+		AppLog("WARNING", appTr("[DIAG] Blocked PingAllProfiles while tunnel is active", "[DIAG] Массовый пинг недоступен при активном туннеле"))
 		return nil, errDiagLockedWhileActive
 	}
 	if s.profiles == nil {
 		return nil, errors.New("profiles service unavailable")
 	}
 	list := s.profiles.ListProfiles()
-	AppLogf("INFO", "[DIAG] Pinging all profiles (%d)...", len(list))
+	AppLog("INFO", appTrf("[DIAG] Pinging all profiles (%d)...", "[DIAG] Пинг всех профилей (%d)...", len(list)))
 	results := make([]PingResult, len(list))
-	sem := make(chan struct{}, 4)
+	// Limit concurrent TURN allocations to 2 distinct VK streams to avoid VK relay quota storms (486).
+	sem := make(chan struct{}, 2)
 	var wg sync.WaitGroup
 	for i, p := range list {
 		wg.Add(1)
@@ -127,12 +141,19 @@ func (s *DiagnosticsService) PingAllProfiles() ([]PingResult, error) {
 			defer wg.Done()
 			sem <- struct{}{}
 			defer func() { <-sem }()
-			r, _ := s.PingProfile(prof.ID)
+			r, _ := s.pingProfileWithStream(prof.ID, 991+(idx%2))
 			results[idx] = r
 			emitEvent("ping:progress", r)
 		}(i, p)
 	}
 	wg.Wait()
+	okCount := 0
+	for _, r := range results {
+		if r.LatencyMs >= 0 {
+			okCount++
+		}
+	}
+	AppLog("INFO", appTrf("[DIAG] Ping All complete: %d/%d succeeded", "[DIAG] Пинг всех профилей завершён: успешно %d из %d", okCount, len(list)))
 	return results, nil
 }
 
@@ -186,7 +207,7 @@ func localizeHashCheckResult(r core.HashCheckResult, authMode, lang string) core
 
 func (s *DiagnosticsService) CheckHashes(hashesRaw, vkAuthMode, vkAnonPath, captchaMode string) ([]core.HashCheckResult, error) {
 	if s.tunnelActive() {
-		AppLog("WARNING", "[DIAG] Blocked CheckHashes while tunnel is active")
+		AppLog("WARNING", appTr("[DIAG] Blocked CheckHashes while tunnel is active", "[DIAG] Проверка хешей недоступна при активном туннеле"))
 		return nil, errDiagLockedWhileActive
 	}
 	st := DefaultSettings()
@@ -209,7 +230,7 @@ func (s *DiagnosticsService) CheckHashes(hashesRaw, vkAuthMode, vkAnonPath, capt
 	if strings.TrimSpace(captchaMode) == "" {
 		captchaMode = st.CaptchaMode
 	}
-	AppLogf("INFO", "[DIAG] Checking VK hashes (mode=%s, count=%d)", mode, len(core.ParseHashes(hashesRaw)))
+	AppLog("INFO", appTrf("[DIAG] Checking VK hashes (mode=%s, count=%d)", "[DIAG] Проверка VK-хешей (mode=%s, count=%d)", mode, len(core.ParseHashes(hashesRaw))))
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 	defer cancel()
 
@@ -232,7 +253,7 @@ func (s *DiagnosticsService) CheckHashes(hashesRaw, vkAuthMode, vkAnonPath, capt
 
 func (s *DiagnosticsService) ProbeDNS(presetOrURL string, fallback []string) DNSProbeResult {
 	if s.tunnelActive() {
-		AppLog("WARNING", "[DIAG] Blocked ProbeDNS while tunnel is active")
+		AppLog("WARNING", appTr("[DIAG] Blocked ProbeDNS while tunnel is active", "[DIAG] Проверка DNS недоступна при активном туннеле"))
 		return DNSProbeResult{
 			Target: "login.vk.ru",
 			GoDNS:  presetOrURL,
@@ -275,16 +296,16 @@ func (s *DiagnosticsService) ProbeDNS(presetOrURL string, fallback []string) DNS
 	}
 	if err != nil {
 		out.Error = err.Error()
-		AppLogf("WARNING", "[DIAG] ProbeDNS (%s) failed: %v", presetOrURL, err)
+		AppLog("WARNING", appTrf("[DIAG] ProbeDNS (%s) failed: %v", "[DIAG] Проверка DNS (%s) завершилась ошибкой: %v", presetOrURL, err))
 	} else {
-		AppLogf("INFO", "[DIAG] ProbeDNS (%s): %v in %dms", presetOrURL, addrs, ms)
+		AppLog("INFO", appTrf("[DIAG] ProbeDNS (%s): %v in %dms", "[DIAG] DNS (%s): %v за %d мс", presetOrURL, addrs, ms))
 	}
 	return out
 }
 
 func (s *DiagnosticsService) StartDiagnostics(profileID string) error {
 	if s.tunnelActive() {
-		AppLog("WARNING", "[DIAG] Blocked StartDiagnostics while tunnel is active")
+		AppLog("WARNING", appTr("[DIAG] Blocked StartDiagnostics while tunnel is active", "[DIAG] Диагностика недоступна при активном туннеле"))
 		return errDiagLockedWhileActive
 	}
 	if s.profiles == nil {
@@ -300,7 +321,7 @@ func (s *DiagnosticsService) StartDiagnostics(profileID string) error {
 	}
 	mode, obfs, noDTLS, _ := resolveEffectiveProfileConfig(st, p)
 	ep := resolveTargetEndpoints(st, p, mode, noDTLS)
-	AppLogf("INFO", "[DIAG] Starting deep diagnostics for %q (%s, listener=%s, source=%s)", p.Name, ep.PeerAddr, ep.Listener, ep.PortSource)
+	AppLog("INFO", appTrf("[DIAG] Starting deep diagnostics for %q (%s, listener=%s, source=%s)", "[DIAG] Запуск глубокой диагностики %q (%s, listener=%s, источник=%s)", p.Name, ep.PeerAddr, ep.Listener, ep.PortSource))
 
 	s.diagMu.Lock()
 	if s.diagActive && s.diagCancel != nil {
@@ -352,7 +373,7 @@ func (s *DiagnosticsService) StopDiagnostics() error {
 	cancel := s.diagCancel
 	s.diagMu.Unlock()
 	if cancel != nil {
-		AppLog("INFO", "[DIAG] Stopping active diagnostics run")
+		AppLog("INFO", appTr("[DIAG] Stopping active diagnostics run", "[DIAG] Остановка активной диагностики"))
 		cancel()
 	}
 	return nil
@@ -367,6 +388,6 @@ func (s *DiagnosticsService) TestBypassRules(rawRules string) BypassBuildResult 
 	defer cancel()
 	ClearBypassResolveCache()
 	res := BuildBypassCIDRs(ctx, rawRules, effectiveDNSFallback(st.DNSFallback))
-	AppLogf("INFO", "[DIAG] Tested split routing rules: resolved=%d, unresolved=%d", len(res.CIDRs), len(res.Unresolved))
+	AppLog("INFO", appTrf("[DIAG] Tested split routing rules: resolved=%d, unresolved=%d", "[DIAG] Проверка правил обхода: резолвлено=%d, не удалось=%d", len(res.CIDRs), len(res.Unresolved)))
 	return res
 }

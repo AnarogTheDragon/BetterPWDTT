@@ -44,6 +44,13 @@ const en = {
   // Connect page
   pingLatency: "Ping",
   pingFailed: "Ping failed",
+  updateSubsBtn: "Update Subscriptions",
+  updatingSubsBtn: "Updating...",
+  updateSubsTooltip:
+    "Fetch fresh servers, quotas, and expiration dates from all saved subscription links",
+  noSubscriptionsToast:
+    "No saved subscriptions found. Import a subscription link in Profiles first.",
+  subsUpdatedPrefix: "Subscriptions updated:",
   activeProfile: "Active Profile",
   noProfileSelected: "No profile selected",
   checkQuotaTooltip: "Check server quota and device binding",
@@ -488,6 +495,9 @@ const en = {
   autoConnectLabel: "Auto-connect active profile on launch",
   autoConnectHint:
     "Protected by startup crash-loop guard: automatically pauses if two consecutive startups terminate abnormally.",
+  connectTimeoutEnabledLabel: "Auto-disconnect on connect timeout (15s)",
+  connectTimeoutEnabledHint:
+    "Enabled by default. Automatically disconnects and reports an error if a connection stays stuck in 'Connecting' for more than 15 seconds without establishing a tunnel (for example, WireGuard + No-DTLS on an unsupported server).",
   verboseLogsLabel: "Debug mode (write RAM logs to disk on exit)",
   verboseLogsHint:
     "Off by default. Logs stay only in RAM while running. When ON, detailed logs are captured in RAM and written to a timestamped log file on exit; when OFF, nothing is written to disk (SSD-safe).",
@@ -572,6 +582,13 @@ const ru: Record<keyof typeof en, string> = {
 
   pingLatency: "Пинг",
   pingFailed: "Пинг не прошёл",
+  updateSubsBtn: "Обновить подписки",
+  updatingSubsBtn: "Обновление...",
+  updateSubsTooltip:
+    "Загрузить актуальные серверы, лимиты и сроки действия изо всех сохранённых подписок",
+  noSubscriptionsToast:
+    "Сохранённых подписок пока нет. Сначала добавьте ссылку подписки во вкладке «Профили».",
+  subsUpdatedPrefix: "Подписки обновлены:",
   activeProfile: "Активный профиль",
   noProfileSelected: "Профиль не выбран",
   checkQuotaTooltip: "Лимиты и привязка устройства на сервере",
@@ -1008,6 +1025,9 @@ const ru: Record<keyof typeof en, string> = {
   autoConnectLabel: "Автоподключение активного профиля при старте",
   autoConnectHint:
     "Защищено от цикла крашей: если два запуска подряд завершились аварийно, автоподключение отключится автоматически.",
+  connectTimeoutEnabledLabel: "Автоотключение при таймауте подключения (15 с)",
+  connectTimeoutEnabledHint:
+    "Включено по умолчанию. Автоматически отключается и показывает ошибку, если туннель зависает в состоянии «Подключение» дольше 15 секунд (например, при выборе WireGuard + No-DTLS на сервере без поддержки этого режима).",
   verboseLogsLabel: "Режим Debug (запись логов из ОЗУ на диск при выходе)",
   verboseLogsHint:
     "По умолчанию выключено. Логи всегда хранятся только в оперативной памяти (ОЗУ). Когда Debug включён, все события сохраняются в файл с датой и временем только при закрытии программы; когда выключен — на диск ничего не пишется (берегите SSD).",

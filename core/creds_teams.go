@@ -76,7 +76,10 @@ func fetchTeamsCredentials(ctx context.Context, _ string, streamID int) (TurnCre
 	defer teamsMu.Unlock()
 
 	if creds, ok := loadTeamsStored(cacheID, time.Now()); ok {
-		log.Printf("[STREAM %d] [VK Teams] Креды получены из кэша: TURN %s", streamID, strings.Join(creds.ServerAddrs, ", "))
+		log.Printf(tr(
+			"[STREAM %d] [VK Teams] Creds loaded from cache: TURN %s",
+			"[STREAM %d] [VK Teams] Креды получены из кэша: TURN %s",
+		), streamID, strings.Join(creds.ServerAddrs, ", "))
 		return creds, nil
 	}
 
@@ -89,18 +92,26 @@ func fetchTeamsCredentials(ctx context.Context, _ string, streamID int) (TurnCre
 		if err != nil {
 			return TurnCredentials{}, err
 		}
-		log.Printf("[STREAM %d] [VK Teams] Регистрирую гостя и создаю звонок (попытка %d/%d)...", streamID, attempt, teamsAttempts)
+		log.Printf(tr(
+			"[STREAM %d] [VK Teams] Registering guest and creating call (attempt %d/%d)...",
+			"[STREAM %d] [VK Teams] Регистрирую гостя и создаю звонок (попытка %d/%d)...",
+		), streamID, attempt, teamsAttempts)
 		creds, err := mintTeamsCredentials(ctx, post, time.Now)
 		teamsLastFetch = time.Now()
 		teamsRecent = append(teamsRecent, teamsLastFetch)
 		if err == nil {
-			log.Printf("[STREAM %d] [VK Teams] Креды получены: TURN %s, живут ещё %v",
-				streamID, strings.Join(creds.ServerAddrs, ", "), time.Until(creds.ExpiresAt).Truncate(time.Minute))
+			log.Printf(tr(
+				"[STREAM %d] [VK Teams] Creds received: TURN %s, valid for %v",
+				"[STREAM %d] [VK Teams] Креды получены: TURN %s, живут ещё %v",
+			), streamID, strings.Join(creds.ServerAddrs, ", "), time.Until(creds.ExpiresAt).Truncate(time.Minute))
 			saveTeamsStored(cacheID, creds)
 			return creds, nil
 		}
 		lastErr = err
-		log.Printf("[STREAM %d] [VK Teams] Не вышло: %v", streamID, err)
+		log.Printf(tr(
+			"[STREAM %d] [VK Teams] Failed: %v",
+			"[STREAM %d] [VK Teams] Не вышло: %v",
+		), streamID, err)
 		if ctx.Err() != nil {
 			break
 		}
@@ -116,7 +127,10 @@ func fetchTeamsCredentials(ctx context.Context, _ string, streamID int) (TurnCre
 // Вызывается под teamsMu.
 func teamsWait(ctx context.Context, attempt int) error {
 	if left := time.Until(teamsLockedUntil); left > 0 {
-		return fmt.Errorf("VK Teams: пауза после rate limit ещё %v", left.Truncate(time.Second))
+		return fmt.Errorf(tr(
+			"VK Teams: rate limit cooldown for %v",
+			"VK Teams: пауза после rate limit ещё %v",
+		), left.Truncate(time.Second))
 	}
 
 	recent := teamsRecent[:0]
@@ -127,7 +141,10 @@ func teamsWait(ctx context.Context, attempt int) error {
 	}
 	teamsRecent = recent
 	if len(teamsRecent) >= teamsBudget {
-		return fmt.Errorf("VK Teams: слишком много регистраций (%d за %v), жду", len(teamsRecent), teamsBudgetWindow)
+		return fmt.Errorf(tr(
+			"VK Teams: too many registrations (%d in %v), waiting",
+			"VK Teams: слишком много регистраций (%d за %v), жду",
+		), len(teamsRecent), teamsBudgetWindow)
 	}
 
 	wait := teamsMinInterval - time.Since(teamsLastFetch)
@@ -184,7 +201,10 @@ func newTeamsPost() (teamsPost, error) {
 		var out map[string]interface{}
 		if err := json.Unmarshal(raw, &out); err != nil {
 			VerboseErrorf("[HTTP/Teams] POST %s -> HTTP %d invalid JSON (%d bytes)", safeURLForLog(url), resp.StatusCode, len(raw))
-			return nil, "", fmt.Errorf("HTTP %d, ответ не JSON", resp.StatusCode)
+			return nil, "", fmt.Errorf(tr(
+				"HTTP %d, non-JSON response",
+				"HTTP %d, ответ не JSON",
+			), resp.StatusCode)
 		}
 		if resp.StatusCode >= 400 {
 			VerboseErrorf("[HTTP/Teams] POST %s -> HTTP %d (%d bytes)", safeURLForLog(url), resp.StatusCode, len(raw))
@@ -223,7 +243,10 @@ func mintTeamsCredentials(ctx context.Context, post teamsPost, now func() time.T
 		if v, ok := teamsFind(resp, key).(string); ok && v != "" {
 			return v, nil
 		}
-		return "", fmt.Errorf("VK Teams %s: в ответе нет %s (%s)", step, key, teamsErrorSummary(resp))
+		return "", fmt.Errorf(tr(
+			"VK Teams %s: missing %s in response (%s)",
+			"VK Teams %s: в ответе нет %s (%s)",
+		), step, key, teamsErrorSummary(resp))
 	}
 
 	// 1. Гость
@@ -320,7 +343,10 @@ func mintTeamsCredentials(ctx context.Context, post teamsPost, now func() time.T
 	}
 	turn, ok := teamsFind(resp, "turn_server").(map[string]interface{})
 	if !ok {
-		return TurnCredentials{}, fmt.Errorf("VK Teams startConversation: в ответе нет turn_server (%s)", teamsErrorSummary(resp))
+		return TurnCredentials{}, fmt.Errorf(tr(
+			"VK Teams startConversation: missing turn_server in response (%s)",
+			"VK Teams startConversation: в ответе нет turn_server (%s)",
+		), teamsErrorSummary(resp))
 	}
 	user, _ := turn["username"].(string)
 	pass, _ := turn["credential"].(string)
@@ -334,7 +360,10 @@ func mintTeamsCredentials(ctx context.Context, post teamsPost, now func() time.T
 	}
 	addresses := turnURLsToAddresses(urls)
 	if user == "" || pass == "" || len(addresses) == 0 {
-		return TurnCredentials{}, fmt.Errorf("VK Teams startConversation: неполный turn_server")
+		return TurnCredentials{}, fmt.Errorf("%s", tr(
+			"VK Teams startConversation: incomplete turn_server",
+			"VK Teams startConversation: неполный turn_server",
+		))
 	}
 
 	return TurnCredentials{
@@ -401,7 +430,7 @@ func teamsErrorSummary(resp map[string]interface{}) string {
 		}
 	}
 	if len(parts) == 0 {
-		return "без кода ошибки"
+		return tr("no error code", "без кода ошибки")
 	}
 	return strings.Join(parts, ", ")
 }

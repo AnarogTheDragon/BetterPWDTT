@@ -3,6 +3,7 @@ package core
 import (
 	"context"
 	"net"
+	"runtime"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -210,5 +211,95 @@ func TestTurnRelayRotationOnRetryOffset(t *testing.T) {
 	}
 	if t0.Addr == t1.Addr {
 		t.Fatalf("expected attempt increment to rotate relay, got same %s twice", t0.Addr)
+	}
+}
+
+func TestCoreLogLanguageSwitchAndClassify(t *testing.T) {
+	prevRU := IsLogLanguageRU()
+	defer func() {
+		if prevRU {
+			SetLogLanguage("ru")
+		} else {
+			SetLogLanguage("en")
+		}
+	}()
+
+	SetLogLanguage("en")
+	if IsLogLanguageRU() || tr("Hello", "Привет") != "Hello" {
+		t.Fatal("expected en language mode")
+	}
+	SetLogLanguage("de")
+	if IsLogLanguageRU() || tr("Hello", "Привет") != "Hello" {
+		t.Fatal("expected unrecognized language to fall back to English")
+	}
+	SetLogLanguage("RU")
+	if !IsLogLanguageRU() || tr("Hello", "Привет") != "Привет" {
+		t.Fatal("expected RU language mode")
+	}
+
+	if lvl := ClassifyLogLevel("[STATS] up=1.0MB down=2.0MB"); lvl != "INFO" {
+		t.Fatalf("expected INFO for [STATS], got %s", lvl)
+	}
+	if lvl := ClassifyLogLevel("TURN quota reached: timed out"); lvl != "WARNING" {
+		t.Fatalf("expected WARNING for timed out, got %s", lvl)
+	}
+	if lvl := ClassifyLogLevel("FATAL_AUTH: invalid password"); lvl != "ERROR" {
+		t.Fatalf("expected ERROR for FATAL_AUTH, got %s", lvl)
+	}
+}
+
+func TestRunPingWithDeviceNoGoroutineLeakOnCancel(t *testing.T) {
+	silentRelay, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 0})
+	if err != nil {
+		t.Fatalf("listen relay: %v", err)
+	}
+	defer silentRelay.Close()
+
+	silentServer, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 0})
+	if err != nil {
+		t.Fatalf("listen server: %v", err)
+	}
+	defer silentServer.Close()
+
+	wrapKey, err := deriveWrapKey("ping-secret")
+	if err != nil {
+		t.Fatalf("deriveWrapKey: %v", err)
+	}
+
+	// Warm up runtime baseline before measuring goroutine delta.
+	runtime.GC()
+	before := runtime.NumGoroutine()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 120*time.Millisecond)
+	defer cancel()
+
+	tp := &TurnParams{
+		Transport: "udp",
+		NoDTLS:    true,
+		RawMode:   true,
+		ObfsMode:  "audio",
+		WrapKey:   wrapKey,
+	}
+	creds := &Credentials{
+		User:     "u",
+		Pass:     "p",
+		TurnURLs: []string{"turn:" + silentRelay.LocalAddr().String() + "?transport=udp"},
+	}
+
+	_, pingErr := RunPingWithDevice(ctx, tp, silentServer.LocalAddr().(*net.UDPAddr), creds, "dev-test", "ping-secret")
+	if pingErr == nil {
+		t.Fatal("expected ping against silent relay to fail")
+	}
+
+	deadline := time.Now().Add(time.Second)
+	for time.Now().Before(deadline) {
+		runtime.Gosched()
+		if runtime.NumGoroutine() <= before {
+			return
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	if after := runtime.NumGoroutine(); after > before {
+		t.Fatalf("goroutine leak after RunPingWithDevice cancellation: before=%d after=%d", before, after)
 	}
 }

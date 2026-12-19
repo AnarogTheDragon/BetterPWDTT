@@ -50,17 +50,17 @@ func turnURLsToAddresses(urls []string) []string {
 func splitHostPortDefault(s, defPort string) (string, string, error) {
 	s = strings.TrimSpace(s)
 	if s == "" {
-		return "", "", fmt.Errorf("пустой адрес")
+		return "", "", fmt.Errorf("%s", tr("empty address", "пустой адрес"))
 	}
 	if host, port, err := net.SplitHostPort(s); err == nil {
 		if host == "" {
-			return "", "", fmt.Errorf("пустой хост в %q", s)
+			return "", "", fmt.Errorf(tr("empty host in %q", "пустой хост в %q"), s)
 		}
 		return host, port, nil
 	}
 	host := strings.TrimSuffix(strings.TrimPrefix(s, "["), "]")
 	if strings.ContainsAny(host, "[]") {
-		return "", "", fmt.Errorf("некорректный адрес %q", s)
+		return "", "", fmt.Errorf(tr("invalid address %q", "некорректный адрес %q"), s)
 	}
 	return host, defPort, nil
 }
@@ -90,7 +90,7 @@ type turnTarget struct {
 // порт из своего адреса важнее -port, а -port важнее порта VK.
 func selectTurnTarget(tp *TurnParams, entries []string, idx int) (turnTarget, error) {
 	if len(entries) == 0 {
-		return turnTarget{}, fmt.Errorf("нет TURN URL в учетных данных")
+		return turnTarget{}, fmt.Errorf("%s", tr("no TURN URL in credentials", "нет TURN URL в учетных данных"))
 	}
 	if idx < 0 {
 		idx = -idx
@@ -98,7 +98,7 @@ func selectTurnTarget(tp *TurnParams, entries []string, idx int) (turnTarget, er
 	entry := entries[idx%len(entries)]
 	host, port, err := splitHostPortDefault(entry, defaultTURNPort)
 	if err != nil {
-		return turnTarget{}, fmt.Errorf("разбор TURN URL %q: %w", entry, err)
+		return turnTarget{}, fmt.Errorf(tr("parse TURN URL %q: %w", "разбор TURN URL %q: %w"), entry, err)
 	}
 	if tp.Port != "" {
 		port = tp.Port
@@ -106,7 +106,7 @@ func selectTurnTarget(tp *TurnParams, entries []string, idx int) (turnTarget, er
 	if len(tp.Hosts) > 0 {
 		h, p, err := splitHostPortDefault(tp.Hosts[idx%len(tp.Hosts)], "")
 		if err != nil {
-			return turnTarget{}, fmt.Errorf("свой TURN-адрес: %w", err)
+			return turnTarget{}, fmt.Errorf(tr("custom TURN host: %w", "свой TURN-адрес: %w"), err)
 		}
 		host = h
 		if p != "" {
@@ -138,7 +138,7 @@ func dialTURNConn(ctx context.Context, t turnTarget) (net.PacketConn, io.Closer,
 		c, err := d.DialContext(ctx, "tcp", t.Addr)
 		if err != nil {
 			VerboseErrorf("[PORT/TURN] TCP dial %s failed: %v", t.Addr, err)
-			return nil, nil, fmt.Errorf("подключение TURN TCP: %w", err)
+			return nil, nil, fmt.Errorf(tr("TURN TCP connect: %w", "подключение TURN TCP: %w"), err)
 		}
 		DebugLogf("[PORT/TURN] TCP connected %s -> %s", c.LocalAddr(), c.RemoteAddr())
 		return turn.NewSTUNConn(c), c, nil
@@ -146,12 +146,12 @@ func dialTURNConn(ctx context.Context, t turnTarget) (net.PacketConn, io.Closer,
 	resolved, err := net.ResolveUDPAddr("udp", t.Addr)
 	if err != nil {
 		VerboseErrorf("[DNS/TURN] UDP resolve %s failed: %v", t.Addr, err)
-		return nil, nil, fmt.Errorf("резолв TURN: %w", err)
+		return nil, nil, fmt.Errorf(tr("resolve TURN host: %w", "резолв TURN: %w"), err)
 	}
 	c, err := net.DialUDP("udp", nil, resolved)
 	if err != nil {
 		VerboseErrorf("[PORT/TURN] UDP dial %s (%s) failed: %v", t.Addr, resolved, err)
-		return nil, nil, fmt.Errorf("подключение TURN UDP: %w", err)
+		return nil, nil, fmt.Errorf(tr("TURN UDP connect: %w", "подключение TURN UDP: %w"), err)
 	}
 	_ = c.SetReadBuffer(socketBufSize)
 	_ = c.SetWriteBuffer(socketBufSize)

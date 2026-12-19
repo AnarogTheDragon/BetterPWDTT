@@ -93,7 +93,10 @@ func writeTeamsStoreLocked(entries map[string]teamsStored) {
 		return os.Rename(tmp.Name(), teamsCacheFile)
 	}()
 	if err != nil {
-		log.Printf("[VK Teams] Кэш кредов не сохранён: %v", err)
+		log.Printf(tr(
+			"[VK Teams] Failed to save creds cache: %v",
+			"[VK Teams] Кэш кредов не сохранён: %v",
+		), err)
 	}
 }
 
@@ -108,7 +111,10 @@ func loadTeamsStored(cacheID int, now time.Time) (TurnCredentials, bool) {
 		return TurnCredentials{}, false
 	}
 	if e.Pending && !teamsOwnPending[key] {
-		log.Printf("[VK Teams] На сохранённых кредах в прошлый раз не поднялся ни один поток — беру новые")
+		log.Print(tr(
+			"[VK Teams] No streams came up on saved creds last time — requesting new ones",
+			"[VK Teams] На сохранённых кредах в прошлый раз не поднялся ни один поток — беру новые",
+		))
 		delete(entries, key)
 		writeTeamsStoreLocked(entries)
 		return TurnCredentials{}, false

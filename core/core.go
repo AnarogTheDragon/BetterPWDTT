@@ -242,9 +242,9 @@ func (c *Core) Start() (<-chan Event, error) {
 		return nil, fmt.Errorf("resolve peer %q: %w", c.cfg.PeerAddr, err)
 	}
 	if peer.String() != c.cfg.PeerAddr {
-		log.Printf("[КЛИЕНТ] Резолв сервера: %s → %s", c.cfg.PeerAddr, peer.String())
+		log.Printf(tr("[CLIENT] Server resolved: %s -> %s", "[КЛИЕНТ] Резолв сервера: %s → %s"), c.cfg.PeerAddr, peer.String())
 	} else {
-		log.Printf("[КЛИЕНТ] Адрес сервера: %s", peer.String())
+		log.Printf(tr("[CLIENT] Server endpoint: %s", "[КЛИЕНТ] Адрес сервера: %s"), peer.String())
 	}
 
 	wrapKey, err := deriveWrapKey(c.cfg.Password)
@@ -261,14 +261,14 @@ func (c *Core) Start() (<-chan Event, error) {
 			VerboseErrorf("[PORT] local UDP listen %s failed: %v", c.cfg.LocalListen, err)
 			return nil, fmt.Errorf("local UDP listen %s: %w", c.cfg.LocalListen, err)
 		}
-		log.Printf("[КЛИЕНТ] Локальный WireGuard UDP порт: %s", localConn.LocalAddr())
+		log.Printf(tr("[CLIENT] Local WireGuard UDP port: %s", "[КЛИЕНТ] Локальный WireGuard UDP порт: %s"), localConn.LocalAddr())
 		if uc, ok := localConn.(*net.UDPConn); ok {
 			_ = uc.SetReadBuffer(socketBufSize)
 			_ = uc.SetWriteBuffer(socketBufSize)
 		}
 		c.localConn = localConn
 	} else {
-		log.Printf("[КЛИЕНТ] Режим Raw-IP: ожидание RAWCONF и Wintun моста")
+		log.Print(tr("[CLIENT] Raw-IP mode: waiting for RAWCONF and Wintun bridge", "[КЛИЕНТ] Режим Raw-IP: ожидание RAWCONF и Wintun моста"))
 	}
 
 	c.ctx, c.cancel = context.WithCancel(context.Background())
@@ -374,7 +374,8 @@ func (c *Core) Start() (<-chan Event, error) {
 	}
 
 	c.emit(Event{Type: EventState, Status: "connecting"})
-	log.Printf("[КЛИЕНТ] Старт: режим=%s, auth=%s, потоков=%d (группа %d), transport=%s, obfs=%s, noDTLS=%v",
+	log.Printf(tr("[CLIENT] Start: mode=%s, auth=%s, workers=%d (group %d), transport=%s, obfs=%s, noDTLS=%v",
+		"[КЛИЕНТ] Старт: режим=%s, auth=%s, потоков=%d (группа %d), transport=%s, obfs=%s, noDTLS=%v"),
 		mode, activeVkAuth, workers, groupSize, strings.ToUpper(tp.Transport), tp.ObfsMode, tp.NoDTLS)
 
 	c.wg.Add(1)
@@ -448,7 +449,7 @@ func (c *Core) runMain(
 			}
 			turnIPs := c.snapshotTurnIPs()
 			if strings.HasPrefix(rawConf, "RAWCONF:") {
-				log.Printf("[КЛИЕНТ] Получен RAWCONF (%d TURN IP для исключений), поднимаем Wintun Raw-IP", len(turnIPs))
+				log.Printf(tr("[CLIENT] Received RAWCONF (%d TURN IP(s) for bypass); starting Wintun Raw-IP", "[КЛИЕНТ] Получен RAWCONF (%d TURN IP для исключений), поднимаем Wintun Raw-IP"), len(turnIPs))
 				c.emit(Event{
 					Type:    EventEvent,
 					Name:    "raw_config",
@@ -459,10 +460,10 @@ func (c *Core) runMain(
 			}
 			finalConf := patchMTU(rawConf)
 			if c.cfg.Mode == "socks" {
-				log.Printf("[КЛИЕНТ] Получен WireGuard конфиг → запускаем userspace netstack + SOCKS5 (%s)", c.cfg.SocksAddr)
+				log.Printf(tr("[CLIENT] Received WireGuard config -> starting userspace netstack + SOCKS5 (%s)", "[КЛИЕНТ] Получен WireGuard конфиг → запускаем userspace netstack + SOCKS5 (%s)"), c.cfg.SocksAddr)
 				dev, tnet, err := startUserspaceWireGuard(finalConf, c.cfg.TunnelDNS)
 				if err != nil {
-					log.Printf("[КЛИЕНТ] Ошибка запуска SOCKS5 WireGuard: %v", err)
+					log.Printf(tr("[CLIENT] Failed to start SOCKS5 WireGuard: %v", "[КЛИЕНТ] Ошибка запуска SOCKS5 WireGuard: %v"), err)
 					c.emit(Event{Type: EventError, Message: fmt.Sprintf("SOCKS WireGuard failed: %v", err)})
 					c.cancel()
 					return
@@ -476,12 +477,12 @@ func (c *Core) runMain(
 				err = runSocks5Server(c.ctx, c.cfg.SocksAddr, tnet, c.cfg.SocksAuth, c.cfg.SocksUser, c.cfg.SocksPass)
 				dev.Close()
 				if err != nil {
-					log.Printf("[КЛИЕНТ] Ошибка SOCKS5 сервера: %v", err)
+					log.Printf(tr("[CLIENT] SOCKS5 server error: %v", "[КЛИЕНТ] Ошибка SOCKS5 сервера: %v"), err)
 					c.emit(Event{Type: EventError, Message: fmt.Sprintf("SOCKS5 server failed: %v", err)})
 				}
 				return
 			}
-			log.Printf("[КЛИЕНТ] Получен WireGuard конфиг (%d TURN IP для исключений) → поднимаем Windows Wintun", len(turnIPs))
+			log.Printf(tr("[CLIENT] Received WireGuard config (%d TURN IP(s) for bypass) -> starting Windows Wintun", "[КЛИЕНТ] Получен WireGuard конфиг (%d TURN IP для исключений) → поднимаем Windows Wintun"), len(turnIPs))
 			c.emit(Event{
 				Type:    EventEvent,
 				Name:    "wg_config",
@@ -539,7 +540,7 @@ func (c *Core) runMain(
 	wg.Wait()
 	close(configCh)
 	<-configDone
-	log.Println("[КЛИЕНТ] Все воркеры завершены")
+	log.Println(tr("[CLIENT] All workers finished", "[КЛИЕНТ] Все воркеры завершены"))
 }
 
 // AttachRawIO attaches the Windows Wintun RawPacketIO once the TUN interface is up.
@@ -639,11 +640,13 @@ func ClassifyLogLevel(msg string) string {
 		return "ERROR"
 	case strings.Contains(low, "[warning]") || strings.Contains(low, "[warn]") || strings.HasPrefix(low, "warn:"):
 		return "WARNING"
-	case strings.Contains(low, "fatal") || strings.Contains(low, "ошибка") || strings.Contains(low, "error") || strings.Contains(low, "denied"):
+	case strings.Contains(low, "fatal") || strings.Contains(low, "ошибка") || strings.Contains(low, "error") || strings.Contains(low, "denied") || strings.Contains(low, "failed"):
 		return "ERROR"
 	case strings.Contains(low, "warn") || strings.Contains(low, "не удалось") || strings.Contains(low, "retry") ||
-		strings.Contains(low, "квота") || strings.Contains(low, "молчит") || strings.Contains(low, "переподключ") ||
-		strings.Contains(low, "предупрежден"):
+		strings.Contains(low, "квота") || strings.Contains(low, "quota") || strings.Contains(low, "молчит") ||
+		strings.Contains(low, "silent") || strings.Contains(low, "переподключ") || strings.Contains(low, "reconnect") ||
+		strings.Contains(low, "предупрежден") || strings.Contains(low, "timed out") || strings.Contains(low, "timeout") ||
+		strings.Contains(low, "unreachable") || strings.Contains(low, "не отвечает"):
 		return "WARNING"
 	default:
 		return "INFO"
@@ -651,6 +654,8 @@ func ClassifyLogLevel(msg string) string {
 }
 
 // ─── Standalone Operations: Ping, Hash Check, Diagnostics, DNS ───
+
+var pingSetupMu sync.Mutex
 
 // PingConfig configures a standalone TURN->server latency test.
 type PingConfig struct {
@@ -662,6 +667,9 @@ type PingConfig struct {
 	TurnPort       string
 	ObfsMode       string
 	NoDTLS         bool
+	RawMode        bool
+	DeviceID       string
+	StreamID       int
 	VkAuthMode     string
 	VkAnonPath     string
 	GoDNS          string
@@ -671,8 +679,9 @@ type PingConfig struct {
 	ProfileDir     string
 }
 
-// Ping runs a standalone TURN + DTLS latency test against the server.
+// Ping runs a standalone TURN + RTP-obfs + (DTLS or Direct/Raw) latency test against the server.
 func Ping(ctx context.Context, cfg PingConfig) (int64, error) {
+	pingSetupMu.Lock()
 	if cfg.ProfileDir != "" {
 		SetCaptchaProfileDir(cfg.ProfileDir)
 	}
@@ -685,6 +694,7 @@ func Ping(ctx context.Context, cfg PingConfig) (int64, error) {
 	if authMode == vkAuthModeTeams && cfg.TeamsCachePath != "" {
 		setTeamsCacheFile(cfg.TeamsCachePath)
 	}
+	pingSetupMu.Unlock()
 
 	peer, err := net.ResolveUDPAddr("udp", cfg.PeerAddr)
 	if err != nil {
@@ -703,29 +713,50 @@ func Ping(ctx context.Context, cfg PingConfig) (int64, error) {
 		return 0, errors.New("no VK hashes available")
 	}
 
+	streamID := cfg.StreamID
+	if streamID <= 0 {
+		streamID = 999
+	}
+
 	tp := &TurnParams{
 		Hosts:     cfg.TurnHosts,
 		Port:      cfg.TurnPort,
 		Hashes:    hashes,
 		WrapKey:   wrapKey,
 		ObfsMode:  normalizeObfsMode(cfg.ObfsMode),
-		NoDTLS:    cfg.NoDTLS,
+		NoDTLS:    cfg.NoDTLS || cfg.RawMode,
+		RawMode:   cfg.RawMode,
 		Transport: normalizeTurnTransport(cfg.TurnTransport),
 	}
 
 	var lastErr error
 	for _, hash := range hashes {
-		u, p, urls, credErr := GetCreds(ctx, hash, 999)
-		if credErr != nil {
-			lastErr = credErr
-			continue
+		for credTry := 0; credTry < 2; credTry++ {
+			if ctx.Err() != nil {
+				return 0, ctx.Err()
+			}
+			u, p, urls, credErr := GetCreds(ctx, hash, streamID)
+			if credErr != nil {
+				lastErr = credErr
+				break
+			}
+			creds := &Credentials{User: u, Pass: p, TurnURLs: urls, CacheStreamID: streamID}
+			rtt, pingErr := RunPingWithDevice(ctx, tp, peer, creds, cfg.DeviceID, cfg.Password)
+			if pingErr == nil {
+				return rtt, nil
+			}
+			lastErr = pingErr
+			if strings.Contains(pingErr.Error(), "FATAL_AUTH") {
+				return 0, pingErr
+			}
+			// Cached TURN credentials failed across all relays -> invalidate and mint once cleanly.
+			if credTry == 0 {
+				getStreamCache(streamID).invalidate(streamID)
+				if authMode == vkAuthModeTeams {
+					dropTeamsStored(getCacheID(streamID))
+				}
+			}
 		}
-		creds := &Credentials{User: u, Pass: p, TurnURLs: urls, CacheStreamID: 999}
-		rtt, pingErr := RunPing(ctx, tp, peer, creds)
-		if pingErr == nil {
-			return rtt, nil
-		}
-		lastErr = pingErr
 	}
 	if lastErr == nil {
 		lastErr = errors.New("ping failed")
@@ -892,7 +923,7 @@ func RunDiagnostics(ctx context.Context, cfg DiagRunConfig, onEvent func(DiagEve
 			Ev:    "verdict",
 			Code:  "config",
 			Sev:   "error",
-			Title: "Некорректный адрес сервера",
+			Title: tr("Invalid server address", "Некорректный адрес сервера"),
 			Text:  err.Error(),
 		}
 		if onEvent != nil {
@@ -906,7 +937,7 @@ func RunDiagnostics(ctx context.Context, cfg DiagRunConfig, onEvent func(DiagEve
 			Ev:    "verdict",
 			Code:  "config",
 			Sev:   "error",
-			Title: "Не указан пароль профиля",
+			Title: tr("Missing profile password", "Не указан пароль профиля"),
 			Text:  err.Error(),
 		}
 		if onEvent != nil {
@@ -924,8 +955,8 @@ func RunDiagnostics(ctx context.Context, cfg DiagRunConfig, onEvent func(DiagEve
 			Ev:    "verdict",
 			Code:  "config",
 			Sev:   "error",
-			Title: "Нет VK-хешей",
-			Text:  "Укажите хеш звонка или включите режим VK Teams.",
+			Title: tr("Missing VK hashes", "Нет VK-хешей"),
+			Text:  tr("Provide a call link/hash or enable VK Teams mode.", "Укажите хеш звонка или включите режим VK Teams."),
 		}
 		if onEvent != nil {
 			onEvent(v)

@@ -84,6 +84,14 @@ export function QueueDeepLink(raw: string): $CancellablePromise<void> {
     return $Call.ByID(2790722297, raw);
 }
 
+/**
+ * RefreshAllSubscriptions refreshes every saved subscription URL sequentially, returning aggregate
+ * added/updated counts and continuing cleanly even if an individual feed fails.
+ */
+export function RefreshAllSubscriptions(): $CancellablePromise<$models.ImportResult> {
+    return $Call.ByID(211049380);
+}
+
 export function RefreshSubscription(subID: string): $CancellablePromise<$models.ImportResult> {
     return $Call.ByID(2621430914, subID);
 }

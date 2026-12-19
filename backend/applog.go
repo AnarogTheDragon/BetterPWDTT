@@ -35,6 +35,20 @@ func AppLogf(level, format string, args ...any) {
 	AppLog(level, fmt.Sprintf(format, args...))
 }
 
+func appTr(en, ru string) string {
+	if core.IsLogLanguageRU() {
+		return ru
+	}
+	return en
+}
+
+func appTrf(enFmt, ruFmt string, args ...any) string {
+	if core.IsLogLanguageRU() {
+		return fmt.Sprintf(ruFmt, args...)
+	}
+	return fmt.Sprintf(enFmt, args...)
+}
+
 var explicitAppLogPrefixes = []string{
 	"[APP]",
 	"[TRAY]",
@@ -123,6 +137,7 @@ func summarizeSettingsDiff(prev, next Settings) string {
 	addBool("startMinimized", prev.StartMinimized, next.StartMinimized)
 	addBool("autoStart", prev.AutoStart, next.AutoStart)
 	addBool("autoConnect", prev.AutoConnect, next.AutoConnect)
+	addBool("connectTimeoutEnabled", prev.ConnectTimeoutEnabled, next.ConnectTimeoutEnabled)
 	addBool("debugMode", prev.VerboseLogs, next.VerboseLogs)
 	addBool("logsAutoScroll", prev.LogsAutoScroll, next.LogsAutoScroll)
 	addStr("activeProfileId", prev.ActiveProfileID, next.ActiveProfileID)

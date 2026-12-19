@@ -9,8 +9,11 @@ import (
 	"strings"
 )
 
-//go:embed deploy.sh
-var deployScript []byte
+//go:embed deploy_en.sh
+var deployScriptEN []byte
+
+//go:embed deploy_ru.sh
+var deployScriptRU []byte
 
 //go:embed wdtt-server-linux-amd64.gz
 var serverLinuxAMD64GZ []byte
@@ -18,9 +21,18 @@ var serverLinuxAMD64GZ []byte
 //go:embed wdtt-server-linux-arm64.gz
 var serverLinuxARM64GZ []byte
 
-// DeployScript returns the embedded qWDTT-compatible VPS deploy script.
+// DeployScriptForLanguage returns the embedded qWDTT-compatible VPS deploy script matching
+// the configured UI/program language ("ru" -> Russian, everything else -> English fallback).
+func DeployScriptForLanguage(lang string) []byte {
+	if strings.EqualFold(strings.TrimSpace(lang), "ru") {
+		return append([]byte(nil), deployScriptRU...)
+	}
+	return append([]byte(nil), deployScriptEN...)
+}
+
+// DeployScript returns the default (English) embedded qWDTT-compatible VPS deploy script.
 func DeployScript() []byte {
-	return append([]byte(nil), deployScript...)
+	return DeployScriptForLanguage("en")
 }
 
 // ServerBinaryForArch decompresses the embedded Linux wdtt-server binary matching `uname -m`.

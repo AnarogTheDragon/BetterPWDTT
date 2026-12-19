@@ -69,9 +69,10 @@ type Settings struct {
 	SocksPass      string `json:"socksPass"`
 	SetSystemProxy bool   `json:"setSystemProxy"`
 
-	DiagAuto          bool `json:"diagAuto"`
-	DefaultDirectPort int  `json:"defaultDirectPort"`
-	DefaultRawPort    int  `json:"defaultRawPort"`
+	DiagAuto              bool `json:"diagAuto"`
+	ConnectTimeoutEnabled bool `json:"connectTimeoutEnabled"`
+	DefaultDirectPort     int  `json:"defaultDirectPort"`
+	DefaultRawPort        int  `json:"defaultRawPort"`
 
 	// Split tunneling: IP / CIDR / wildcard / domain-resolved routing ONLY (no .exe filter).
 	BypassMode  string `json:"bypassMode"`  // "all" | "exclude" | "whitelist"
@@ -149,10 +150,11 @@ func DefaultSettings() Settings {
 		Language:           "en",
 		MinimizeToTray:     true,
 		StartMinimized:     false,
-		AutoStart:          false,
-		AutoConnect:        false,
-		VerboseLogs:        false,
-		LogsAutoScroll:     true,
+		AutoStart:             false,
+		AutoConnect:           false,
+		ConnectTimeoutEnabled: true,
+		VerboseLogs:           false,
+		LogsAutoScroll:        true,
 		Mode:               "vpn",
 		NoDTLS:             false,
 		ObfsMode:           "audio",
@@ -674,6 +676,9 @@ func strictDecodeSettingsBytes(raw []byte) (Settings, error) {
 		if _, hasAutoScroll := rawKeys["logsAutoScroll"]; !hasAutoScroll {
 			disk.LogsAutoScroll = true
 		}
+		if _, hasConnectTimeout := rawKeys["connectTimeoutEnabled"]; !hasConnectTimeout {
+			disk.ConnectTimeoutEnabled = true
+		}
 	}
 	if encPass := disk.SocksPass; encPass != "" {
 		plain, err := UnprotectString(encPass)
@@ -807,8 +812,8 @@ func (s *SettingsService) ensureLoadedLocked() {
 	if s.recoveryWarning != "" {
 		AppLogf("WARNING", "[SETTINGS] %s", s.recoveryWarning)
 	} else {
-		AppLogf("INFO", "[SETTINGS] Loaded settings (lang=%s, debug=%v, mode=%s, vkAuth=%s, goDns=%s)",
-			s.settings.Language, s.settings.VerboseLogs, s.settings.Mode, s.settings.VkAuthMode, s.settings.GoDNS)
+		AppLog("INFO", appTrf("[SETTINGS] Loaded settings (lang=%s, debug=%v, mode=%s, vkAuth=%s, goDns=%s, connectTimeout=%v)", "[SETTINGS] Загружены настройки (lang=%s, debug=%v, mode=%s, vkAuth=%s, goDns=%s, таймаутПодкл=%v)",
+			s.settings.Language, s.settings.VerboseLogs, s.settings.Mode, s.settings.VkAuthMode, s.settings.GoDNS, s.settings.ConnectTimeoutEnabled))
 	}
 }
 
@@ -880,11 +885,11 @@ func (s *SettingsService) GetSettings() Settings {
 
 func (s *SettingsService) SaveSettings(next Settings) (Settings, error) {
 	if s.tunnelActive() {
-		AppLog("WARNING", "[SETTINGS] Blocked settings update while tunnel is active")
+		AppLog("WARNING", appTr("[SETTINGS] Blocked settings update while tunnel is active", "[SETTINGS] Изменение настроек заблокировано при активном туннеле"))
 		return s.GetSettings(), errSettingsLockedWhileActive
 	}
 	if err := ValidateSettings(next); err != nil {
-		AppLogf("ERROR", "[SETTINGS] Rejected invalid settings update: %v", err)
+		AppLog("ERROR", appTrf("[SETTINGS] Rejected invalid settings update: %v", "[SETTINGS] Отклонены некорректные настройки: %v", err))
 		return s.GetSettings(), err
 	}
 	next.SchemaVersion = settingsSchemaVersion
@@ -898,7 +903,7 @@ func (s *SettingsService) SaveSettings(next Settings) (Settings, error) {
 	prevBypass := s.settings.BypassRules
 	if normalized.AutoStart != s.settings.AutoStart {
 		if err := SetAutoStart(normalized.AutoStart); err != nil {
-			AppLogf("ERROR", "[SETTINGS] Failed updating Windows Auto-Start (%v): %v", normalized.AutoStart, err)
+			AppLog("ERROR", appTrf("[SETTINGS] Failed updating Windows Auto-Start (%v): %v", "[SETTINGS] Ошибка настройки автозапуска Windows (%v): %v", normalized.AutoStart, err))
 			return s.settings, err
 		}
 	}
@@ -908,11 +913,11 @@ func (s *SettingsService) SaveSettings(next Settings) (Settings, error) {
 		ClearBypassResolveCache()
 	}
 	if err := s.persistLocked(); err != nil {
-		AppLogf("ERROR", "[SETTINGS] Failed persisting settings: %v", err)
+		AppLog("ERROR", appTrf("[SETTINGS] Failed persisting settings: %v", "[SETTINGS] Не удалось сохранить настройки: %v", err))
 		return s.settings, err
 	}
 	if diff := summarizeSettingsDiff(prev, normalized); diff != "" {
-		AppLogf("INFO", "[SETTINGS] Updated: %s", diff)
+		AppLog("INFO", appTrf("[SETTINGS] Updated: %s", "[SETTINGS] Обновлены настройки: %s", diff))
 	}
 	emitEvent("settings:changed", s.settings)
 	return s.settings, nil
@@ -921,7 +926,7 @@ func (s *SettingsService) SaveSettings(next Settings) (Settings, error) {
 // ResetSettings restores safe factory defaults (English UI, safe ports, autoConnect off).
 func (s *SettingsService) ResetSettings() (Settings, error) {
 	if s.tunnelActive() {
-		AppLog("WARNING", "[SETTINGS] Blocked settings reset while tunnel is active")
+		AppLog("WARNING", appTr("[SETTINGS] Blocked settings reset while tunnel is active", "[SETTINGS] Сброс настроек заблокирован при активном туннеле"))
 		return s.GetSettings(), errSettingsLockedWhileActive
 	}
 	s.mu.Lock()
@@ -935,10 +940,10 @@ func (s *SettingsService) ResetSettings() (Settings, error) {
 	core.SetVerboseLogging(s.settings.VerboseLogs)
 	ClearBypassResolveCache()
 	if err := s.persistLocked(); err != nil {
-		AppLogf("ERROR", "[SETTINGS] ResetSettings persist failed: %v", err)
+		AppLog("ERROR", appTrf("[SETTINGS] ResetSettings persist failed: %v", "[SETTINGS] Не удалось сохранить сброшенные настройки: %v", err))
 		return s.settings, err
 	}
-	AppLog("INFO", "[SETTINGS] Restored factory default settings")
+	AppLog("INFO", appTr("[SETTINGS] Restored factory default settings", "[SETTINGS] Восстановлены настройки по умолчанию"))
 	emitEvent("settings:changed", s.settings)
 	return s.settings, nil
 }
@@ -946,7 +951,7 @@ func (s *SettingsService) ResetSettings() (Settings, error) {
 // SetLogPreferences updates Debug mode (VerboseLogs) and LogsAutoScroll atomically without overwriting draft settings.
 func (s *SettingsService) SetLogPreferences(verboseLogs, logsAutoScroll bool) (Settings, error) {
 	if s.tunnelActive() {
-		AppLog("WARNING", "[SETTINGS] Blocked log preferences update while tunnel is active")
+		AppLog("WARNING", appTr("[SETTINGS] Blocked log preferences update while tunnel is active", "[SETTINGS] Изменение параметров логирования заблокировано при активном туннеле"))
 		return s.GetSettings(), errSettingsLockedWhileActive
 	}
 	s.mu.Lock()
@@ -958,11 +963,11 @@ func (s *SettingsService) SetLogPreferences(verboseLogs, logsAutoScroll bool) (S
 	s.settings.LogsAutoScroll = logsAutoScroll
 	core.SetVerboseLogging(verboseLogs)
 	if err := s.persistLocked(); err != nil {
-		AppLogf("ERROR", "[SETTINGS] Failed updating log preferences: %v", err)
+		AppLog("ERROR", appTrf("[SETTINGS] Failed updating log preferences: %v", "[SETTINGS] Не удалось обновить параметры логирования: %v", err))
 		return s.settings, err
 	}
 	if prevDebug != verboseLogs || prevScroll != logsAutoScroll {
-		AppLogf("INFO", "[SETTINGS] Log preferences updated: debug=%v (was %v), autoScroll=%v (was %v)", verboseLogs, prevDebug, logsAutoScroll, prevScroll)
+		AppLog("INFO", appTrf("[SETTINGS] Log preferences updated: debug=%v (was %v), autoScroll=%v (was %v)", "[SETTINGS] Параметры логирования обновлены: debug=%v (было %v), автопрокрутка=%v (было %v)", verboseLogs, prevDebug, logsAutoScroll, prevScroll))
 	}
 	emitEvent("settings:changed", s.settings)
 	return s.settings, nil
@@ -971,7 +976,7 @@ func (s *SettingsService) SetLogPreferences(verboseLogs, logsAutoScroll bool) (S
 // SetActiveSelection updates activeProfileId / activeGroupId directly without disturbing other settings.
 func (s *SettingsService) SetActiveSelection(profileID, groupID string) error {
 	if s.tunnelActive() {
-		AppLog("WARNING", "[SETTINGS] Blocked active profile switch while tunnel is active")
+		AppLog("WARNING", appTr("[SETTINGS] Blocked active profile switch while tunnel is active", "[SETTINGS] Переключение активного профиля заблокировано при активном туннеле"))
 		return errSettingsLockedWhileActive
 	}
 	s.mu.Lock()
@@ -1009,27 +1014,27 @@ func (s *SettingsService) apiBase() string {
 
 func (s *SettingsService) RegisterURIHandlers() error {
 	if err := RegisterURIHandlers(); err != nil {
-		AppLogf("ERROR", "[SETTINGS] RegisterURIHandlers failed: %v", err)
+		AppLog("ERROR", appTrf("[SETTINGS] RegisterURIHandlers failed: %v", "[SETTINGS] Не удалось зарегистрировать URI-обработчики: %v", err))
 		return err
 	}
-	AppLog("INFO", "[SETTINGS] Registered qwdtt:// and wdtt:// URI protocol handlers")
+	AppLog("INFO", appTr("[SETTINGS] Registered qwdtt:// and wdtt:// URI protocol handlers", "[SETTINGS] Зарегистрированы URI-обработчики qwdtt:// и wdtt://"))
 	return nil
 }
 
 func (s *SettingsService) SetAutoStart(enabled bool) error {
 	if s.tunnelActive() {
-		AppLog("WARNING", "[SETTINGS] Blocked autostart update while tunnel is active")
+		AppLog("WARNING", appTr("[SETTINGS] Blocked autostart update while tunnel is active", "[SETTINGS] Изменение автозапуска заблокировано при активном туннеле"))
 		return errSettingsLockedWhileActive
 	}
 	if err := SetAutoStart(enabled); err != nil {
-		AppLogf("ERROR", "[SETTINGS] SetAutoStart(%v) failed: %v", enabled, err)
+		AppLog("ERROR", appTrf("[SETTINGS] SetAutoStart(%v) failed: %v", "[SETTINGS] Ошибка настройки автозапуска (%v): %v", enabled, err))
 		return err
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.ensureLoadedLocked()
 	s.settings.AutoStart = enabled
-	AppLogf("INFO", "[SETTINGS] Windows Auto-Start updated: enabled=%v", enabled)
+	AppLog("INFO", appTrf("[SETTINGS] Windows Auto-Start updated: enabled=%v", "[SETTINGS] Автозапуск Windows обновлён: enabled=%v", enabled))
 	return s.persistLocked()
 }
 
@@ -1040,7 +1045,7 @@ func (s *SettingsService) CheckForUpdates() UpdateCheckResult {
 	s.ensureLoadedLocked()
 	enabled := s.settings.UpdateCheckEnabled
 	s.mu.Unlock()
-	AppLogf("INFO", "[SETTINGS] Checking GitHub releases for %s (current=v%s)", UpdateGitHubRepo, AppVersion)
+	AppLog("INFO", appTrf("[SETTINGS] Checking GitHub releases for %s (current=v%s)", "[SETTINGS] Проверка обновлений на GitHub для %s (текущая=v%s)", UpdateGitHubRepo, AppVersion))
 
 	now := time.Now().Unix()
 	res := UpdateCheckResult{
@@ -1094,7 +1099,7 @@ func (s *SettingsService) CheckForUpdates() UpdateCheckResult {
 	s.settings.LastUpdateCheckAt = now
 	_ = s.persistLocked()
 	s.mu.Unlock()
-	AppLogf("INFO", "[SETTINGS] GitHub release check complete: current=v%s latest=v%s updateAvailable=%v", AppVersion, res.LatestVersion, res.Available)
+	AppLog("INFO", appTrf("[SETTINGS] GitHub release check complete: current=v%s latest=v%s updateAvailable=%v", "[SETTINGS] Проверка обновлений на GitHub завершена: текущая=v%s последняя=v%s доступно=%v", AppVersion, res.LatestVersion, res.Available))
 
 	return res
 }
@@ -1105,7 +1110,7 @@ func (s *SettingsService) CheckForUpdatesIfEnabled() UpdateCheckResult {
 	s.ensureLoadedLocked()
 	enabled := s.settings.UpdateCheckEnabled
 	s.mu.Unlock()
-	AppLogf("INFO", "[SETTINGS] Checking GitHub releases for %s (current=v%s)", UpdateGitHubRepo, AppVersion)
+	AppLog("INFO", appTrf("[SETTINGS] Auto-checking GitHub releases for %s (current=v%s, enabled=%v)", "[SETTINGS] Автопроверка обновлений на GitHub для %s (текущая=v%s, включена=%v)", UpdateGitHubRepo, AppVersion, enabled))
 	if !enabled {
 		return UpdateCheckResult{
 			Enabled:        false,
@@ -1127,7 +1132,7 @@ func (s *SettingsService) OpenGitHubPage(targetURL string) error {
 		fallback = UpdateGitHubReleasesURL
 	}
 	dest := sanitizeOfficialGitHubURL(trimmed, fallback)
-	AppLogf("INFO", "[SETTINGS] Opening GitHub URL: %s", dest)
+	AppLog("INFO", appTrf("[SETTINGS] Opening GitHub URL: %s", "[SETTINGS] Открытие страницы GitHub: %s", dest))
 	if a := getApp(); a != nil && a.Browser != nil {
 		if err := a.Browser.OpenURL(dest); err == nil {
 			return nil
@@ -1201,10 +1206,10 @@ func (s *SettingsService) SaveBugReport(recentLogs []string) (string, error) {
 	report := s.GenerateBugReport(recentLogs)
 	out := filepath.Join(logsDir, fmt.Sprintf("bugreport-%s.txt", time.Now().Format("02-01-2006_15-04-05")))
 	if err := AtomicWrite(out, []byte(report), 0o600); err != nil {
-		AppLogf("ERROR", "[SETTINGS] Failed saving bug report: %v", err)
+		AppLog("ERROR", appTrf("[SETTINGS] Failed saving bug report: %v", "[SETTINGS] Не удалось сохранить отчёт об ошибке: %v", err))
 		return "", err
 	}
-	AppLogf("INFO", "[SETTINGS] Saved redacted bug report to %s", out)
+	AppLog("INFO", appTrf("[SETTINGS] Saved redacted bug report to %s", "[SETTINGS] Обезличенный отчёт сохранён в %s", out))
 	return out, nil
 }
 
@@ -1213,7 +1218,7 @@ func (s *SettingsService) OpenConfigFolder() error {
 	if err != nil {
 		dir = ConfigDir()
 	}
-	AppLogf("INFO", "[SETTINGS] Opening config directory: %s", dir)
+	AppLog("INFO", appTrf("[SETTINGS] Opening config directory: %s", "[SETTINGS] Открытие папки конфигурации: %s", dir))
 	return exec.Command("explorer.exe", dir).Start()
 }
 
@@ -1222,7 +1227,7 @@ func (s *SettingsService) OpenLogsFolder() error {
 	if err != nil {
 		return err
 	}
-	AppLogf("INFO", "[SETTINGS] Opening logs folder: %s", dir)
+	AppLog("INFO", appTrf("[SETTINGS] Opening logs folder: %s", "[SETTINGS] Открытие папки логов: %s", dir))
 	return exec.Command("explorer.exe", dir).Start()
 }
 

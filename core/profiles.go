@@ -97,7 +97,10 @@ func rotateCaptchaProfile() (*SavedProfile, error) {
 	if err := os.WriteFile(resolveProfilePath(captchaBrowserFpFile), []byte(fp), 0644); err != nil {
 		return nil, err
 	}
-	log.Printf("[КАПЧА] Новый профиль капчи (отпечаток %s…)", fp[:8])
+	log.Printf(tr(
+		"[CAPTCHA] New captcha profile (fingerprint %s…)",
+		"[КАПЧА] Новый профиль капчи (отпечаток %s…)",
+	), fp[:8])
 	return sp, nil
 }
 

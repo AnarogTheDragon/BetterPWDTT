@@ -217,7 +217,7 @@ func (m *WindowsTunManager) ApplyWG(conf string, turnIPs, bypassCIDRs []string, 
 	}
 
 	guid, _ := windows.GUIDFromString(wintunStaticGUID)
-	logf(fmt.Sprintf("Создание Wintun адаптера %q (MTU %d)...", wintunAdapterName, mtuVal))
+	logf(appTrf("Creating Wintun adapter %q (MTU %d)...", "Создание Wintun адаптера %q (MTU %d)...", wintunAdapterName, mtuVal))
 	tunDev, err := tun.CreateTUNWithRequestedGUID(wintunAdapterName, &guid, mtuVal)
 	if err != nil {
 		return fmt.Errorf("create Wintun TUN: %w", err)
@@ -250,7 +250,7 @@ func (m *WindowsTunManager) ApplyWG(conf string, turnIPs, bypassCIDRs []string, 
 		m.teardownLocked()
 		return err
 	}
-	logf("WireGuard туннель поднят")
+	logf(appTr("WireGuard tunnel is up", "WireGuard туннель поднят"))
 	return nil
 }
 
@@ -277,7 +277,7 @@ func (m *WindowsTunManager) ApplyRaw(rawConf string, turnIPs, bypassCIDRs []stri
 	}
 
 	guid, _ := windows.GUIDFromString(wintunStaticGUID)
-	logf(fmt.Sprintf("Создание Raw Wintun адаптера %q (%s, MTU %d)...", wintunAdapterName, ipAddr, mtuVal))
+	logf(appTrf("Creating Raw Wintun adapter %q (%s, MTU %d)...", "Создание Raw Wintun адаптера %q (%s, MTU %d)...", wintunAdapterName, ipAddr, mtuVal))
 	tunDev, err := tun.CreateTUNWithRequestedGUID(wintunAdapterName, &guid, mtuVal)
 	if err != nil {
 		return nil, fmt.Errorf("create Wintun TUN: %w", err)
@@ -291,7 +291,7 @@ func (m *WindowsTunManager) ApplyRaw(rawConf string, turnIPs, bypassCIDRs []stri
 
 	bridge := newWintunRawBridge(tunDev)
 	m.activeRaw = bridge
-	logf(fmt.Sprintf("Raw-IP туннель активен (IP %s)", ipAddr))
+	logf(appTrf("Raw-IP tunnel is active (IP %s)", "Raw-IP туннель активен (IP %s)", ipAddr))
 	return bridge, nil
 }
 
@@ -311,10 +311,10 @@ func (m *WindowsTunManager) configureInterfaceAndRoutesLocked(
 	gw, _ := DiscoverWindowsDNSAndGateway()
 	m.physGW = gw
 	if gw != "" {
-		logf(fmt.Sprintf("Физический шлюз: %s", gw))
+		logf(appTrf("Physical gateway: %s", "Физический шлюз: %s", gw))
 	}
 
-	logf(fmt.Sprintf("[TUN] Настройка интерфейса %q: IP=%s/%s MTU=%d metric=5", wintunAdapterName, host, mask, mtuVal))
+	logf(appTrf("[TUN] Configuring interface %q: IP=%s/%s MTU=%d metric=5", "[TUN] Настройка интерфейса %q: IP=%s/%s MTU=%d metric=5", wintunAdapterName, host, mask, mtuVal))
 	if out, err := runHiddenCmd("netsh", "interface", "ip", "set", "address",
 		"name="+wintunAdapterName, "source=static", host, mask, "store=active"); err != nil {
 		return fmt.Errorf("set interface IP: %w (%s)", err, out)
@@ -327,7 +327,7 @@ func (m *WindowsTunManager) configureInterfaceAndRoutesLocked(
 	// Apply DNS servers on Wintun adapter (user customDns overrides server-pushed DNS)
 	dnsList := resolveTunnelDNSList(dnsCSV, customDNS)
 	if len(dnsList) > 0 {
-		logf(fmt.Sprintf("DNS туннеля: %s", strings.Join(dnsList, ", ")))
+		logf(appTrf("Tunnel DNS: %s", "DNS туннеля: %s", strings.Join(dnsList, ", ")))
 		_, _ = runHiddenCmd("netsh", "interface", "ip", "set", "dnsservers",
 			"name="+wintunAdapterName, "source=static", "address="+dnsList[0], "register=none", "validate=no")
 		for i := 1; i < len(dnsList); i++ {
@@ -369,7 +369,7 @@ func (m *WindowsTunManager) configureInterfaceAndRoutesLocked(
 	}
 	m.activeExcludeCIDRs = excludes
 	if gw != "" {
-		logf(fmt.Sprintf("[TUN] Исключения (bypass) через шлюз %s: добавлено %d маршрут(ов)", gw, len(excludes)))
+		logf(appTrf("[TUN] Bypass exclusions via gateway %s: added %d route(s)", "[TUN] Исключения (bypass) через шлюз %s: добавлено %d маршрут(ов)", gw, len(excludes)))
 	}
 
 	// Install tunnel routes (split default 0.0.0.0/1 + 128.0.0.0/1, or whitelist-only CIDRs)
@@ -396,7 +396,7 @@ func (m *WindowsTunManager) configureInterfaceAndRoutesLocked(
 	}
 	m.activeTunnelCIDRs = appliedTunnel
 	m.saveRoutesStateLocked()
-	logf(fmt.Sprintf("[TUN] Маршруты туннеля (%s): %s", wintunAdapterName, strings.Join(appliedTunnel, ", ")))
+	logf(appTrf("[TUN] Tunnel routes (%s): %s", "[TUN] Маршруты туннеля (%s): %s", wintunAdapterName, strings.Join(appliedTunnel, ", ")))
 	return nil
 }
 
@@ -508,7 +508,7 @@ func CleanupStaleRoutes(logf func(string)) {
 			_, _ = runHiddenCmdQuiet("netsh", "interface", "ip", "delete", "route", cidr, st.Iface)
 		}
 		if logf != nil {
-			logf("Очищены незакрытые маршруты прошлой сессии")
+			logf(appTr("Cleaned up leftover routes from previous session", "Очищены незакрытые маршруты прошлой сессии"))
 		}
 	}
 	_ = os.Remove(routesStatePath())

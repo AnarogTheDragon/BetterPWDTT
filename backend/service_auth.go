@@ -89,6 +89,7 @@ func (s *AuthService) loadMarker() {
 		s.loggedIn = m.LoggedIn
 		s.lastLoginAt = m.LastLoginAt
 		s.mu.Unlock()
+		AppLog("INFO", appTrf("[AUTH] Loaded VK login marker (loggedIn=%v)", "[AUTH] Загружен маркер входа VK (loggedIn=%v)", m.LoggedIn))
 	}
 }
 
@@ -106,6 +107,7 @@ func (s *AuthService) saveMarker(loggedIn bool) {
 		"lastLoginAt": now,
 	})
 	_ = AtomicWrite(vkLoginMarkerPath(), data, 0o600)
+	AppLog("INFO", appTrf("[AUTH] Saved VK login marker (loggedIn=%v)", "[AUTH] Сохранён маркер входа VK (loggedIn=%v)", loggedIn))
 	emitEvent("vk:auth_state", s.GetVKAuthState())
 }
 
@@ -180,7 +182,7 @@ func (s *AuthService) OpenVKLogin() error {
 	if a == nil {
 		return errors.New("application runtime not ready")
 	}
-	AppLog("INFO", "[AUTH] Opening VK Account sign-in window")
+	AppLog("INFO", appTr("[AUTH] Opening VK Account sign-in window", "[AUTH] Открытие окна входа в аккаунт VK"))
 
 	s.mu.Lock()
 	if s.loginWindow != nil {
@@ -238,7 +240,7 @@ func (s *AuthService) ClearVKSessionData() error {
 	s.saveMarker(false)
 	wvDir := filepath.Join(ConfigDir(), "webview2")
 	_ = os.RemoveAll(filepath.Join(wvDir, "EBWebView", "Default", "Network", "Cookies"))
-	AppLog("INFO", "[AUTH] Cleared VK session cookies and login state")
+	AppLog("INFO", appTr("[AUTH] Cleared VK session cookies and login state", "[AUTH] Очищены cookie сессии VK и статус входа"))
 	return nil
 }
 
