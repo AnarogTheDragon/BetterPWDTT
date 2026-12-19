@@ -59,24 +59,20 @@ Desktop **BetterPWDTT** and Android **qWDTT** clients are fully protocol-compati
 
 ## 2. For End Users (Requirements, Setup & Troubleshooting)
 
-End users running prebuilt releases (`BetterPWDTT.exe`) **do not** need Go, Node.js, Wails, compilers, or VPS tools installed.
-
 ### Windows System Requirements (`BetterPWDTT.exe`)
 
-| Component | Requirement / Details |
+| Component | Requirement |
 | :--- | :--- |
-| **Operating System** | **Windows 10 (64-bit / `x64`)** or **Windows 11 (64-bit / `x64`)**.<br>**Minimum Windows 10 version:** **Version 1709+** (**Version 1809 / LTSC 2019** or **21H2 / 22H2** recommended for out-of-the-box WebView2 compatibility). Older Windows 7/8/8.1 releases are not supported. |
-| **CPU Architecture** | **64-bit `x86-64` (`amd64`)** processor. |
-| **Memory (RAM)** | **~150–400 MB RAM** while running (Edge WebView2 renderer + Go/WireGuard workers).<br>Minimum system RAM: **2 GB** (**4 GB+** recommended). |
-| **Disk Space** | **~35 MB** for portable `BetterPWDTT.exe`, plus **~50–250 MB** under `%APPDATA%\BetterPWDTT` for config, WebView2 browser profile/cookies, and optional exit debug log dumps. |
-| **Privileges** | **Administrator privileges (`UAC` elevation)** — required for creating the Wintun virtual network adapter and configuring Windows IP routes (`requireAdministrator` manifest embedded). |
-| **WebView2 Runtime** | **Microsoft Edge WebView2 Evergreen Runtime** required for the desktop UI.<br>• Pre-installed on Windows 11 and most updated Windows 10 machines.<br>• On stripped, LTSC, or un-updated Windows 10 builds where WebView2 is absent, download and install Microsoft's official WebView2 Runtime (~100–150 MB). |
-| **Visual C++ Redistributable** | **Not required.** `BetterPWDTT.exe` is compiled as a standalone static `CGO_ENABLED=0` Go executable with no `VCRUNTIME`/`MSVCP` DLL dependencies; WebView2 relies only on standard Windows 10/11 system components bundled with Windows / WebView2 itself. |
-| **Wintun / WireGuard Drivers** | **No separate installation needed.** `wintun.dll` is embedded inside `BetterPWDTT.exe` and managed automatically. |
-| **Graphics / ANGLE / Drivers** | Edge WebView2 uses Chromium's bundled **ANGLE** layer internally (Direct3D 11 by default) with automatic **WARP / SwiftShader software fallback** on VMs, RDP sessions, or systems without 3D GPU acceleration. No manual ANGLE, Vulkan, or DirectX SDK installation is required beyond a standard Windows display adapter. |
+| **Operating System** | **Windows 10 (64-bit / `x64`, Version 1709+; Version 1809 / LTSC 2019+ or 21H2 / 22H2 recommended)** or **Windows 11 (64-bit / `x64`)**. |
+| **Processor** | 64-bit `x86-64` (`amd64`). |
+| **Memory (RAM)** | **~150–400 MB RAM** while running.<br>Minimum system RAM: **2 GB** (**4 GB+** recommended). |
+| **Disk Space** | **~35 MB** for `BetterPWDTT.exe`, plus **~50–250 MB** under `%APPDATA%\BetterPWDTT` for config, WebView2 profile data, and optional Debug log files. |
+| **Privileges** | **Administrator (`UAC` elevation)** — required for creating the Wintun virtual adapter and managing Windows routes (`requireAdministrator`). |
+| **WebView2 Runtime** | [**Microsoft Edge WebView2 Runtime**](https://developer.microsoft.com/en-us/microsoft-edge/webview2/) — pre-installed on Windows 11 and most updated Windows 10 systems.<br>If missing on stripped, LTSC, or older Windows 10 builds, download and install the **Evergreen Runtime** from Microsoft's WebView2 download page. |
+| **Display / Graphics** | Standard Windows display adapter (WebView2 uses Direct3D 11 via Chromium ANGLE with automatic WARP/SwiftShader software fallback in VMs or RDP sessions). |
 
 > **Optional Headless CLI (`cmd_betterpwdtt.exe` or `BetterPWDTT.exe --cmd`):**
-> Pure console SOCKS5 proxy (`127.0.0.1:1080` default). When using `cmd_betterpwdtt.exe` for SOCKS5-only testing or automation, **neither Edge WebView2 nor Wintun/Administrator drivers** are used. Run `cmd_betterpwdtt.exe --cmd-help` for flags (`--profile`, `--server`, `--listen`, `--no-dtls`, `--debug`, `--duration`, etc.).
+> Console SOCKS5 proxy mode (`127.0.0.1:1080` default) for testing and scripting. Run `cmd_betterpwdtt.exe --cmd-help` to see all options (`--profile`, `--server`, `--listen`, `--no-dtls`, `--debug`, `--duration`, etc.).
 
 ### Quick Start for Users
 1. Download **`BetterPWDTT.exe`** from [**GitHub Releases**](https://github.com/AnarogTheDragon/BetterPWDTT/releases).
@@ -105,7 +101,7 @@ End users running prebuilt releases (`BetterPWDTT.exe`) **do not** need Go, Node
 
 ## 3. Server Deployment (`wdtt-server` & VPS Setup)
 
-You do **not** need external `qWDTT` repositories or GitHub connectivity on either the Windows client or target Linux VPS to deploy servers: `BetterPWDTT.exe` embeds both compressed Linux `wdtt-server` binaries (`linux/amd64`, `linux/arm64`) and bilingual setup scripts ([`deploy_en.sh`](deploy/deploy_en.sh) / [`deploy_ru.sh`](deploy/deploy_ru.sh)).
+BetterPWDTT embeds prebuilt Linux `wdtt-server` binaries (`linux/amd64`, `linux/arm64`) and bilingual setup scripts ([`deploy_en.sh`](deploy/deploy_en.sh) / [`deploy_ru.sh`](deploy/deploy_ru.sh)), enabling direct SSH/SFTP VPS deployment from the app without external dependencies.
 
 ### VPS Requirements
 - **Supported Linux Distributions (`systemd` + `iptables` + kernel TUN `/dev/net/tun`):**
@@ -141,13 +137,11 @@ You do **not** need external `qWDTT` repositories or GitHub connectivity on eith
 
 ## 4. For Developers & Contributors
 
-These tools are **only required if you want to modify source code, run tests, or compile BetterPWDTT yourself**.
-
 ### Build & Development Prerequisites
-- **Windows 10 / 11 (`x64`)** (for building/testing the Windows desktop client and Wintun backend; `server/` tests run on any OS)
-- **Go 1.26+**
-- **Node.js 20+** & **npm**
-- **Wails CLI v3.1.0:**
+- **Windows 10 / 11 (`x64`)** (for building the Windows desktop client; `server/` tests run on any OS)
+- [**Go 1.26+**](https://go.dev/dl/)
+- [**Node.js 20+ & npm**](https://nodejs.org/en/download)
+- [**Wails CLI v3.1.0**](https://github.com/wailsapp/wails/releases):
   ```powershell
   go install github.com/wailsapp/wails/v3/cmd/wails3@v3.1.0
   ```
