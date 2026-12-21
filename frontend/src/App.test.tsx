@@ -1256,7 +1256,7 @@ describe("App English default, explanations & settings validation", () => {
     const refreshAllSpy = vi.spyOn(api.profiles, "RefreshAllSubscriptions").mockImplementation(
       () =>
         Object.assign(
-          Promise.resolve({ added: 1, updated: 2, groupId: "sub-1", profiles: [subProfile], error: "" }),
+          Promise.resolve({ added: 1, updated: 2, removed: 0, groupId: "sub-1", profiles: [subProfile], error: "" }),
           { cancel: () => {}, cancelOn: () => {} },
         ) as unknown as ReturnType<typeof api.profiles.RefreshAllSubscriptions>,
     );
@@ -1301,6 +1301,17 @@ describe("App English default, explanations & settings validation", () => {
       expect(refreshAllSpy).toHaveBeenCalledTimes(1);
       expect(refreshProfilesFn).toHaveBeenCalledTimes(1);
       expect(toastFn).toHaveBeenCalledWith("Subscriptions updated: +1 / 2");
+    });
+    refreshAllSpy.mockImplementationOnce(
+      () =>
+        Object.assign(
+          Promise.resolve({ added: 2, updated: 1, removed: 3, groupId: "sub-1", profiles: [subProfile], error: "" }),
+          { cancel: () => {}, cancelOn: () => {} },
+        ) as unknown as ReturnType<typeof api.profiles.RefreshAllSubscriptions>,
+    );
+    fireEvent.click(screen.getByRole("button", { name: /Update Subscriptions/i }));
+    await waitFor(() => {
+      expect(toastFn).toHaveBeenCalledWith("Subscriptions updated: +2 / 1 / -3");
     });
     refreshAllSpy.mockRestore();
   });

@@ -186,11 +186,12 @@ export function ConnectPage({
       const res = await api.profiles.RefreshAllSubscriptions();
       const added = res?.added ?? 0;
       const updated = res?.updated ?? 0;
+      const removed = res?.removed ?? 0;
       const count = res?.profiles?.length ?? 0;
       if (added === 0 && updated === 0 && count === 0) {
         onToast(t("noSubscriptionsToast"));
       } else {
-        onToast(`${t("subsUpdatedPrefix")} +${added} / ${updated}`);
+        onToast(`${t("subsUpdatedPrefix")} +${added} / ${updated}${removed ? ` / -${removed}` : ""}`);
       }
     } catch (err) {
       onToast(err instanceof Error ? err.message : String(err));

@@ -65,6 +65,7 @@ type ProfileGroup struct {
 type Subscription struct {
 	ID                  string `json:"id"`
 	Name                string `json:"name"`
+	CustomName          bool   `json:"customName,omitempty"`
 	URL                 string `json:"url"`
 	GroupID             string `json:"groupId"`
 	UpdatedAt           int64  `json:"updatedAt"`
@@ -83,6 +84,7 @@ type ImportResult struct {
 	Profiles []Profile `json:"profiles"`
 	Added    int       `json:"added"`
 	Updated  int       `json:"updated"`
+	Removed  int       `json:"removed"`
 	GroupID  string    `json:"groupId"`
 	Error    string    `json:"error,omitempty"`
 }
@@ -889,69 +891,214 @@ func (s *ProfilesService) ParseAndImportURI(raw string, groupID string) (ImportR
 	return res, nil
 }
 
+func mergeProfileWithPrev(item, prev Profile, groupID, subID string) Profile {
+	item.ID = prev.ID
+	item.CreatedAt = prev.CreatedAt
+	// Preserve user-customized ports/overrides when subscription payload omits them.
+	if item.RawPort == 0 {
+		item.RawPort = prev.RawPort
+	}
+	if item.DirectPort == 0 {
+		item.DirectPort = prev.DirectPort
+	}
+	if item.AdminPort <= 0 {
+		item.AdminPort = prev.AdminPort
+	}
+	if item.AdminPin == "" {
+		item.AdminPin = prev.AdminPin
+	}
+	if item.ModeOverride == "" {
+		item.ModeOverride = prev.ModeOverride
+	}
+	if item.ObfsOverride == "" {
+		item.ObfsOverride = prev.ObfsOverride
+	}
+	if item.NoDTLSOverride == "" {
+		item.NoDTLSOverride = prev.NoDTLSOverride
+	}
+	item = normalizeProfile(item)
+	if subID != "" {
+		item.SubscriptionID = subID
+	} else if prev.SubscriptionID != "" {
+		item.SubscriptionID = prev.SubscriptionID
+	}
+	if groupID != "" {
+		item.GroupID = groupID
+	} else if prev.GroupID != "" {
+		item.GroupID = prev.GroupID
+	}
+	return item
+}
+
 func (s *ProfilesService) upsertImportedProfiles(parsed []Profile, groupID, subID string) ImportResult {
 	s.mu.Lock()
 	s.ensureLoadedLocked()
 	var res ImportResult
 	res.GroupID = groupID
-	for _, item := range parsed {
-		item.SubscriptionID = subID
-		if groupID != "" {
-			item.GroupID = groupID
+	if len(parsed) == 0 {
+		s.mu.Unlock()
+		return res
+	}
+
+	if subID != "" {
+		sort.SliceStable(s.state.Profiles, func(i, j int) bool {
+			return s.state.Profiles[i].SortOrder < s.state.Profiles[j].SortOrder
+		})
+		isOwnedBySub := func(cur Profile) bool {
+			if cur.SubscriptionID == subID {
+				return true
+			}
+			// Include legacy/untagged entries stored directly inside this subscription's dedicated group.
+			if cur.SubscriptionID == "" && groupID != "" && groupID != "default" && cur.GroupID == groupID {
+				return true
+			}
+			return false
 		}
-		matched := -1
-		for i := range s.state.Profiles {
-			cur := s.state.Profiles[i]
-			if cur.ServerAddr == item.ServerAddr && cur.Password == item.Password && (subID == "" || cur.SubscriptionID == subID) {
-				matched = i
-				break
+
+		matchedIdx := make([]int, len(parsed))
+		for i := range matchedIdx {
+			matchedIdx[i] = -1
+		}
+		usedExisting := make(map[int]bool)
+
+		// Pass 1: exact (ServerAddr, Password) match so multiple accounts on one host keep their IDs.
+		for k, item := range parsed {
+			for i := range s.state.Profiles {
+				if usedExisting[i] {
+					continue
+				}
+				cur := s.state.Profiles[i]
+				if isOwnedBySub(cur) && cur.ServerAddr == item.ServerAddr && cur.Password == item.Password {
+					matchedIdx[k] = i
+					usedExisting[i] = true
+					break
+				}
 			}
 		}
-		if matched >= 0 {
-			prev := s.state.Profiles[matched]
-			item.ID = prev.ID
-			item.SortOrder = prev.SortOrder
-			item.CreatedAt = prev.CreatedAt
-			// Preserve user-customized ports/overrides when subscription payload omits them.
-			if item.RawPort == 0 {
-				item.RawPort = prev.RawPort
+		// Pass 2: fallback (ServerAddr) match within the same subscription to handle rotated passwords/configs.
+		for k, item := range parsed {
+			if matchedIdx[k] >= 0 {
+				continue
 			}
-			if item.DirectPort == 0 {
-				item.DirectPort = prev.DirectPort
+			for i := range s.state.Profiles {
+				if usedExisting[i] {
+					continue
+				}
+				cur := s.state.Profiles[i]
+				if isOwnedBySub(cur) && cur.ServerAddr == item.ServerAddr {
+					matchedIdx[k] = i
+					usedExisting[i] = true
+					break
+				}
 			}
-			if item.AdminPort <= 0 {
-				item.AdminPort = prev.AdminPort
+		}
+
+		syncedSubProfiles := make([]Profile, 0, len(parsed))
+		for k, item := range parsed {
+			var next Profile
+			if matchedIdx[k] >= 0 {
+				next = mergeProfileWithPrev(item, s.state.Profiles[matchedIdx[k]], groupID, subID)
+				res.Updated++
+			} else {
+				next = normalizeProfile(item)
+				next.SubscriptionID = subID
+				if groupID != "" {
+					next.GroupID = groupID
+				}
+				res.Added++
 			}
-			if item.AdminPin == "" {
-				item.AdminPin = prev.AdminPin
+			syncedSubProfiles = append(syncedSubProfiles, next)
+			res.Profiles = append(res.Profiles, next)
+		}
+
+		nextAll := make([]Profile, 0, len(s.state.Profiles)+len(syncedSubProfiles))
+		insertPos := -1
+		for i, cur := range s.state.Profiles {
+			if isOwnedBySub(cur) {
+				if insertPos == -1 {
+					insertPos = len(nextAll)
+				}
+				if !usedExisting[i] {
+					res.Removed++
+				}
+				continue
 			}
-			if item.ModeOverride == "" {
-				item.ModeOverride = prev.ModeOverride
-			}
-			if item.ObfsOverride == "" {
-				item.ObfsOverride = prev.ObfsOverride
-			}
-			if item.NoDTLSOverride == "" {
-				item.NoDTLSOverride = prev.NoDTLSOverride
-			}
-			s.state.Profiles[matched] = item
-			res.Updated++
+			nextAll = append(nextAll, cur)
+		}
+		if insertPos < 0 || insertPos >= len(nextAll) {
+			nextAll = append(nextAll, syncedSubProfiles...)
 		} else {
-			item = normalizeProfile(item)
-			item.SubscriptionID = subID
+			tail := append([]Profile(nil), nextAll[insertPos:]...)
+			nextAll = append(nextAll[:insertPos], syncedSubProfiles...)
+			nextAll = append(nextAll, tail...)
+		}
+		for i := range nextAll {
+			nextAll[i].SortOrder = i
+		}
+		s.state.Profiles = nextAll
+	} else {
+		for _, item := range parsed {
+			item.SubscriptionID = ""
 			if groupID != "" {
 				item.GroupID = groupID
 			}
-			item.SortOrder = len(s.state.Profiles)
-			s.state.Profiles = append(s.state.Profiles, item)
-			res.Added++
+			matched := -1
+			for i := range s.state.Profiles {
+				cur := s.state.Profiles[i]
+				if cur.ServerAddr == item.ServerAddr && cur.Password == item.Password {
+					matched = i
+					break
+				}
+			}
+			if matched >= 0 {
+				item = mergeProfileWithPrev(item, s.state.Profiles[matched], groupID, "")
+				item.SortOrder = s.state.Profiles[matched].SortOrder
+				s.state.Profiles[matched] = item
+				res.Updated++
+			} else {
+				item = normalizeProfile(item)
+				item.SubscriptionID = ""
+				if groupID != "" {
+					item.GroupID = groupID
+				}
+				item.SortOrder = len(s.state.Profiles)
+				s.state.Profiles = append(s.state.Profiles, item)
+				res.Added++
+			}
+			res.Profiles = append(res.Profiles, item)
 		}
-		res.Profiles = append(res.Profiles, item)
 	}
+
+	remainingProfiles := append([]Profile(nil), s.state.Profiles...)
 	_ = s.persistLocked()
 	s.mu.Unlock()
-	if s.settings != nil && s.settings.GetSettings().ActiveProfileID == "" && len(res.Profiles) > 0 {
-		_ = s.settings.SetActiveSelection(res.Profiles[0].ID, res.Profiles[0].GroupID)
+
+	if s.settings != nil {
+		curActiveID := s.settings.GetSettings().ActiveProfileID
+		activeExists := false
+		if curActiveID != "" {
+			for _, p := range remainingProfiles {
+				if p.ID == curActiveID {
+					activeExists = true
+					break
+				}
+			}
+		}
+		if curActiveID == "" || !activeExists {
+			if len(res.Profiles) > 0 {
+				if err := s.settings.SetActiveSelection(res.Profiles[0].ID, res.Profiles[0].GroupID); err != nil && !activeExists && curActiveID != "" {
+					AppLog("WARNING", appTrf(
+						"[SUBSCRIPTION] Active profile was removed by subscription refresh, keeping active selection unchanged while tunnel is active (%v)",
+						"[SUBSCRIPTION] Активный профиль был удалён обновлением подписки, текущий выбор оставлен без изменений во время работы туннеля (%v)",
+						err,
+					))
+				}
+			} else if len(remainingProfiles) > 0 {
+				_ = s.settings.SetActiveSelection(remainingProfiles[0].ID, remainingProfiles[0].GroupID)
+			} else if !activeExists && curActiveID != "" {
+				_ = s.settings.SetActiveSelection("", "")
+			}
+		}
 	}
 	emitEvent("profiles:changed", s.ListProfiles())
 	return res
@@ -1103,20 +1250,13 @@ func (s *ProfilesService) ImportSubscription(subURL string, groupName string) (I
 		totalBytes = int64(math.Round(jsonMeta.TrafficLimitMb * 1024 * 1024))
 	}
 
-	resolvedName := strings.TrimSpace(groupName)
-	if resolvedName == "" {
-		switch {
-		case strings.TrimSpace(jsonMeta.SubscriptionName) != "":
-			resolvedName = strings.TrimSpace(jsonMeta.SubscriptionName)
-		case strings.TrimSpace(jsonMeta.Title) != "":
-			resolvedName = strings.TrimSpace(jsonMeta.Title)
-		case headerTitle != "":
-			resolvedName = headerTitle
-		case urlHost != "":
-			resolvedName = urlHost
-		default:
-			resolvedName = "Subscription"
-		}
+	customNameArg := strings.TrimSpace(groupName)
+	feedTitle := strings.TrimSpace(jsonMeta.SubscriptionName)
+	if feedTitle == "" {
+		feedTitle = strings.TrimSpace(jsonMeta.Title)
+	}
+	if feedTitle == "" {
+		feedTitle = headerTitle
 	}
 
 	parsed, err := ParseImportPayload(string(bodyBytes), groupID)
@@ -1127,20 +1267,48 @@ func (s *ProfilesService) ImportSubscription(subURL string, groupName string) (I
 	s.mu.Lock()
 	s.ensureLoadedLocked()
 	// Check if subscription already exists by URL
+	prevSubName := ""
+	prevCustomName := false
 	for _, existing := range s.state.Subscriptions {
 		if existing.URL == subURL {
 			subID = existing.ID
 			groupID = existing.GroupID
+			prevSubName = existing.Name
+			prevCustomName = existing.CustomName
 			break
+		}
+	}
+	resolvedName := customNameArg
+	isCustomName := customNameArg != ""
+	if resolvedName == "" {
+		isCustomName = prevCustomName && prevSubName != "" && feedTitle == ""
+		switch {
+		case feedTitle != "":
+			resolvedName = feedTitle
+		case prevSubName != "":
+			resolvedName = prevSubName
+		case urlHost != "":
+			resolvedName = urlHost
+		default:
+			resolvedName = "Subscription"
+		}
+	}
+	if groupID == "" {
+		for _, g := range s.state.Groups {
+			if g.SubscriptionURL == subURL && g.ID != "" && g.ID != "default" {
+				groupID = g.ID
+				break
+			}
 		}
 	}
 	groupExists := false
 	for i := range s.state.Groups {
 		if s.state.Groups[i].ID == groupID {
 			groupExists = true
-			if s.state.Groups[i].Name == "" || s.state.Groups[i].Name == urlHost {
+			if resolvedName != "" && (s.state.Groups[i].Name == "" || s.state.Groups[i].Name == urlHost || (prevSubName != "" && s.state.Groups[i].Name == prevSubName)) {
 				s.state.Groups[i].Name = resolvedName
 			}
+			s.state.Groups[i].SubscriptionURL = subURL
 			break
 		}
 	}
@@ -1156,6 +1324,7 @@ func (s *ProfilesService) ImportSubscription(subURL string, groupName string) (I
 	subRecord := Subscription{
 		ID:                  subID,
 		Name:                resolvedName,
+		CustomName:          isCustomName,
 		URL:                 subURL,
 		GroupID:             groupID,
 		UpdatedAt:           time.Now().Unix(),
@@ -1182,7 +1351,7 @@ func (s *ProfilesService) ImportSubscription(subURL string, groupName string) (I
 	s.mu.Unlock()
 
 	res := s.upsertImportedProfiles(parsed, groupID, subID)
-	AppLog("INFO", appTrf("[SUBSCRIPTION] Updated %q (%s): added=%d updated=%d profiles=%d", "[SUBSCRIPTION] Обновлена %q (%s): добавлено=%d обновлено=%d всего=%d", resolvedName, urlHost, res.Added, res.Updated, len(res.Profiles)))
+	AppLog("INFO", appTrf("[SUBSCRIPTION] Updated %q (%s): added=%d updated=%d removed=%d profiles=%d", "[SUBSCRIPTION] Обновлена %q (%s): добавлено=%d обновлено=%d удалено=%d всего=%d", resolvedName, urlHost, res.Added, res.Updated, res.Removed, len(res.Profiles)))
 	emitEvent("groups:changed", s.ListGroups())
 	return res, nil
 }
@@ -1205,9 +1374,12 @@ func (s *ProfilesService) RefreshSubscription(subID string) (ImportResult, error
 		return ImportResult{}, errors.New("subscription not found")
 	}
 	AppLog("INFO", appTrf("[SUBSCRIPTION] Refresh triggered for %q (id=%s)", "[SUBSCRIPTION] Обновление подписки %q (id=%s)", target.Name, subID))
-	nameArg := target.Name
-	if u, err := url.Parse(target.URL); err == nil && (nameArg == u.Host || nameArg == "Подписка" || nameArg == "Subscription") {
-		nameArg = ""
+	nameArg := ""
+	if target.CustomName {
+		nameArg = strings.TrimSpace(target.Name)
+		if u, err := url.Parse(target.URL); err == nil && (nameArg == u.Host || nameArg == "Подписка" || nameArg == "Subscription") {
+			nameArg = ""
+		}
 	}
 	return s.ImportSubscription(target.URL, nameArg)
 }
@@ -1232,15 +1404,16 @@ func (s *ProfilesService) RefreshAllSubscriptions() (ImportResult, error) {
 		}
 		total.Added += res.Added
 		total.Updated += res.Updated
+		total.Removed += res.Removed
 		if total.GroupID == "" {
 			total.GroupID = res.GroupID
 		}
 		total.Profiles = append(total.Profiles, res.Profiles...)
 	}
 	AppLog("INFO", appTrf(
-		"[SUBSCRIPTION] Finished refreshing %d subscription(s): added=%d, updated=%d, failed=%d",
-		"[SUBSCRIPTION] Обновление %d подписок завершено: добавлено=%d, обновлено=%d, ошибок=%d",
-		len(subs), total.Added, total.Updated, len(errs),
+		"[SUBSCRIPTION] Finished refreshing %d subscription(s): added=%d, updated=%d, removed=%d, failed=%d",
+		"[SUBSCRIPTION] Обновление %d подписок завершено: добавлено=%d, обновлено=%d, удалено=%d, ошибок=%d",
+		len(subs), total.Added, total.Updated, total.Removed, len(errs),
 	))
 	if len(errs) > 0 {
 		msg := strings.Join(errs, "; ")

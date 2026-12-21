@@ -1481,3 +1481,155 @@ func TestSSHDeploySanitizationRunnerScriptAndErrorSummary(t *testing.T) {
 		t.Fatalf("expected deploy line mirrored into AppLog, got %v", logged)
 	}
 }
+
+func TestSubscriptionRefreshPrunesRemovedServersUpdatesAndFixesActiveProfile(t *testing.T) {
+	setupTempAppData(t)
+	settingsSvc := NewSettingsService()
+	profSvc := NewProfilesService(settingsSvc)
+
+	manual, err := profSvc.SaveProfile(Profile{
+		Name:       "Manual-Local",
+		GroupID:    "default",
+		ServerAddr: "198.51.100.10:56000",
+		Password:   "pw-manual",
+		Hashes:     []string{"manualhash"},
+		Workers:    8,
+	})
+	if err != nil {
+		t.Fatalf("SaveProfile manual: %v", err)
+	}
+
+	var mu sync.Mutex
+	httpStatus := http.StatusOK
+	feedBody := `{
+		"subscriptionName": "DarkBit VPN",
+		"version": 1,
+		"profiles": [
+			{"name":"Germany","peer":"rtc-de.example.com:56000","password":"pw-de","hashes":["h1"],"workersPerHash":16},
+			{"name":"Netherlands","peer":"rtc-nl.example.com:56000","password":"pw-nl","hashes":["h1"],"workersPerHash":16},
+			{"name":"Finland","peer":"rtc-fi.example.com:56000","password":"pw-fi","hashes":["h1"],"workersPerHash":16}
+		]
+	}`
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		st := httpStatus
+		body := feedBody
+		mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(st)
+		_, _ = w.Write([]byte(body))
+	}))
+	defer srv.Close()
+
+	res1, err := profSvc.ImportSubscription(srv.URL+"/sub_wdtt.json", "")
+	if err != nil {
+		t.Fatalf("ImportSubscription phase1: %v", err)
+	}
+	if res1.Added != 3 || res1.Updated != 0 || res1.Removed != 0 || len(res1.Profiles) != 3 {
+		t.Fatalf("unexpected phase1 import result: %+v", res1)
+	}
+
+	var nlID, fiID string
+	for _, p := range profSvc.ListProfiles() {
+		switch p.ServerAddr {
+		case "rtc-nl.example.com:56000":
+			nlID = p.ID
+		case "rtc-fi.example.com:56000":
+			fiID = p.ID
+		}
+	}
+	if nlID == "" || fiID == "" {
+		t.Fatalf("missing initial imported profiles: %+v", profSvc.ListProfiles())
+	}
+	if err := settingsSvc.SetActiveSelection(nlID, res1.GroupID); err != nil {
+		t.Fatalf("SetActiveSelection nlID: %v", err)
+	}
+
+	// Update feed: remove Germany + old Netherlands, rotate Finland's password/settings, add Netherlands 1 + Latvia 1.
+	mu.Lock()
+	feedBody = `{
+		"subscriptionName": "DarkBit VPN v2",
+		"version": 1,
+		"profiles": [
+			{"name":"Finland Updated","peer":"rtc-fi.example.com:56000","password":"pw-fi-v2","hashes":["h1","h2"],"workersPerHash":24},
+			{"name":"Netherlands 1","peer":"rtc-nl1.example.com:56000","password":"pw-nl1","hashes":["h1"],"workersPerHash":16},
+			{"name":"Latvia 1","peer":"rtc-lv1.example.com:56000","password":"pw-lv1","hashes":["h1"],"workersPerHash":16}
+		]
+	}`
+	mu.Unlock()
+
+	res2, err := profSvc.RefreshAllSubscriptions()
+	if err != nil {
+		t.Fatalf("RefreshAllSubscriptions phase2: %v", err)
+	}
+	if res2.Added != 2 || res2.Updated != 1 || res2.Removed != 2 || len(res2.Profiles) != 3 {
+		t.Fatalf("unexpected phase2 refresh result: %+v", res2)
+	}
+
+	all := profSvc.ListProfiles()
+	if len(all) != 4 {
+		t.Fatalf("expected 4 total profiles (1 manual + 3 synced), got %d: %+v", len(all), all)
+	}
+
+	var manualKept bool
+	var subOrder []string
+	var fiUpdated Profile
+	for _, p := range all {
+		if p.ID == manual.ID {
+			manualKept = true
+			continue
+		}
+		if p.ServerAddr == "rtc-de.example.com:56000" || p.ServerAddr == "rtc-nl.example.com:56000" {
+			t.Fatalf("stale removed subscription server still present: %+v", p)
+		}
+		if p.GroupID != res1.GroupID {
+			t.Fatalf("unexpected group profile found: %+v", p)
+		}
+		subOrder = append(subOrder, p.ServerAddr)
+		if p.ServerAddr == "rtc-fi.example.com:56000" {
+			fiUpdated = p
+		}
+	}
+	if !manualKept {
+		t.Fatal("manual default-group profile was unexpectedly removed")
+	}
+	wantOrder := []string{"rtc-fi.example.com:56000", "rtc-nl1.example.com:56000", "rtc-lv1.example.com:56000"}
+	if !reflect.DeepEqual(subOrder, wantOrder) {
+		t.Fatalf("subscription order mismatch: got %v want %v", subOrder, wantOrder)
+	}
+	if fiUpdated.ID != fiID || fiUpdated.Name != "Finland Updated" || fiUpdated.Password != "pw-fi-v2" || fiUpdated.Workers != 24 || len(fiUpdated.Hashes) != 2 {
+		t.Fatalf("updated subscription profile did not retain ID or apply new settings: %+v (want id=%s)", fiUpdated, fiID)
+	}
+
+	// Active selection pointed to deleted NL; must move to surviving first subscription server.
+	curActive := settingsSvc.GetSettings().ActiveProfileID
+	if curActive == "" || curActive == nlID || curActive != fiID {
+		t.Fatalf("expected active profile fallback away from deleted %q to %q, got %q", nlID, fiID, curActive)
+	}
+
+	// Group title should follow updated subscriptionName when user did not customize it.
+	var groupName string
+	for _, g := range profSvc.ListGroups() {
+		if g.ID == res1.GroupID {
+			groupName = g.Name
+		}
+	}
+	if groupName != "DarkBit VPN v2" {
+		t.Fatalf("expected synced group title DarkBit VPN v2, got %q", groupName)
+	}
+
+	// Failed HTTP response during refresh must never prune existing servers.
+	mu.Lock()
+	httpStatus = http.StatusInternalServerError
+	mu.Unlock()
+	subs := profSvc.ListSubscriptions()
+	if len(subs) != 1 {
+		t.Fatalf("expected 1 subscription, got %d", len(subs))
+	}
+	if _, err := profSvc.RefreshSubscription(subs[0].ID); err == nil {
+		t.Fatal("expected HTTP 500 refresh to return error")
+	}
+	if got := len(profSvc.ListProfiles()); got != 4 {
+		t.Fatalf("failed refresh must preserve existing profiles, got %d", got)
+	}
+}

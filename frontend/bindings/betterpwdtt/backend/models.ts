@@ -80,6 +80,7 @@ export interface ImportResult {
     "profiles": Profile[] | null;
     "added": number;
     "updated": number;
+    "removed": number;
     "groupId": string;
     "error"?: string;
 }
@@ -378,6 +379,7 @@ export interface ShareLinksResult {
 export interface Subscription {
     "id": string;
     "name": string;
+    "customName"?: boolean;
     "url": string;
     "groupId": string;
     "updatedAt": number;

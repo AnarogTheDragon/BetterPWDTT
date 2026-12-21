@@ -259,7 +259,7 @@ export function ProfilesPage({
     try {
       if (sub) {
         const res = await api.profiles.ImportSubscription(sub, subName.trim());
-        onToast(`${t("subscriptionsTitle")}: +${res.added} / ${res.updated}`);
+        onToast(`${t("subscriptionsTitle")}: +${res.added} / ${res.updated}${res.removed ? ` / -${res.removed}` : ""}`);
       } else {
         const gid = selectedGroup !== "all" ? selectedGroup : "default";
         const res = await api.profiles.ParseAndImportURI(raw, gid);
@@ -459,7 +459,7 @@ export function ProfilesPage({
                             void refreshDeviceStatuses(
                               (r.profiles ?? []).map((p) => p.id),
                             );
-                            onToast(`+${r.added} / ${r.updated}`);
+                            onToast(`+${r.added} / ${r.updated}${r.removed ? ` / -${r.removed}` : ""}`);
                           } catch (err) {
                             onToast(err instanceof Error ? err.message : String(err));
                           }

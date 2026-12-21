@@ -7,7 +7,7 @@ info:
   description: "BetterPWDTT — Windows Desktop qWDTT VPN & Proxy Client"
   copyright: "BetterPWDTT Contributors"
   comments: "Compatible with qWDTT VPS server"
-  version: "2.1.0"
+  version: "2.1.1"
 
 dev_mode:
   root_path: .
