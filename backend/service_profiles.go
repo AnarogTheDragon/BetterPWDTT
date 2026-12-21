@@ -22,6 +22,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"betterpwdtt/core"
@@ -148,6 +149,24 @@ type ProfilesService struct {
 	state           profilesDiskState
 	loaded          bool
 	pendingDeepLink string
+
+	// Subscription auto-update lifecycle & race protection.
+	isTunnelActive      func() bool
+	refreshOpMu         sync.Mutex
+	shuttingDown        atomic.Bool
+	autoMu              sync.Mutex
+	autoStarted         bool
+	autoRootCtx         context.Context
+	autoRootCancel      context.CancelFunc
+	autoRunCancel       context.CancelFunc
+	autoRunDone         chan struct{}
+	autoWg              sync.WaitGroup
+	autoWakeCh          chan struct{}
+	autoTickEvery       time.Duration
+	autoDisconnectDelay time.Duration
+	lastAutoAttempt     map[string]int64
+	deferredWhileActive bool
+	deferredLogged      bool
 }
 
 func (s *ProfilesService) QueueDeepLink(raw string) {
@@ -170,7 +189,13 @@ func (s *ProfilesService) ConsumePendingDeepLink() string {
 }
 
 func NewProfilesService(settings *SettingsService) *ProfilesService {
-	return &ProfilesService{settings: settings}
+	return &ProfilesService{
+		settings:            settings,
+		autoWakeCh:          make(chan struct{}, 1),
+		autoTickEvery:       1 * time.Minute,
+		autoDisconnectDelay: 2500 * time.Millisecond,
+		lastAutoAttempt:     map[string]int64{},
+	}
 }
 
 func profilesFilePath() string {
@@ -574,6 +599,7 @@ func (s *ProfilesService) ListSubscriptions() []Subscription {
 }
 
 func (s *ProfilesService) DeleteSubscription(id string) error {
+	s.cancelInFlightAutoUpdate(2 * time.Second)
 	s.mu.Lock()
 	s.ensureLoadedLocked()
 	subs := make([]Subscription, 0, len(s.state.Subscriptions))
@@ -586,7 +612,11 @@ func (s *ProfilesService) DeleteSubscription(id string) error {
 	err := s.persistLocked()
 	s.mu.Unlock()
 	if err == nil {
+		s.autoMu.Lock()
+		delete(s.lastAutoAttempt, id)
+		s.autoMu.Unlock()
 		AppLog("INFO", appTrf("[SUBSCRIPTION] Deleted subscription id=%s", "[SUBSCRIPTION] Удалена подписка id=%s", id))
+		emitEvent("subscriptions:changed", s.ListSubscriptions())
 	}
 	return err
 }
@@ -1195,6 +1225,20 @@ func parseSubscriptionUserinfoHeader(raw string) (upload, download, total, expir
 }
 
 func (s *ProfilesService) ImportSubscription(subURL string, groupName string) (ImportResult, error) {
+	s.cancelInFlightAutoUpdate(2 * time.Second)
+	s.refreshOpMu.Lock()
+	defer s.refreshOpMu.Unlock()
+	return s.importSubscriptionInternal(context.Background(), subURL, groupName, false, "")
+}
+
+func (s *ProfilesService) importSubscriptionInternal(ctx context.Context, subURL string, groupName string, autoMode bool, expectedSubID string) (ImportResult, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := s.checkAutoUpdateAllowed(ctx, autoMode); err != nil {
+		return ImportResult{}, err
+	}
+
 	subURL = strings.TrimSpace(subURL)
 	if subURL == "" {
 		return ImportResult{}, errors.New("subscription URL is required")
@@ -1210,9 +1254,9 @@ func (s *ProfilesService) ImportSubscription(subURL string, groupName string) (I
 	}
 	AppLog("INFO", appTrf("[SUBSCRIPTION] Fetching subscription from %s...", "[SUBSCRIPTION] Загрузка подписки с %s...", urlHost))
 
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	reqCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, subURL, nil)
+	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, subURL, nil)
 	if err != nil {
 		AppLog("ERROR", appTrf("[SUBSCRIPTION] Invalid request for %s: %v", "[SUBSCRIPTION] Некорректный запрос для %s: %v", urlHost, err))
 		return ImportResult{}, err
@@ -1222,6 +1266,9 @@ func (s *ProfilesService) ImportSubscription(subURL string, groupName string) (I
 	client := &http.Client{Timeout: 15 * time.Second}
 	resp, err := client.Do(req)
 	if err != nil {
+		if errors.Is(err, context.Canceled) || ctx.Err() != nil {
+			return ImportResult{}, context.Canceled
+		}
 		AppLog("ERROR", appTrf("[SUBSCRIPTION] Request to %s failed: %v", "[SUBSCRIPTION] Ошибка запроса к %s: %v", urlHost, err))
 		return ImportResult{}, err
 	}
@@ -1232,6 +1279,12 @@ func (s *ProfilesService) ImportSubscription(subURL string, groupName string) (I
 	}
 	bodyBytes, err := io.ReadAll(io.LimitReader(resp.Body, 2<<20))
 	if err != nil {
+		if errors.Is(err, context.Canceled) || ctx.Err() != nil {
+			return ImportResult{}, context.Canceled
+		}
+		return ImportResult{}, err
+	}
+	if err := s.checkAutoUpdateAllowed(ctx, autoMode); err != nil {
 		return ImportResult{}, err
 	}
 
@@ -1266,6 +1319,25 @@ func (s *ProfilesService) ImportSubscription(subURL string, groupName string) (I
 
 	s.mu.Lock()
 	s.ensureLoadedLocked()
+	// Re-check lifecycle guards right before committing state so shutdown, tunnel start,
+	// or user deletion of the subscription during HTTP fetch never mutates disk state.
+	if err := s.checkAutoUpdateAllowed(ctx, autoMode); err != nil {
+		s.mu.Unlock()
+		return ImportResult{}, err
+	}
+	if autoMode && expectedSubID != "" {
+		stillExists := false
+		for _, existing := range s.state.Subscriptions {
+			if existing.ID == expectedSubID {
+				stillExists = true
+				break
+			}
+		}
+		if !stillExists {
+			s.mu.Unlock()
+			return ImportResult{}, context.Canceled
+		}
+	}
 	// Check if subscription already exists by URL
 	prevSubName := ""
 	prevCustomName := false
@@ -1353,10 +1425,18 @@ func (s *ProfilesService) ImportSubscription(subURL string, groupName string) (I
 	res := s.upsertImportedProfiles(parsed, groupID, subID)
 	AppLog("INFO", appTrf("[SUBSCRIPTION] Updated %q (%s): added=%d updated=%d removed=%d profiles=%d", "[SUBSCRIPTION] Обновлена %q (%s): добавлено=%d обновлено=%d удалено=%d всего=%d", resolvedName, urlHost, res.Added, res.Updated, res.Removed, len(res.Profiles)))
 	emitEvent("groups:changed", s.ListGroups())
+	emitEvent("subscriptions:changed", s.ListSubscriptions())
 	return res, nil
 }
 
 func (s *ProfilesService) RefreshSubscription(subID string) (ImportResult, error) {
+	s.cancelInFlightAutoUpdate(2 * time.Second)
+	s.refreshOpMu.Lock()
+	defer s.refreshOpMu.Unlock()
+	return s.refreshSubscriptionLocked(context.Background(), subID, false)
+}
+
+func (s *ProfilesService) refreshSubscriptionLocked(ctx context.Context, subID string, autoMode bool) (ImportResult, error) {
 	s.mu.Lock()
 	s.ensureLoadedLocked()
 	var target Subscription
@@ -1370,10 +1450,14 @@ func (s *ProfilesService) RefreshSubscription(subID string) (ImportResult, error
 	}
 	s.mu.Unlock()
 	if !found {
-		AppLog("ERROR", appTrf("[SUBSCRIPTION] Refresh failed: subscription id=%s not found", "[SUBSCRIPTION] Ошибка обновления: подписка id=%s не найдена", subID))
+		if !autoMode {
+			AppLog("ERROR", appTrf("[SUBSCRIPTION] Refresh failed: subscription id=%s not found", "[SUBSCRIPTION] Ошибка обновления: подписка id=%s не найдена", subID))
+		}
 		return ImportResult{}, errors.New("subscription not found")
 	}
-	AppLog("INFO", appTrf("[SUBSCRIPTION] Refresh triggered for %q (id=%s)", "[SUBSCRIPTION] Обновление подписки %q (id=%s)", target.Name, subID))
+	if !autoMode {
+		AppLog("INFO", appTrf("[SUBSCRIPTION] Refresh triggered for %q (id=%s)", "[SUBSCRIPTION] Обновление подписки %q (id=%s)", target.Name, subID))
+	}
 	nameArg := ""
 	if target.CustomName {
 		nameArg = strings.TrimSpace(target.Name)
@@ -1381,12 +1465,16 @@ func (s *ProfilesService) RefreshSubscription(subID string) (ImportResult, error
 			nameArg = ""
 		}
 	}
-	return s.ImportSubscription(target.URL, nameArg)
+	return s.importSubscriptionInternal(ctx, target.URL, nameArg, autoMode, target.ID)
 }
 
 // RefreshAllSubscriptions refreshes every saved subscription URL sequentially, returning aggregate
 // added/updated counts and continuing cleanly even if an individual feed fails.
 func (s *ProfilesService) RefreshAllSubscriptions() (ImportResult, error) {
+	s.cancelInFlightAutoUpdate(2 * time.Second)
+	s.refreshOpMu.Lock()
+	defer s.refreshOpMu.Unlock()
+
 	subs := s.ListSubscriptions()
 	if len(subs) == 0 {
 		AppLog("INFO", appTr("[SUBSCRIPTION] Refresh all requested, but no subscriptions exist", "[SUBSCRIPTION] Запрошено обновление всех подписок, но подписок нет"))
@@ -1397,7 +1485,7 @@ func (s *ProfilesService) RefreshAllSubscriptions() (ImportResult, error) {
 	var total ImportResult
 	var errs []string
 	for _, sub := range subs {
-		res, err := s.RefreshSubscription(sub.ID)
+		res, err := s.refreshSubscriptionLocked(context.Background(), sub.ID, false)
 		if err != nil {
 			errs = append(errs, fmt.Sprintf("%s: %v", sub.Name, err))
 			continue

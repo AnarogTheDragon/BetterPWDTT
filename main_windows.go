@@ -36,6 +36,7 @@ func init() {
 	application.RegisterEvent[backend.Settings]("settings:changed")
 	application.RegisterEvent[[]backend.Profile]("profiles:changed")
 	application.RegisterEvent[[]backend.ProfileGroup]("groups:changed")
+	application.RegisterEvent[[]backend.Subscription]("subscriptions:changed")
 	application.RegisterEvent[[]backend.ManagedServer]("servers:changed")
 	application.RegisterEvent[backend.DeployProgressEvent]("deploy:progress")
 	application.RegisterEvent[map[string]string]("deploy:log")
@@ -43,6 +44,7 @@ func init() {
 	application.RegisterEvent[backend.TunnelStatus]("tunnel:stats")
 	application.RegisterEvent[backend.LogEntry]("tunnel:log")
 	application.RegisterEvent[bool]("tunnel:logs_cleared")
+	application.RegisterEvent[map[string]string]("tunnel:notice")
 	application.RegisterEvent[core.DiagEvent]("diag:event")
 	application.RegisterEvent[core.HashCheckResult]("hashcheck:progress")
 	application.RegisterEvent[backend.PingResult]("ping:progress")
@@ -86,6 +88,7 @@ func main() {
 	sc := &shutdownCoordinator{
 		onCleanup: func(reason string) {
 			backend.AppLogf("INFO", "[APP] Shutdown sequence initiated (reason=%s)", reason)
+			profilesSvc.StopAutoUpdate()
 			authSvc.CancelPendingChallenges()
 			_ = tunnelSvc.Disconnect()
 			backend.AppLogf("INFO", "[APP] Closing BetterPWDTT cleanly (reason=%s)", reason)

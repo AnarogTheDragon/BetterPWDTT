@@ -124,7 +124,17 @@ const en = {
   routesShort: "Routing",
   routeAllShort: "All traffic",
   routeExcludeShort: "Exclude (Bypass)",
+  routeRuModeShort: "Russia Mode (RU direct)",
   routeWhitelistShort: "Whitelist",
+  connectRuQuickToggle: "Russia Mode (RU direct)",
+  connectRuQuickTooltip:
+    "Send Russian services (banks, Gosuslugi, Yandex, Ozon, WB, VK) directly outside VPN, while YouTube, Facebook, X, Bluesky and other foreign sites go through VPN.",
+  connectDnsGuardBadge: "DNS Guard",
+  connectConfigureRoutingBtn: "Configure",
+  profileRemovedDuringPickToast:
+    "That server was just removed by a subscription update. Switched to:",
+  profileRemovedDuringPickEmptyToast:
+    "That server was just removed by a subscription update.",
   captchaAlertText:
     "VK captcha verification required — you can open the window manually.",
   joinAlertText: "Waiting for confirmation inside the VK call window.",
@@ -250,6 +260,23 @@ const en = {
   vpsNameLabel: "Display Name",
   vpsIpLabel: "VPS IP Address or Hostname",
   vpsIpHint: "Recommended: enter your server's public IPv4 address directly (domains require working PC DNS).",
+  vpsDomainWarn:
+    "You entered a domain name. Russian ISPs frequently intercept plain UDP/53 DNS and return NXDOMAIN for foreign domains. Using your VPS public IPv4 address directly is much more reliable.",
+  vpsCheckHostBtn: "Check Host",
+  vpsCheckingHostLabel: "Checking...",
+  vpsUseIpBtn: "Use IP",
+  vpsSwitchIpRetryBtn: "Switch to IP and Retry",
+  vpsPreflightOk: "Host and SSH port are reachable",
+  vpsPreflightDnsBlocked: "DNS interception detected",
+  vpsPreflightDnsNotFound: "Domain not found",
+  vpsPreflightIpBlocked: "IP or SSH port unreachable / blocked",
+  vpsPreflightPortRefused: "SSH port refused connection",
+  vpsPreflightReset: "Connection reset by network/firewall",
+  vpsPreflightSysDns: "System DNS",
+  vpsPreflightDohDns: "Encrypted DoH",
+  vpsPreflightTcp: "SSH TCP",
+  vpsPreflightFailed: "failed",
+  vpsPreflightReachable: "reachable",
   vpsSshLoginLabel: "SSH Username",
   vpsSshPortLabel: "SSH Port",
   vpsSshUseKeyLabel: "Authenticate with SSH key",
@@ -339,25 +366,59 @@ const en = {
 
   // Bypass page
   bypassSubtitle:
-    "IP, CIDR, IPv4 wildcard, and domain-resolved split tunneling (no per-executable .exe interception)",
+    "Choose what goes directly through your ISP and what goes through the VPN tunnel (IP, CIDR, offline Russia GeoIP, and encrypted DoH domain rules)",
+  bypassQuickPresetsTitle: "Quick Setup Presets",
+  bypassPresetAllTitle: "All Traffic via VPN",
+  bypassPresetAllBadge: "Default",
+  bypassPresetAllDesc:
+    "Every website and app goes through the VPN tunnel. Best for full privacy outside Russia.",
+  bypassPresetRuTitle: "Russia Mode (RU Direct, Abroad via VPN)",
+  bypassPresetRuBadge: "Recommended for Russia",
+  bypassPresetRuDesc:
+    "All Russian services (Gosuslugi, Sber, T-Bank, Yandex, VK, Ozon, Wildberries, Avito) work directly without VPN. YouTube, Facebook, Instagram, X, Bluesky, Discord and all other foreign sites automatically go through VPN.",
+  bypassPresetWhitelistTitle: "Only Blocked Sites via VPN",
+  bypassPresetWhitelistBadge: "Whitelist",
+  bypassPresetWhitelistDesc:
+    "Everything goes directly via your ISP except domains/IPs you list below. Best if you only want a few sites tunneled.",
+  bypassPresetAppliedToast: "Routing preset applied",
+  bypassRuGeoIpLabel: "Bypass all Russian IPv4 addresses directly (offline RIPE NCC GeoIP list)",
+  bypassRuGeoIpMetaPrefix: "Offline database:",
+  bypassRuGeoIpMetaSuffix: "Russian IPv4 subnets (no internet or GitHub needed)",
+  bypassRuGeoIpHint:
+    "Automatically routes all Russian networks outside the VPN tunnel via native Windows routing. Works offline and stays clean on disconnect.",
+  bypassLoadBlockedPresetBtn: "Load blocked sites starter list (YouTube, Facebook, X, Bluesky, Discord)",
+  bypassBlockedPresetLoadedToast: "Loaded starter list of blocked sites (click Save or Test to resolve)",
+  bypassWhitelistCdnNote:
+    "Tip: Large platforms like YouTube, Instagram, and X constantly rotate CDN IPs. If a site partially fails to load in Whitelist mode, switch to Russia Mode above so all non-Russian CDNs automatically go through VPN.",
+  bypassGuideSummary: "How Split Routing & DNS Work (Beginner Guide)",
+  bypassGuideStep1Title: "1. Best choice for users in Russia: Russia Mode",
+  bypassGuideStep1Body:
+    "Click the 'Russia Mode' card above while disconnected, then connect as usual. Russian banks, Gosuslugi, marketplaces, and local services stay fast and direct on your Russian IP, while blocked and foreign sites (YouTube, Facebook, X, Bluesky, Instagram, Discord) open automatically through your VPN.",
+  bypassGuideStep2Title: "2. Why DNS matters in Russia (8.8.8.8 / 1.1.1.1 interception)",
+  bypassGuideStep2Body:
+    "Many Russian ISPs intercept plain UDP port 53 requests to 8.8.8.8 and 1.1.1.1 and return fake 'domain not found' (NXDOMAIN) answers for YouTube and WhatsApp. BetterPWDTT automatically uses encrypted DNS-over-HTTPS (DoH) when resolving Whitelist domains, and you can enable 'Windows DNS Leak Protection' in Settings to block Windows/IPv6 DNS leaks outside the tunnel.",
+  bypassGuideStep3Title: "3. Adding your own custom exceptions",
+  bypassGuideStep3Body:
+    "You can still add extra IPs (1.2.3.4), subnets (77.88.0.0/18), wildcards (192.168.*.*), or domains (example.com, *.example.org) in the rules box below. Click 'Test & Resolve Rules' to verify everything resolves before connecting.",
   bypassModeLegend: "Traffic Routing Mode",
   bypassModeAll: "Route all traffic through VPN",
-  bypassModeExclude: "Bypass listed rules (Direct / Split Exclude)",
+  bypassModeExclude: "Bypass listed rules & Russia GeoIP (Direct / Split Exclude)",
   bypassModeWhitelist: "Route ONLY listed rules through VPN (Whitelist)",
   bypassRulesLabel:
-    "Rules (one per line; # for comments; max 100 rules / 400 resolved IPv4 prefixes)",
+    "Rules (one per line; # for comments; max 300 rules / 1200 resolved IPv4 prefixes)",
   bypassRulesPlaceholder:
-    "# Local networks and direct services\n192.168.*.*\n77.88.0.0/18\nexample.com\n*.example.org",
+    "# Optional extra direct or tunneled hosts\n192.168.*.*\n77.88.0.0/18\nexample.com\n*.example.org",
   bypassRefreshHint:
-    "Domain rules resolve cleanly when the tunnel starts and refresh every 20 minutes while connected.",
+    "Domain rules resolve using encrypted DoH fallback when the tunnel starts and refresh every 20 minutes while connected.",
   bypassTestBtn: "Test & Resolve Rules",
   bypassTestingLabel: "Resolving...",
   bypassSaveBtn: "Save Routing Rules",
   bypassSavedToast: "Split routing rules saved",
   bypassPreviewTitle: "Resolved Routes Preview",
-  bypassTruncatedBadge: "Capped at 400 CIDRs",
+  bypassPreviewRuIncluded: "Offline Russia GeoIP active:",
+  bypassTruncatedBadge: "Capped at 1200 CIDRs",
   bypassUnresolvedPrefix: "Could not resolve:",
-  bypassNoActiveRules: "No active static or resolved rules",
+  bypassNoActiveRules: "No active static or resolved custom rules",
 
   // Logs page
   logsSubtitleCount: "entries",
@@ -457,6 +518,13 @@ const en = {
   customDnsLabel: "Wintun Adapter IPv4 DNS (optional)",
   customDnsHint:
     "Overrides DNS assigned to the virtual VPN adapter (comma-separated IPv4, e.g. 1.1.1.1, 8.8.8.8). Leave blank to use server-pushed DNS.",
+  goDnsUdpInterceptWarn:
+    "Warning: Russian ISPs widely intercept plain UDP/53 queries to Google (8.8.8.8), Cloudflare (1.1.1.1), and OpenDNS, returning fake NXDOMAIN errors. Switch to encrypted DoH or Quad9 (9.9.9.9) for reliable lookups.",
+  switchToDohBtn: "Switch to Quad9 DoH",
+  switchToYandexDohBtn: "Switch to Yandex DoH",
+  blockOutsideDnsLabel: "Windows DNS Leak Protection (block outside port 53)",
+  blockOutsideDnsHint:
+    "Blocks plaintext outbound DNS (UDP/TCP port 53 on IPv4 & IPv6) outside the VPN adapter using a dynamic Windows WFP session while connected. Prevents Windows SMHNR router leaks and IPv6 DNS hijacking by Russian ISPs, and removes itself automatically on disconnect or crash without affecting other VPNs.",
   directPortLabel: "Default Direct No-DTLS Port",
   directPortHint:
     "Default server UDP port for Direct AEAD mode without DTLS when omitted by subscription/profile (1-65535, must differ from Raw port; qWDTT default: 56002 UDP — does not conflict with Admin HTTPS TCP 56002).",
@@ -500,6 +568,9 @@ const en = {
   connectTimeoutEnabledLabel: "Auto-disconnect on connect timeout (15s)",
   connectTimeoutEnabledHint:
     "Enabled by default. Automatically disconnects and reports an error if a connection stays stuck in 'Connecting' for more than 15 seconds without establishing a tunnel (for example, WireGuard + No-DTLS on an unsupported server).",
+  autoRecoverDeadTunnelLabel: "Auto-recover dead tunnel & refresh subscription",
+  autoRecoverDeadTunnelHint:
+    "Enabled by default. If a working tunnel loses all server workers for 45 seconds (or NetDiag confirms the server/port/password stopped responding), BetterPWDTT closes the dead tunnel to restore internet, refreshes its subscription, and automatically reconnects to the updated or next available server (max 2 attempts).",
   verboseLogsLabel: "Debug mode (write RAM logs to disk on exit)",
   verboseLogsHint:
     "Off by default. Logs stay only in RAM while running. When ON, detailed logs are captured in RAM and written to a timestamped log file on exit; when OFF, nothing is written to disk (SSD-safe).",
@@ -510,6 +581,21 @@ const en = {
   uriActiveSuffix: "(registered)",
   uriRegisteredToast: "qwdtt:// and wdtt:// URI handlers registered in Windows",
   openConfigFolderBtn: "Open Config Folder (%APPDATA%\\BetterPWDTT)",
+
+  secSubAutoUpdateTitle: "Subscriptions Auto-Update",
+  subAutoUpdateIntervalLegend: "Background Update Interval",
+  subAutoUpdateOff: "Off (manual only)",
+  subAutoUpdate3h: "Every 3 hours",
+  subAutoUpdate6h: "Every 6 hours",
+  subAutoUpdate12h: "Every 12 hours",
+  subAutoUpdateIntervalHint:
+    "Checks saved subscription URLs in the background when their update interval has elapsed. Never runs while the tunnel is connecting or active (deferred until disconnect), and cancels safely on shutdown.",
+  subAutoUpdateStartupLabel: "Update subscriptions on app startup",
+  subAutoUpdateStartupHint:
+    "Enabled by default. Refreshes subscriptions once when BetterPWDTT launches (before Auto-Connect if enabled). Deduplicated with the periodic interval so both never run twice at once.",
+  subAutoUpdateBadgePrefix: "Auto-update:",
+  subAutoUpdateBadgeOff: "Off",
+  subAutoUpdateBadgeStartup: "startup",
 
   secUpdatesTitle: "GitHub Releases Checker",
   updatesEnabledBadge: "Enabled",
@@ -664,7 +750,17 @@ const ru: Record<keyof typeof en, string> = {
   routesShort: "Маршруты",
   routeAllShort: "Весь трафик",
   routeExcludeShort: "Исключения (Bypass)",
+  routeRuModeShort: "Режим РФ (РФ напрямую)",
   routeWhitelistShort: "Белый список",
+  connectRuQuickToggle: "Режим РФ (РФ напрямую)",
+  connectRuQuickTooltip:
+    "Российские сервисы (банки, Госуслуги, Яндекс, Ozon, WB, VK) идут напрямую без VPN, а YouTube, Facebook, X, Bluesky и зарубежные сайты открываются через VPN.",
+  connectDnsGuardBadge: "Защита DNS",
+  connectConfigureRoutingBtn: "Настроить",
+  profileRemovedDuringPickToast:
+    "Этот сервер был удалён при обновлении подписки. Выбран:",
+  profileRemovedDuringPickEmptyToast:
+    "Этот сервер был удалён при обновлении подписки.",
   captchaAlertText:
     "Требуется проверка капчи VK — окно можно открыть вручную.",
   joinAlertText: "Ожидание подтверждения входа/звонка в окне VK.",
@@ -787,6 +883,23 @@ const ru: Record<keyof typeof en, string> = {
   vpsNameLabel: "Название",
   vpsIpLabel: "IP адрес или домен VPS",
   vpsIpHint: "Рекомендуется указывать публичный IPv4-адрес VPS напрямую (домен требует рабочего DNS на этом ПК).",
+  vpsDomainWarn:
+    "Указано доменное имя. Российские провайдеры часто перехватывают обычный UDP/53 DNS и возвращают NXDOMAIN для зарубежных доменов. Гораздо надёжнее указать публичный IPv4-адрес VPS напрямую.",
+  vpsCheckHostBtn: "Проверить хост",
+  vpsCheckingHostLabel: "Проверка...",
+  vpsUseIpBtn: "Использовать IP",
+  vpsSwitchIpRetryBtn: "Заменить на IP и повторить",
+  vpsPreflightOk: "Хост и SSH-порт доступны",
+  vpsPreflightDnsBlocked: "Обнаружен перехват DNS",
+  vpsPreflightDnsNotFound: "Домен не найден",
+  vpsPreflightIpBlocked: "IP или SSH-порт недоступен / заблокирован",
+  vpsPreflightPortRefused: "SSH-порт отклонил подключение",
+  vpsPreflightReset: "Соединение сброшено сетью/файрволом",
+  vpsPreflightSysDns: "Системный DNS",
+  vpsPreflightDohDns: "Зашифрованный DoH",
+  vpsPreflightTcp: "SSH TCP",
+  vpsPreflightFailed: "ошибка",
+  vpsPreflightReachable: "доступен",
   vpsSshLoginLabel: "SSH логин",
   vpsSshPortLabel: "SSH порт",
   vpsSshUseKeyLabel: "Использовать SSH ключ",
@@ -874,25 +987,59 @@ const ru: Record<keyof typeof en, string> = {
   noDnsRecords: "Нет DNS записей",
 
   bypassSubtitle:
-    "Раздельное туннелирование по IP, CIDR, IPv4-шаблонам и доменам (без .exe перехвата)",
+    "Настройте, что работает напрямую через провайдера, а что идёт через VPN (IP, CIDR, офлайн-база GeoIP РФ и домены через DoH)",
+  bypassQuickPresetsTitle: "Быстрые профили маршрутизации",
+  bypassPresetAllTitle: "Весь трафик через VPN",
+  bypassPresetAllBadge: "По умолчанию",
+  bypassPresetAllDesc:
+    "Все сайты и приложения идут через VPN-туннель. Максимальная приватность.",
+  bypassPresetRuTitle: "Режим РФ (РФ напрямую, мир через VPN)",
+  bypassPresetRuBadge: "Рекомендуем для РФ",
+  bypassPresetRuDesc:
+    "Все российские сервисы (Госуслуги, Сбер, Т-Банк, Яндекс, VK, Ozon, Wildberries, Авито) работают напрямую без VPN. YouTube, Facebook, Instagram, X, Bluesky, Discord и зарубежные сайты автоматически идут через VPN.",
+  bypassPresetWhitelistTitle: "Только заблокированные через VPN",
+  bypassPresetWhitelistBadge: "Белый список",
+  bypassPresetWhitelistDesc:
+    "Весь трафик идёт напрямую через провайдера, а через VPN открываются только указанные ниже сайты и IP.",
+  bypassPresetAppliedToast: "Профиль маршрутизации применён",
+  bypassRuGeoIpLabel: "Пускать все российские IPv4-адреса напрямую (офлайн-база RIPE NCC GeoIP)",
+  bypassRuGeoIpMetaPrefix: "Офлайн-база:",
+  bypassRuGeoIpMetaSuffix: "российских подсетей IPv4 (работает без интернета и GitHub)",
+  bypassRuGeoIpHint:
+    "Автоматически направляет все российские подсети мимо VPN через нативные маршруты Windows. Работает офлайн и полностью очищается при отключении.",
+  bypassLoadBlockedPresetBtn: "Загрузить стартовый список (YouTube, Facebook, X, Bluesky, Discord)",
+  bypassBlockedPresetLoadedToast: "Стартовый список загружен (нажмите Сохранить или Проверить)",
+  bypassWhitelistCdnNote:
+    "Совет: крупные площадки (YouTube, Instagram, X) постоянно меняют IP своих CDN. Если часть медиа не загружается в Белом списке, включите Режим РФ выше: тогда все зарубежные CDN гарантированно пойдут через VPN.",
+  bypassGuideSummary: "Как работает маршрутизация и защита DNS (понятная инструкция)",
+  bypassGuideStep1Title: "1. Самый удобный вариант для России: Режим РФ",
+  bypassGuideStep1Body:
+    "Отключите туннель, нажмите на карточку «Режим РФ» выше и подключитесь как обычно. Российские банки, Госуслуги, маркетплейсы и локальные сервисы будут открываться напрямую на полной скорости, а заблокированные и зарубежные сайты (YouTube, Facebook, X, Bluesky, Instagram, Discord) автоматически пойдут через VPN.",
+  bypassGuideStep2Title: "2. Зачем нужна защита DNS в РФ (перехват 8.8.8.8 / 1.1.1.1)",
+  bypassGuideStep2Body:
+    "Многие провайдеры в РФ перехватывают обычные UDP/53 DNS-запросы к 8.8.8.8 и 1.1.1.1 и подменяют ответ на NXDOMAIN (домен не существует) для YouTube и WhatsApp. BetterPWDTT автоматически использует зашифрованный DoH при резолве доменов Белого списка, а в Настройках можно включить «Защиту от утечек DNS Windows», чтобы заблокировать утечки через роутер и IPv6 мимо туннеля.",
+  bypassGuideStep3Title: "3. Свои исключения и проверка",
+  bypassGuideStep3Body:
+    "При желании добавьте свои IP (1.2.3.4), подсети (77.88.0.0/18), маски (192.168.*.*) или домены (example.com, *.example.org) в поле ниже. Нажмите «Проверить и резолвить», чтобы убедиться, что все адреса успешно определяются.",
   bypassModeLegend: "Режим маршрутизации трафика",
   bypassModeAll: "Весь трафик через VPN",
-  bypassModeExclude: "Обходить указанные адреса (Bypass / Напрямую)",
+  bypassModeExclude: "Обходить указанные адреса и GeoIP РФ (Bypass / Напрямую)",
   bypassModeWhitelist: "Пускать через VPN только указанные (Whitelist)",
   bypassRulesLabel:
-    "Правила (по одному на строке; # для комментариев; макс. 100 правил / 400 IPv4 маршрутов)",
+    "Свои правила (по одному на строке; # для комментариев; макс. 300 правил / 1200 IPv4 маршрутов)",
   bypassRulesPlaceholder:
-    "# Локальные сети и прямые сервисы\n192.168.*.*\n77.88.0.0/18\nexample.com\n*.example.org",
+    "# Дополнительные прямые или туннелируемые адреса\n192.168.*.*\n77.88.0.0/18\nexample.com\n*.example.org",
   bypassRefreshHint:
-    "Домены резолвятся при старте туннеля и автоматически обновляются каждые 20 минут.",
+    "Домены резолвятся с резервным зашифрованным DoH при старте туннеля и обновляются каждые 20 минут.",
   bypassTestBtn: "Проверить и резолвить",
   bypassTestingLabel: "Резолв...",
   bypassSaveBtn: "Сохранить правила",
   bypassSavedToast: "Правила маршрутизации сохранены",
   bypassPreviewTitle: "Предпросмотр маршрутов",
-  bypassTruncatedBadge: "Ограничено 400 CIDR",
+  bypassPreviewRuIncluded: "Офлайн GeoIP РФ активен:",
+  bypassTruncatedBadge: "Ограничено 1200 CIDR",
   bypassUnresolvedPrefix: "Не удалось резолвить:",
-  bypassNoActiveRules: "Нет активных правил",
+  bypassNoActiveRules: "Нет активных пользовательских правил",
 
   logsSubtitleCount: "записей",
   logsSubtitlePrefix: "Журнал ядра и туннеля",
@@ -990,6 +1137,13 @@ const ru: Record<keyof typeof en, string> = {
   customDnsLabel: "IPv4 DNS для адаптера Wintun (опционально)",
   customDnsHint:
     "Переопределяет DNS виртуального адаптера (IPv4 через запятую, напр. 1.1.1.1, 8.8.8.8). Пусто = DNS от сервера.",
+  goDnsUdpInterceptWarn:
+    "Внимание: провайдеры в РФ массово перехватывают обычный UDP/53 DNS к Google (8.8.8.8), Cloudflare (1.1.1.1) и OpenDNS, подменяя ответы на NXDOMAIN. Переключитесь на зашифрованный DoH или Quad9 (9.9.9.9).",
+  switchToDohBtn: "Переключить на Quad9 DoH",
+  switchToYandexDohBtn: "Переключить на Яндекс DoH",
+  blockOutsideDnsLabel: "Защита от утечек DNS Windows (блокировать внешний порт 53)",
+  blockOutsideDnsHint:
+    "Блокирует открытые исходящие DNS-запросы (UDP/TCP порт 53 по IPv4 и IPv6) вне VPN-адаптера через динамическую сессию Windows WFP на время подключения. Устраняет утечки Windows SMHNR на роутер и перехват IPv6 DNS провайдером, автоматически снимается при отключении или сбое и не мешает другим VPN.",
   directPortLabel: "Порт Direct No-DTLS по умолчанию",
   directPortHint:
     "UDP-порт сервера для Direct AEAD без DTLS, если он не задан в подписке/профиле (1-65535, не должен совпадать с Raw; стандарт qWDTT: 56002 UDP — не конфликтует с Admin HTTPS TCP 56002).",
@@ -1032,6 +1186,9 @@ const ru: Record<keyof typeof en, string> = {
   connectTimeoutEnabledLabel: "Автоотключение при таймауте подключения (15 с)",
   connectTimeoutEnabledHint:
     "Включено по умолчанию. Автоматически отключается и показывает ошибку, если туннель зависает в состоянии «Подключение» дольше 15 секунд (например, при выборе WireGuard + No-DTLS на сервере без поддержки этого режима).",
+  autoRecoverDeadTunnelLabel: "Автовосстановление зависшего туннеля и обновление подписки",
+  autoRecoverDeadTunnelHint:
+    "Включено по умолчанию. Если работавший туннель потерял все воркеры на 45 секунд (или диагностика подтвердила, что сервер/порт/пароль перестали отвечать), программа закрывает мёртвый туннель для возврата интернета, обновляет подписку и автоматически переподключается к обновлённому или следующему серверу (макс. 2 попытки).",
   verboseLogsLabel: "Режим Debug (запись логов из ОЗУ на диск при выходе)",
   verboseLogsHint:
     "По умолчанию выключено. Логи всегда хранятся только в оперативной памяти (ОЗУ). Когда Debug включён, все события сохраняются в файл с датой и временем только при закрытии программы; когда выключен — на диск ничего не пишется (берегите SSD).",
@@ -1042,6 +1199,21 @@ const ru: Record<keyof typeof en, string> = {
   uriActiveSuffix: "(активно)",
   uriRegisteredToast: "Обработчики qwdtt:// и wdtt:// зарегистрированы в Windows",
   openConfigFolderBtn: "Открыть папку конфигов (%APPDATA%\\BetterPWDTT)",
+
+  secSubAutoUpdateTitle: "Автообновление подписок",
+  subAutoUpdateIntervalLegend: "Интервал фонового обновления",
+  subAutoUpdateOff: "Отключено (только вручную)",
+  subAutoUpdate3h: "Каждые 3 часа",
+  subAutoUpdate6h: "Каждые 6 часов",
+  subAutoUpdate12h: "Каждые 12 часов",
+  subAutoUpdateIntervalHint:
+    "Автоматически обновляет сохранённые подписки в фоне по истечении интервала. Никогда не запускается во время подключения или работы туннеля (откладывается до отключения) и безопасно прерывается при выходе.",
+  subAutoUpdateStartupLabel: "Обновлять подписки при каждом запуске",
+  subAutoUpdateStartupHint:
+    "Включено по умолчанию. Обновляет подписки один раз при запуске программы (до автоподключения, если оно включено). Согласовано с интервалом: даже если 3 часа уже прошли при старте, обновление выполнится ровно один раз.",
+  subAutoUpdateBadgePrefix: "Автообновление:",
+  subAutoUpdateBadgeOff: "выкл.",
+  subAutoUpdateBadgeStartup: "старт",
 
   secUpdatesTitle: "Проверка релизов GitHub",
   updatesEnabledBadge: "Включено",

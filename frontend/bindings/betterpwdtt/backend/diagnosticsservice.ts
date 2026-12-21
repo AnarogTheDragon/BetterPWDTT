@@ -22,6 +22,14 @@ export function CheckHashes(hashesRaw: string, vkAuthMode: string, vkAnonPath: s
     return $Call.ByID(1100319784, hashesRaw, vkAuthMode, vkAnonPath, captchaMode);
 }
 
+export function GetBlockedSitesPreset(): $CancellablePromise<string> {
+    return $Call.ByID(1958473199);
+}
+
+export function GetGeoIPRUInfo(): $CancellablePromise<$models.GeoIPRUInfo> {
+    return $Call.ByID(554656117);
+}
+
 export function PingAllProfiles(): $CancellablePromise<$models.PingResult[] | null> {
     return $Call.ByID(3679734833);
 }
@@ -44,4 +52,8 @@ export function StopDiagnostics(): $CancellablePromise<void> {
 
 export function TestBypassRules(rawRules: string): $CancellablePromise<$models.BypassBuildResult> {
     return $Call.ByID(990563927, rawRules);
+}
+
+export function TestBypassRulesForMode(rawRules: string, mode: string): $CancellablePromise<$models.BypassBuildResult> {
+    return $Call.ByID(775996169, rawRules, mode);
 }

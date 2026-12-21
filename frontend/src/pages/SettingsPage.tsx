@@ -370,6 +370,13 @@ export function SettingsPage({
   const dnsOptionFmt = formatDnsProviderOption(dnsOption, lang);
   const udpOptions = DNS_PROVIDER_OPTIONS.filter((o) => o.group === "udp");
   const dohOptions = DNS_PROVIDER_OPTIONS.filter((o) => o.group === "doh");
+  const isPlainUdpInterceptRisk =
+    dnsParts.mode === "google" ||
+    dnsParts.mode === "cloudflare" ||
+    (dnsParts.mode === "custom" &&
+      /(?:^|[\s,;])(8\.8\.8\.8|8\.8\.4\.4|1\.1\.1\.1|1\.0\.0\.1|208\.67\.222\.222|208\.67\.220\.220)(?::\d+)?(?:$|[\s,;])/.test(
+        dnsParts.customValue,
+      ));
 
   const currentVersion = appInfo?.version || updateResult?.currentVersion || "";
   const hardcodedRepo = appInfo?.githubRepo || updateResult?.repo || OFFICIAL_GITHUB_REPO;
@@ -747,8 +754,45 @@ export function SettingsPage({
               </button>
             </div>
             <span id="hint-godns" className="field-hint">
-              <span className="mono">{dnsOptionFmt.detail}</span> — {t("goDnsHint")}
+              <span className="mono">{dnsOptionFmt.detail}</span> - {t("goDnsHint")}
             </span>
+
+            {isPlainUdpInterceptRisk && (
+              <div
+                className="alert warn"
+                role="note"
+                style={{ marginBlockStart: 6, flexDirection: "column", alignItems: "flex-start" }}
+              >
+                <div style={{ display: "flex", alignItems: "flex-start", gap: 8 }}>
+                  <IconAlertCircle size={16} style={{ flexShrink: 0, marginTop: 2 }} aria-hidden="true" />
+                  <span style={{ fontSize: 12.5 }}>{t("goDnsUdpInterceptWarn")}</span>
+                </div>
+                <div className="row-actions">
+                  <button
+                    type="button"
+                    className="btn btn-sm btn-primary"
+                    disabled={isBusy}
+                    onClick={() => {
+                      setDnsProbeResult(null);
+                      applyImmediate({ ...draft, goDns: "doh-quad9" });
+                    }}
+                  >
+                    {t("switchToDohBtn")}
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    disabled={isBusy}
+                    onClick={() => {
+                      setDnsProbeResult(null);
+                      applyImmediate({ ...draft, goDns: "doh-yandex" });
+                    }}
+                  >
+                    {t("switchToYandexDohBtn")}
+                  </button>
+                </div>
+              </div>
+            )}
 
             {(dnsParts.mode === "custom" || dnsParts.mode === "doh") && (
               <div className="field" style={{ marginBlockStart: 8 }}>
@@ -811,7 +855,7 @@ export function SettingsPage({
                           [OK: {(dnsProbeResult.upstreams ?? []).join(", ")}]
                         </span>
                       )}{" "}
-                      — {dnsProbeResult.target} (
+                      - {dnsProbeResult.target} (
                       {(dnsProbeResult.addrs ?? []).join(", ")},{" "}
                       {dnsProbeResult.durationMs} ms)
                     </span>
@@ -909,6 +953,23 @@ export function SettingsPage({
                 {t("customDnsHint")}
               </span>
             )}
+          </div>
+
+          <div className="field" style={{ justifyContent: "center" }}>
+            <label className="checkbox-row">
+              <input
+                type="checkbox"
+                checked={Boolean(draft.blockOutsideDns)}
+                aria-describedby="hint-block-outside-dns"
+                onChange={(e) =>
+                  applyImmediate({ ...draft, blockOutsideDns: e.target.checked })
+                }
+              />
+              <span>{t("blockOutsideDnsLabel")}</span>
+            </label>
+            <span id="hint-block-outside-dns" className="field-hint">
+              {t("blockOutsideDnsHint")}
+            </span>
           </div>
 
           <div className="grid-2">
@@ -1221,6 +1282,27 @@ export function SettingsPage({
           </div>
 
           <div className="field">
+            <label className="checkbox-row" htmlFor="set-auto-recover-dead-tunnel">
+              <input
+                id="set-auto-recover-dead-tunnel"
+                type="checkbox"
+                checked={Boolean(draft.autoRecoverDeadTunnel)}
+                aria-describedby="hint-auto-recover-dead-tunnel"
+                onChange={(e) =>
+                  applyImmediate({
+                    ...draft,
+                    autoRecoverDeadTunnel: e.target.checked,
+                  })
+                }
+              />
+              <span>{t("autoRecoverDeadTunnelLabel")}</span>
+            </label>
+            <span id="hint-auto-recover-dead-tunnel" className="field-hint">
+              {t("autoRecoverDeadTunnelHint")}
+            </span>
+          </div>
+
+          <div className="field">
             <label className="checkbox-row" htmlFor="set-verbose-logs">
               <input
                 id="set-verbose-logs"
@@ -1286,6 +1368,76 @@ export function SettingsPage({
             {appInfo.configDir}
           </div>
         )}
+      </div>
+
+      {/* Subscriptions Auto-Update */}
+      <div className="card form-stack">
+        <div className="card-title">
+          <span>{t("secSubAutoUpdateTitle")}</span>
+          <span
+            className={`badge ${
+              draft.subAutoUpdateIntervalHours > 0 || draft.subAutoUpdateOnStartup ? "ok" : ""
+            }`}
+          >
+            {draft.subAutoUpdateIntervalHours > 0 || draft.subAutoUpdateOnStartup
+              ? [
+                  draft.subAutoUpdateIntervalHours > 0
+                    ? `${draft.subAutoUpdateIntervalHours}${lang === "ru" ? "ч" : "h"}`
+                    : "",
+                  draft.subAutoUpdateOnStartup ? t("subAutoUpdateBadgeStartup") : "",
+                ]
+                  .filter(Boolean)
+                  .join(" + ")
+              : t("subAutoUpdateBadgeOff")}
+          </span>
+        </div>
+
+        <fieldset className="settings-lock-fieldset form-stack" disabled={isBusy}>
+          <legend className="visually-hidden">{t("secSubAutoUpdateTitle")}</legend>
+          <div className="field">
+            <fieldset className="radio-group">
+              <legend>{t("subAutoUpdateIntervalLegend")}</legend>
+              {[
+                { val: 0, label: t("subAutoUpdateOff") },
+                { val: 3, label: t("subAutoUpdate3h") },
+                { val: 6, label: t("subAutoUpdate6h") },
+                { val: 12, label: t("subAutoUpdate12h") },
+              ].map((opt) => (
+                <label key={opt.val} className="radio-chip">
+                  <input
+                    type="radio"
+                    name="sub-auto-update-interval"
+                    value={opt.val}
+                    checked={draft.subAutoUpdateIntervalHours === opt.val}
+                    onChange={() =>
+                      applyImmediate({ ...draft, subAutoUpdateIntervalHours: opt.val })
+                    }
+                  />
+                  {opt.label}
+                </label>
+              ))}
+            </fieldset>
+            <span className="field-hint">{t("subAutoUpdateIntervalHint")}</span>
+          </div>
+
+          <div className="field">
+            <label className="checkbox-row" htmlFor="set-sub-autoupdate-startup">
+              <input
+                id="set-sub-autoupdate-startup"
+                type="checkbox"
+                checked={Boolean(draft.subAutoUpdateOnStartup)}
+                aria-describedby="hint-sub-autoupdate-startup"
+                onChange={(e) =>
+                  applyImmediate({ ...draft, subAutoUpdateOnStartup: e.target.checked })
+                }
+              />
+              <span>{t("subAutoUpdateStartupLabel")}</span>
+            </label>
+            <span id="hint-sub-autoupdate-startup" className="field-hint">
+              {t("subAutoUpdateStartupHint")}
+            </span>
+          </div>
+        </fieldset>
       </div>
 
       {/* GitHub Update Checker (Official repo hardcoded; auto-check disabled by default) */}

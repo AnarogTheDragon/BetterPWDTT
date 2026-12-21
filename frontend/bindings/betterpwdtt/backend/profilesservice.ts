@@ -113,6 +113,14 @@ export function SetActiveProfile(id: string): $CancellablePromise<void> {
 }
 
 /**
+ * StopAutoUpdate permanently stops the background auto-update scheduler and aborts any
+ * in-flight HTTP request cleanly during application shutdown.
+ */
+export function StopAutoUpdate(): $CancellablePromise<void> {
+    return $Call.ByID(3367761226);
+}
+
+/**
  * UnbindProfileSelfDevice releases the current device slot via /api/profile/unbind and refreshes status.
  */
 export function UnbindProfileSelfDevice(profileID: string): $CancellablePromise<$models.ProfileSelfStatus> {

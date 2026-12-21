@@ -1046,6 +1046,110 @@ func ProbeGoDNS(ctx context.Context, goDNSArg string, fallback []string) (addrs 
 	return resolved, time.Since(t0).Milliseconds(), err
 }
 
+// IsGoDNSDoH reports whether goDNSArg specifies an encrypted DNS-over-HTTPS provider or URL.
+func IsGoDNSDoH(goDNSArg string) bool {
+	return goDNSIsDoH(goDNSArg)
+}
+
+// NewGoDNSResolver builds an isolated Go net.Resolver backed by the configured GoDNS/DoH chain
+// without modifying net.DefaultResolver.
+func NewGoDNSResolver(goDNSArg string, fallback []string) *net.Resolver {
+	if strings.TrimSpace(goDNSArg) == "" {
+		goDNSArg = "yandex"
+	}
+	ups := buildDNSUpstreams(goDNSArg, fallback)
+	if len(ups) == 0 {
+		return net.DefaultResolver
+	}
+	chain := newDNSChain(goDNSLabel(goDNSArg), ups)
+	return &net.Resolver{
+		PreferGo: true,
+		Dial: func(dctx context.Context, _, _ string) (net.Conn, error) {
+			return &chainConn{chain: chain, ctx: dctx}, nil
+		},
+	}
+}
+
+// ResolveHostViaDoH resolves IPv4 addresses for host strictly over encrypted DNS-over-HTTPS (HTTPS/443),
+// avoiding plain UDP port 53 interception. It tries preferredGoDNS first when it is a DoH preset/URL,
+// then Quad9 DoH, Cloudflare DoH, and Yandex DoH.
+func ResolveHostViaDoH(ctx context.Context, host string, preferredGoDNS string) ([]string, string, error) {
+	host = strings.TrimSpace(strings.TrimSuffix(host, "."))
+	if host == "" {
+		return nil, "", errors.New("empty hostname")
+	}
+	if ip := net.ParseIP(host); ip != nil {
+		if v4 := ip.To4(); v4 != nil {
+			return []string{v4.String()}, "direct-ip", nil
+		}
+		return nil, "", fmt.Errorf("%q is not an IPv4 address", host)
+	}
+
+	candidates := make([]string, 0, 4)
+	seenCand := map[string]bool{}
+	addCand := func(v string) {
+		v = strings.TrimSpace(v)
+		low := strings.ToLower(v)
+		if v == "" || seenCand[low] || !goDNSIsDoH(v) {
+			return
+		}
+		seenCand[low] = true
+		candidates = append(candidates, v)
+	}
+	addCand(preferredGoDNS)
+	addCand("doh-quad9")
+	addCand("doh-cloudflare")
+	addCand("doh-yandex")
+
+	var lastErr error
+	for _, cand := range candidates {
+		if ctx.Err() != nil {
+			return nil, "", ctx.Err()
+		}
+		eps := goDoHEndpointsForArg(cand)
+		ups := make([]dnsUpstream, 0, len(eps))
+		for _, ep := range eps {
+			ups = append(ups, dnsUpstream{kind: "doh", addr: ep})
+		}
+		if len(ups) == 0 {
+			continue
+		}
+		label := goDNSLabel(cand)
+		chain := newDNSChain(label, ups)
+		r := &net.Resolver{
+			PreferGo: true,
+			Dial: func(dctx context.Context, _, _ string) (net.Conn, error) {
+				return &chainConn{chain: chain, ctx: dctx}, nil
+			},
+		}
+		lctx, cancel := context.WithTimeout(ctx, 4500*time.Millisecond)
+		addrs, err := r.LookupIPAddr(lctx, host)
+		cancel()
+		if err != nil {
+			lastErr = err
+			continue
+		}
+		seenIP := map[string]bool{}
+		var ips []string
+		for _, a := range addrs {
+			if v4 := a.IP.To4(); v4 != nil {
+				s := v4.String()
+				if !seenIP[s] {
+					seenIP[s] = true
+					ips = append(ips, s)
+				}
+			}
+		}
+		if len(ips) > 0 {
+			return ips, label, nil
+		}
+	}
+	if lastErr == nil {
+		lastErr = fmt.Errorf("no IPv4 A records found for %s via DoH", host)
+	}
+	return nil, "", lastErr
+}
+
 // ParseTurnHosts parses comma/space-separated custom TURN host entries.
 func ParseTurnHosts(s string) []string {
 	return parseTurnHosts(s)

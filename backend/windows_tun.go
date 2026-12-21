@@ -69,10 +69,19 @@ var vkBaseExcludeCIDRs = []string{
 }
 
 type persistedRoutesState struct {
-	Iface         string   `json:"iface"`
-	Gateway       string   `json:"gateway"`
-	ExcludeCIDRs  []string `json:"excludeCidrs"`
-	TunnelCIDRs   []string `json:"tunnelCidrs"`
+	Iface           string   `json:"iface"`
+	Gateway         string   `json:"gateway"`
+	ExcludeCIDRs    []string `json:"excludeCidrs"`
+	TunnelCIDRs     []string `json:"tunnelCidrs"`
+	RuGeoIPExcluded bool     `json:"ruGeoIpExcluded,omitempty"`
+}
+
+// TunApplyOptions controls DNS, split routing, offline GeoIP bypass, and WFP DNS leak guard behavior.
+type TunApplyOptions struct {
+	CustomDNS       string
+	Whitelist       bool
+	ExcludeRuGeoIP  bool
+	BlockOutsideDNS bool
 }
 
 func routesStatePath() string {
@@ -182,24 +191,29 @@ func (b *WintunRawBridge) Close() {
 
 // WindowsTunManager manages Wintun interface, wireguard-go, and Windows routes for VPN & RawTUN modes.
 type WindowsTunManager struct {
-	mu                  sync.Mutex
-	activeTun           tun.Device
-	activeWG            *device.Device
-	activeRaw           *WintunRawBridge
-	physGW              string
-	activeExcludeCIDRs  []string
-	activeTunnelCIDRs   []string
-	excludeSet          map[string]bool
+	mu                 sync.Mutex
+	activeTun          tun.Device
+	activeWG           *device.Device
+	activeRaw          *WintunRawBridge
+	physGW             string
+	physLUID           uint64
+	physIfIndex        uint32
+	ruGeoIPExcluded    bool
+	activeExcludeCIDRs []string
+	activeTunnelCIDRs  []string
+	excludeSet         map[string]bool
+	dnsGuard           *wfpDNSLeakGuard
 }
 
 func NewWindowsTunManager() *WindowsTunManager {
 	return &WindowsTunManager{
 		excludeSet: map[string]bool{},
+		dnsGuard:   &wfpDNSLeakGuard{},
 	}
 }
 
 // ApplyWG brings up Wintun + wireguard-go and installs split-default + bypass routes.
-func (m *WindowsTunManager) ApplyWG(conf string, turnIPs, bypassCIDRs []string, customDNS string, whitelist bool, logf func(string)) error {
+func (m *WindowsTunManager) ApplyWG(conf string, turnIPs, bypassCIDRs []string, opts TunApplyOptions, logf func(string)) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.teardownLocked()
@@ -246,7 +260,7 @@ func (m *WindowsTunManager) ApplyWG(conf string, turnIPs, bypassCIDRs []string, 
 		return fmt.Errorf("WireGuard Up: %w", err)
 	}
 
-	if err := m.configureInterfaceAndRoutesLocked(addr, dnsCSV, customDNS, mtuVal, turnIPs, bypassCIDRs, whitelist, logf); err != nil {
+	if err := m.configureInterfaceAndRoutesLocked(addr, dnsCSV, mtuVal, turnIPs, bypassCIDRs, opts, logf); err != nil {
 		m.teardownLocked()
 		return err
 	}
@@ -255,7 +269,7 @@ func (m *WindowsTunManager) ApplyWG(conf string, turnIPs, bypassCIDRs []string, 
 }
 
 // ApplyRaw brings up Wintun without WireGuard and returns a RawPacketIO bridge for core.Dispatcher.
-func (m *WindowsTunManager) ApplyRaw(rawConf string, turnIPs, bypassCIDRs []string, customDNS string, whitelist bool, logf func(string)) (core.RawPacketIO, error) {
+func (m *WindowsTunManager) ApplyRaw(rawConf string, turnIPs, bypassCIDRs []string, opts TunApplyOptions, logf func(string)) (core.RawPacketIO, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.teardownLocked()
@@ -284,7 +298,7 @@ func (m *WindowsTunManager) ApplyRaw(rawConf string, turnIPs, bypassCIDRs []stri
 	}
 	m.activeTun = tunDev
 
-	if err := m.configureInterfaceAndRoutesLocked(ipAddr+"/16", dnsCSV, customDNS, mtuVal, turnIPs, bypassCIDRs, whitelist, logf); err != nil {
+	if err := m.configureInterfaceAndRoutesLocked(ipAddr+"/16", dnsCSV, mtuVal, turnIPs, bypassCIDRs, opts, logf); err != nil {
 		m.teardownLocked()
 		return nil, err
 	}
@@ -296,10 +310,10 @@ func (m *WindowsTunManager) ApplyRaw(rawConf string, turnIPs, bypassCIDRs []stri
 }
 
 func (m *WindowsTunManager) configureInterfaceAndRoutesLocked(
-	cidrAddr, dnsCSV, customDNS string,
+	cidrAddr, dnsCSV string,
 	mtuVal int,
 	turnIPs, userBypassCIDRs []string,
-	whitelist bool,
+	opts TunApplyOptions,
 	logf func(string),
 ) error {
 	host, mask, err := parseCIDRMask(cidrAddr)
@@ -307,9 +321,11 @@ func (m *WindowsTunManager) configureInterfaceAndRoutesLocked(
 		return fmt.Errorf("invalid tunnel IP %q", cidrAddr)
 	}
 
-	// Discover physical gateway before touching tunnel routes
-	gw, _ := DiscoverWindowsDNSAndGateway()
+	// Discover physical gateway + interface LUID before touching tunnel routes.
+	gw, physLUID, physIdx := discoverPhysicalRouteTarget()
 	m.physGW = gw
+	m.physLUID = physLUID
+	m.physIfIndex = physIdx
 	if gw != "" {
 		logf(appTrf("Physical gateway: %s", "Физический шлюз: %s", gw))
 	}
@@ -324,8 +340,8 @@ func (m *WindowsTunManager) configureInterfaceAndRoutesLocked(
 	_, _ = runHiddenCmd("netsh", "interface", "ip", "set", "interface",
 		"interface="+wintunAdapterName, "metric=5", "store=active")
 
-	// Apply DNS servers on Wintun adapter (user customDns overrides server-pushed DNS)
-	dnsList := resolveTunnelDNSList(dnsCSV, customDNS)
+	// Apply DNS servers on Wintun adapter (user customDns overrides server-pushed DNS).
+	dnsList := resolveTunnelDNSList(dnsCSV, opts.CustomDNS)
 	if len(dnsList) > 0 {
 		logf(appTrf("Tunnel DNS: %s", "DNS туннеля: %s", strings.Join(dnsList, ", ")))
 		_, _ = runHiddenCmd("netsh", "interface", "ip", "set", "dnsservers",
@@ -336,48 +352,87 @@ func (m *WindowsTunManager) configureInterfaceAndRoutesLocked(
 		}
 	}
 
-	// Install physical-gateway bypass routes for TURN relays, VK CIDRs, and user bypasses
+	// Install physical-gateway bypass routes for TURN relays, VK CIDRs, user bypasses, and optional offline RU GeoIP.
 	m.excludeSet = map[string]bool{}
-	var excludes []string
+	m.ruGeoIPExcluded = false
+	var smallExcludes []string
+	var geoIPAdded int
 	if gw != "" {
-		candidates := make([]string, 0, len(turnIPs)+len(vkBaseExcludeCIDRs)+len(userBypassCIDRs))
+		baseCandidates := make([]string, 0, len(turnIPs)+len(vkBaseExcludeCIDRs)+len(userBypassCIDRs))
 		for _, ip := range turnIPs {
 			if parsed := net.ParseIP(strings.TrimSpace(ip)); parsed != nil && parsed.To4() != nil {
-				candidates = append(candidates, parsed.String()+"/32")
+				baseCandidates = append(baseCandidates, parsed.String()+"/32")
 			}
 		}
-		candidates = append(candidates, vkBaseExcludeCIDRs...)
-		if !whitelist {
-			candidates = append(candidates, userBypassCIDRs...)
+		baseCandidates = append(baseCandidates, vkBaseExcludeCIDRs...)
+		if !opts.Whitelist {
+			baseCandidates = append(baseCandidates, userBypassCIDRs...)
 		}
-		for _, c := range candidates {
-			c = strings.TrimSpace(c)
-			if c == "" || m.excludeSet[c] {
-				continue
-			}
-			rIP, rMask, rErr := parseCIDRMask(c)
-			if rErr != nil {
-				continue
-			}
-			if _, err := runHiddenCmd("route", "add", rIP, "mask", rMask, gw); err == nil {
+
+		if physLUID != 0 || physIdx != 0 {
+			added, _, failed := addIPv4RoutesViaIPHelper(physLUID, physIdx, gw, 1, baseCandidates)
+			for _, c := range added {
 				m.excludeSet[c] = true
-				excludes = append(excludes, c)
-			} else {
-				core.VerboseErrorf("[ROUTE] exclude route add %s/%s via %s failed: %v", rIP, rMask, gw, err)
+				smallExcludes = append(smallExcludes, c)
+			}
+			if failed > 0 {
+				core.VerboseWarnf("[ROUTE] %d base exclude route(s) failed via IP Helper", failed)
+			}
+		} else {
+			for _, c := range baseCandidates {
+				c = strings.TrimSpace(c)
+				if c == "" || m.excludeSet[c] {
+					continue
+				}
+				rIP, rMask, rErr := parseCIDRMask(c)
+				if rErr != nil {
+					continue
+				}
+				if _, err := runHiddenCmd("route", "add", rIP, "mask", rMask, gw); err == nil {
+					m.excludeSet[c] = true
+					smallExcludes = append(smallExcludes, c)
+				} else {
+					core.VerboseErrorf("[ROUTE] exclude route add %s/%s via %s failed: %v", rIP, rMask, gw, err)
+				}
+			}
+		}
+
+		if !opts.Whitelist && opts.ExcludeRuGeoIP {
+			ruCIDRs := GeoIPRUCIDRs()
+			if len(ruCIDRs) > 0 && (physLUID != 0 || physIdx != 0) {
+				addedGeo, _, failedGeo := addIPv4RoutesViaIPHelper(physLUID, physIdx, gw, 1, ruCIDRs)
+				geoIPAdded = len(addedGeo)
+				m.ruGeoIPExcluded = true
+				logf(appTrf(
+					"[TUN] Russia Mode (offline GeoIP RU): added %d direct bypass route(s) via %s (skipped/failed=%d)",
+					"[TUN] Режим России (офлайн GeoIP RU): добавлено %d прямых маршрутов через %s (пропущено/ошибок=%d)",
+					geoIPAdded, gw, failedGeo,
+				))
+			} else if len(ruCIDRs) > 0 {
+				logf(appTr(
+					"[TUN] Warning: physical adapter LUID unavailable; skipped offline Russia GeoIP routes",
+					"[TUN] Предупреждение: не определён LUID физического адаптера; офлайн-маршруты GeoIP RU пропущены",
+				))
 			}
 		}
 	}
-	m.activeExcludeCIDRs = excludes
+	m.activeExcludeCIDRs = smallExcludes
 	if gw != "" {
-		logf(appTrf("[TUN] Bypass exclusions via gateway %s: added %d route(s)", "[TUN] Исключения (bypass) через шлюз %s: добавлено %d маршрут(ов)", gw, len(excludes)))
+		logf(appTrf("[TUN] Bypass exclusions via gateway %s: added %d base route(s)", "[TUN] Исключения (bypass) через шлюз %s: добавлено %d базовых маршрут(ов)", gw, len(smallExcludes)))
 	}
 
-	// Install tunnel routes (split default 0.0.0.0/1 + 128.0.0.0/1, or whitelist-only CIDRs)
+	// Install tunnel routes (split default 0.0.0.0/1 + 128.0.0.0/1, or whitelist-only CIDRs).
 	var tunnelTargets []string
-	if whitelist {
+	if opts.Whitelist {
 		for _, c := range userBypassCIDRs {
 			if _, _, err := parseCIDRMask(c); err == nil {
 				tunnelTargets = append(tunnelTargets, c)
+			}
+		}
+		// Ensure tunnel DNS servers route through Wintun when DNS leak guard is active in Whitelist mode.
+		if opts.BlockOutsideDNS {
+			for _, dnsIP := range dnsList {
+				tunnelTargets = append(tunnelTargets, dnsIP+"/32")
 			}
 		}
 	} else {
@@ -387,16 +442,53 @@ func (m *WindowsTunManager) configureInterfaceAndRoutesLocked(
 	m.activeTunnelCIDRs = append([]string(nil), tunnelTargets...)
 	m.saveRoutesStateLocked()
 	var appliedTunnel []string
-	for _, cidr := range tunnelTargets {
-		if out, err := runHiddenCmd("netsh", "interface", "ip", "add", "route", cidr, wintunAdapterName, "metric=5", "store=active"); err != nil {
-			logf(fmt.Sprintf("Route warning %s: %v (%s)", cidr, err, out))
-		} else {
-			appliedTunnel = append(appliedTunnel, cidr)
+	tunLUID, tunIndices := findInterfaceLUIDAndIndices(wintunAdapterName)
+	var tunIdx uint32
+	for idx := range tunIndices {
+		tunIdx = idx
+		break
+	}
+	if opts.Whitelist && len(tunnelTargets) > 8 && (tunLUID != 0 || tunIdx != 0) {
+		addedTun, _, failedTun := addIPv4RoutesViaIPHelper(tunLUID, tunIdx, "0.0.0.0", 5, tunnelTargets)
+		appliedTunnel = addedTun
+		if failedTun > 0 {
+			core.VerboseWarnf("[ROUTE] %d whitelist tunnel route(s) failed via IP Helper", failedTun)
+		}
+	} else {
+		for _, cidr := range tunnelTargets {
+			if out, err := runHiddenCmd("netsh", "interface", "ip", "add", "route", cidr, wintunAdapterName, "metric=5", "store=active"); err != nil {
+				logf(fmt.Sprintf("Route warning %s: %v (%s)", cidr, err, out))
+			} else {
+				appliedTunnel = append(appliedTunnel, cidr)
+			}
 		}
 	}
 	m.activeTunnelCIDRs = appliedTunnel
 	m.saveRoutesStateLocked()
-	logf(appTrf("[TUN] Tunnel routes (%s): %s", "[TUN] Маршруты туннеля (%s): %s", wintunAdapterName, strings.Join(appliedTunnel, ", ")))
+	if len(appliedTunnel) <= 6 {
+		logf(appTrf("[TUN] Tunnel routes (%s): %s", "[TUN] Маршруты туннеля (%s): %s", wintunAdapterName, strings.Join(appliedTunnel, ", ")))
+	} else {
+		logf(appTrf("[TUN] Tunnel routes (%s): %d whitelist route(s) installed", "[TUN] Маршруты туннеля (%s): установлено %d маршрутов белого списка", wintunAdapterName, len(appliedTunnel)))
+	}
+
+	// Activate dynamic WFP DNS leak protection if enabled by the user.
+	if opts.BlockOutsideDNS && m.dnsGuard != nil {
+		if tunLUID == 0 {
+			tunLUID, _ = findInterfaceLUIDAndIndices(wintunAdapterName)
+		}
+		if err := m.dnsGuard.Enable(tunLUID); err != nil {
+			logf(appTrf(
+				"[TUN] Warning: Windows DNS leak protection (WFP) could not be enabled: %v",
+				"[TUN] Предупреждение: не удалось включить защиту от утечек DNS (WFP): %v",
+				err,
+			))
+		} else {
+			logf(appTr(
+				"[TUN] Windows DNS leak protection (dynamic WFP) enabled: blocking outside plaintext port 53 (IPv4/IPv6)",
+				"[TUN] Защита от утечек DNS Windows (динамический WFP) включена: открытый порт 53 вне туннеля (IPv4/IPv6) заблокирован",
+			))
+		}
+	}
 	return nil
 }
 
@@ -408,6 +500,7 @@ func (m *WindowsTunManager) AddDynamicExcludeIPs(ips []string) {
 		return
 	}
 	changed := false
+	var pending []string
 	for _, raw := range ips {
 		parsed := net.ParseIP(strings.TrimSpace(raw))
 		if parsed == nil || parsed.To4() == nil {
@@ -417,13 +510,30 @@ func (m *WindowsTunManager) AddDynamicExcludeIPs(ips []string) {
 		if m.excludeSet[cidr] {
 			continue
 		}
-		if _, err := runHiddenCmd("route", "add", parsed.String(), "mask", "255.255.255.255", m.physGW); err == nil {
+		pending = append(pending, cidr)
+	}
+	if len(pending) == 0 {
+		return
+	}
+	if m.physLUID != 0 || m.physIfIndex != 0 {
+		added, _, _ := addIPv4RoutesViaIPHelper(m.physLUID, m.physIfIndex, m.physGW, 1, pending)
+		for _, cidr := range added {
 			m.excludeSet[cidr] = true
 			m.activeExcludeCIDRs = append(m.activeExcludeCIDRs, cidr)
 			changed = true
-			core.DebugLogf("[ROUTE] dynamic exclude route added: %s via %s", parsed.String(), m.physGW)
-		} else {
-			core.VerboseErrorf("[ROUTE] dynamic exclude route add %s via %s failed: %v", parsed.String(), m.physGW, err)
+			core.DebugLogf("[ROUTE] dynamic exclude route added: %s via %s", cidr, m.physGW)
+		}
+	} else {
+		for _, cidr := range pending {
+			ip := strings.TrimSuffix(cidr, "/32")
+			if _, err := runHiddenCmd("route", "add", ip, "mask", "255.255.255.255", m.physGW); err == nil {
+				m.excludeSet[cidr] = true
+				m.activeExcludeCIDRs = append(m.activeExcludeCIDRs, cidr)
+				changed = true
+				core.DebugLogf("[ROUTE] dynamic exclude route added: %s via %s", ip, m.physGW)
+			} else {
+				core.VerboseErrorf("[ROUTE] dynamic exclude route add %s via %s failed: %v", ip, m.physGW, err)
+			}
 		}
 	}
 	if changed {
@@ -441,6 +551,9 @@ func (m *WindowsTunManager) CloseDevices() {
 }
 
 func (m *WindowsTunManager) closeDevicesLocked() {
+	if m.dnsGuard != nil {
+		m.dnsGuard.Disable()
+	}
 	if m.activeRaw != nil {
 		m.activeRaw.Close()
 		m.activeRaw = nil
@@ -462,27 +575,31 @@ func (m *WindowsTunManager) Teardown() {
 }
 
 func (m *WindowsTunManager) teardownLocked() {
-	hadState := m.activeRaw != nil || m.activeWG != nil || m.activeTun != nil || len(m.activeExcludeCIDRs) > 0 || len(m.activeTunnelCIDRs) > 0
+	hadState := m.activeRaw != nil || m.activeWG != nil || m.activeTun != nil || len(m.activeExcludeCIDRs) > 0 || len(m.activeTunnelCIDRs) > 0 || m.ruGeoIPExcluded
 	m.closeDevicesLocked()
-	resetBetterPWDTTAdapterConfig(wintunAdapterName, m.physGW, m.activeExcludeCIDRs, m.activeTunnelCIDRs, func(msg string) {
+	resetBetterPWDTTAdapterConfig(wintunAdapterName, m.physGW, m.activeExcludeCIDRs, m.activeTunnelCIDRs, m.ruGeoIPExcluded, func(msg string) {
 		core.DebugLogf("[TUN] %s", msg)
 	})
 	if hadState {
-		core.DebugLogf("[TUN] Teardown complete (excludes=%d, tunnelRoutes=%d)", len(m.activeExcludeCIDRs), len(m.activeTunnelCIDRs))
+		core.DebugLogf("[TUN] Teardown complete (excludes=%d, ruGeoIP=%v, tunnelRoutes=%d)", len(m.activeExcludeCIDRs), m.ruGeoIPExcluded, len(m.activeTunnelCIDRs))
 	}
 	m.activeExcludeCIDRs = nil
 	m.excludeSet = map[string]bool{}
 	m.physGW = ""
+	m.physLUID = 0
+	m.physIfIndex = 0
+	m.ruGeoIPExcluded = false
 	m.activeTunnelCIDRs = nil
 	_ = os.Remove(routesStatePath())
 }
 
 func (m *WindowsTunManager) saveRoutesStateLocked() {
 	data, _ := json.Marshal(persistedRoutesState{
-		Iface:        wintunAdapterName,
-		Gateway:      m.physGW,
-		ExcludeCIDRs: m.activeExcludeCIDRs,
-		TunnelCIDRs:  m.activeTunnelCIDRs,
+		Iface:           wintunAdapterName,
+		Gateway:         m.physGW,
+		ExcludeCIDRs:    m.activeExcludeCIDRs,
+		TunnelCIDRs:     m.activeTunnelCIDRs,
+		RuGeoIPExcluded: m.ruGeoIPExcluded,
 	})
 	_ = AtomicWrite(routesStatePath(), data, 0o600)
 }
@@ -495,17 +612,16 @@ func CleanupStaleRoutes(logf func(string)) {
 	}
 	var st persistedRoutesState
 	if json.Unmarshal(raw, &st) == nil {
-		for _, cidr := range st.ExcludeCIDRs {
-			if ip, mask, err := parseCIDRMask(cidr); err == nil && ip != "" {
-				if st.Gateway != "" {
-					_, _ = runHiddenCmdQuiet("route", "delete", ip, "mask", mask, st.Gateway)
-				} else {
-					_, _ = runHiddenCmdQuiet("route", "delete", ip)
-				}
-			}
+		iface := st.Iface
+		if strings.TrimSpace(iface) == "" {
+			iface = wintunAdapterName
 		}
-		for _, cidr := range st.TunnelCIDRs {
-			_, _ = runHiddenCmdQuiet("netsh", "interface", "ip", "delete", "route", cidr, st.Iface)
+		cleanupRoutesViaIPHelper(iface, st.Gateway, st.ExcludeCIDRs, st.RuGeoIPExcluded, logf)
+		for i, cidr := range st.TunnelCIDRs {
+			if i >= 16 {
+				break
+			}
+			_, _ = runHiddenCmdQuiet("netsh", "interface", "ip", "delete", "route", cidr, iface)
 		}
 		if logf != nil {
 			logf(appTr("Cleaned up leftover routes from previous session", "Очищены незакрытые маршруты прошлой сессии"))

@@ -59,9 +59,10 @@ type Settings struct {
 	Workers       int      `json:"workers"`       // default workers per hash (1..64)
 	AccountPerHash int     `json:"accountPerHash"`
 
-	GoDNS       string   `json:"goDns"`       // "yandex" | "cloudflare" | "google" | "adguard" | "quad9" | "system" | custom URL
-	DNSFallback []string `json:"dnsFallback"` // fallback DoH/DNS entries
-	CustomDNS   string   `json:"customDns"`   // optional comma-separated IPv4 DNS for Wintun adapter
+	GoDNS           string   `json:"goDns"`           // "yandex" | "cloudflare" | "google" | "adguard" | "quad9" | "system" | custom URL
+	DNSFallback     []string `json:"dnsFallback"`     // fallback DoH/DNS entries
+	CustomDNS       string   `json:"customDns"`       // optional comma-separated IPv4 DNS for Wintun adapter
+	BlockOutsideDNS bool     `json:"blockOutsideDns"` // dynamic WFP guard blocking plaintext port 53 outside Wintun (IPv4/IPv6)
 
 	SocksAddr      string `json:"socksAddr"`
 	SocksAuth      bool   `json:"socksAuth"`
@@ -71,12 +72,18 @@ type Settings struct {
 
 	DiagAuto              bool `json:"diagAuto"`
 	ConnectTimeoutEnabled bool `json:"connectTimeoutEnabled"`
+	AutoRecoverDeadTunnel bool `json:"autoRecoverDeadTunnel"`
 	DefaultDirectPort     int  `json:"defaultDirectPort"`
 	DefaultRawPort        int  `json:"defaultRawPort"`
 
 	// Split tunneling: IP / CIDR / wildcard / domain-resolved routing ONLY (no .exe filter).
-	BypassMode  string `json:"bypassMode"`  // "all" | "exclude" | "whitelist"
-	BypassRules string `json:"bypassRules"` // newline-separated rules
+	BypassMode    string `json:"bypassMode"`    // "all" | "exclude" | "whitelist"
+	BypassRules   string `json:"bypassRules"`   // newline-separated rules
+	BypassRuGeoIP bool   `json:"bypassRuGeoIp"` // offline Russia GeoIP direct bypass (active in exclude mode)
+
+	// Subscription auto-update settings (safe against startup races, active tunnel, and shutdown).
+	SubAutoUpdateIntervalHours int  `json:"subAutoUpdateIntervalHours"` // 0 (off) | 3 (default) | 6 | 12
+	SubAutoUpdateOnStartup     bool `json:"subAutoUpdateOnStartup"`     // true by default
 
 	// Update checker: target repository is hardcoded to UpdateGitHubRepo and cannot be altered via config/UI.
 	// Auto-checks at startup are disabled by default; manual "Check Now" always queries UpdateGitHubRepo.
@@ -153,6 +160,7 @@ func DefaultSettings() Settings {
 		AutoStart:             false,
 		AutoConnect:           false,
 		ConnectTimeoutEnabled: true,
+		AutoRecoverDeadTunnel: true,
 		VerboseLogs:           false,
 		LogsAutoScroll:        true,
 		Mode:               "vpn",
@@ -171,9 +179,11 @@ func DefaultSettings() Settings {
 		DiagAuto:           true,
 		DefaultDirectPort:  56002,
 		DefaultRawPort:     56003,
-		BypassMode:         "all",
-		BypassRules:        "",
-		UpdateCheckEnabled: false,
+		BypassMode:                 "all",
+		BypassRules:                "",
+		SubAutoUpdateIntervalHours: 3,
+		SubAutoUpdateOnStartup:     true,
+		UpdateCheckEnabled:         false,
 		UpdateRepo:         UpdateGitHubRepo,
 	}
 }
@@ -443,6 +453,11 @@ func ValidateSettings(s Settings) error {
 	if len(s.BypassRules) > maxBypassRuleBytes || containsControlChars(s.BypassRules) {
 		return errors.New("bypass rules contain invalid control characters or exceed 64 KB")
 	}
+	switch s.SubAutoUpdateIntervalHours {
+	case 0, 3, 6, 12:
+	default:
+		return fmt.Errorf("invalid subscription auto-update interval %d (must be 0, 3, 6, or 12 hours)", s.SubAutoUpdateIntervalHours)
+	}
 	if s.LastUpdateCheckAt < 0 {
 		return errors.New("invalid negative update timestamp")
 	}
@@ -625,6 +640,15 @@ func sanitizeSettings(s Settings) (Settings, []string) {
 		s.BypassRules = ""
 		fixes = append(fixes, "bypassRules")
 	}
+	if s.BypassMode != "exclude" && s.BypassRuGeoIP {
+		s.BypassRuGeoIP = false
+	}
+	switch s.SubAutoUpdateIntervalHours {
+	case 0, 3, 6, 12:
+	default:
+		s.SubAutoUpdateIntervalHours = def.SubAutoUpdateIntervalHours
+		fixes = append(fixes, "subAutoUpdateIntervalHours")
+	}
 
 	trimmedRepo := strings.TrimSpace(strings.Trim(s.UpdateRepo, "/"))
 	if trimmedRepo != "" && trimmedRepo != UpdateGitHubRepo {
@@ -678,6 +702,15 @@ func strictDecodeSettingsBytes(raw []byte) (Settings, error) {
 		}
 		if _, hasConnectTimeout := rawKeys["connectTimeoutEnabled"]; !hasConnectTimeout {
 			disk.ConnectTimeoutEnabled = true
+		}
+		if _, hasAutoRecover := rawKeys["autoRecoverDeadTunnel"]; !hasAutoRecover {
+			disk.AutoRecoverDeadTunnel = true
+		}
+		if _, hasSubInterval := rawKeys["subAutoUpdateIntervalHours"]; !hasSubInterval {
+			disk.SubAutoUpdateIntervalHours = 3
+		}
+		if _, hasSubStartup := rawKeys["subAutoUpdateOnStartup"]; !hasSubStartup {
+			disk.SubAutoUpdateOnStartup = true
 		}
 	}
 	if encPass := disk.SocksPass; encPass != "" {
@@ -980,13 +1013,19 @@ func (s *SettingsService) SetActiveSelection(profileID, groupID string) error {
 		return errSettingsLockedWhileActive
 	}
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	s.ensureLoadedLocked()
+	changed := s.settings.ActiveProfileID != profileID || (groupID != "" && s.settings.ActiveGroupID != groupID)
 	s.settings.ActiveProfileID = profileID
 	if groupID != "" {
 		s.settings.ActiveGroupID = groupID
 	}
-	return s.persistLocked()
+	err := s.persistLocked()
+	snap := s.settings
+	s.mu.Unlock()
+	if err == nil && changed {
+		emitEvent("settings:changed", snap)
+	}
+	return err
 }
 
 func (s *SettingsService) GetAppInfo() AppInfo {
@@ -1189,7 +1228,7 @@ func (s *SettingsService) GenerateBugReport(recentLogs []string) string {
 	b.WriteString(fmt.Sprintf("Elevated: %v\n", info.IsAdmin))
 	b.WriteString(fmt.Sprintf("Mode: %s | Obfs: %s | NoDTLS: %v | Transport: %s\n", st.Mode, st.ObfsMode, st.NoDTLS, st.TurnTransport))
 	b.WriteString(fmt.Sprintf("VK Auth: %s | AnonPath: %s | Captcha: %s\n", st.VkAuthMode, st.VkAnonPath, st.CaptchaMode))
-	b.WriteString(fmt.Sprintf("GoDNS: %s | BypassMode: %s (%d rules)\n", st.GoDNS, st.BypassMode, len(ParseBypassRules(st.BypassRules))))
+	b.WriteString(fmt.Sprintf("GoDNS: %s | BlockOutsideDNS: %v | BypassMode: %s | BypassRuGeoIP: %v (%d rules) | SubAutoUpdate: %dh (startup=%v) | AutoRecoverDeadTunnel: %v\n", st.GoDNS, st.BlockOutsideDNS, st.BypassMode, st.BypassRuGeoIP, len(ParseBypassRules(st.BypassRules)), st.SubAutoUpdateIntervalHours, st.SubAutoUpdateOnStartup, st.AutoRecoverDeadTunnel))
 	b.WriteString(fmt.Sprintf("ConfigDir: %s\n\n", info.ConfigDir))
 	b.WriteString("=== Recent Logs ===\n")
 	for _, line := range recentLogs {

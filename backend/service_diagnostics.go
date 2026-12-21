@@ -380,14 +380,31 @@ func (s *DiagnosticsService) StopDiagnostics() error {
 }
 
 func (s *DiagnosticsService) TestBypassRules(rawRules string) BypassBuildResult {
+	mode := "exclude"
+	if s.settings != nil {
+		mode = s.settings.GetSettings().BypassMode
+	}
+	return s.TestBypassRulesForMode(rawRules, mode)
+}
+
+func (s *DiagnosticsService) TestBypassRulesForMode(rawRules, mode string) BypassBuildResult {
 	st := DefaultSettings()
 	if s.settings != nil {
 		st = s.settings.GetSettings()
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
 	defer cancel()
 	ClearBypassResolveCache()
-	res := BuildBypassCIDRs(ctx, rawRules, effectiveDNSFallback(st.DNSFallback))
-	AppLog("INFO", appTrf("[DIAG] Tested split routing rules: resolved=%d, unresolved=%d", "[DIAG] Проверка правил обхода: резолвлено=%d, не удалось=%d", len(res.CIDRs), len(res.Unresolved)))
+	preferDoH := strings.EqualFold(strings.TrimSpace(mode), "whitelist")
+	res := BuildBypassCIDRsWithOptions(ctx, rawRules, st.GoDNS, effectiveDNSFallback(st.DNSFallback), preferDoH)
+	AppLog("INFO", appTrf("[DIAG] Tested split routing rules (mode=%s, preferDoH=%v): resolved=%d, unresolved=%d", "[DIAG] Проверка правил маршрутизации (режим=%s, DoH=%v): резолвлено=%d, не удалось=%d", mode, preferDoH, len(res.CIDRs), len(res.Unresolved)))
 	return res
+}
+
+func (s *DiagnosticsService) GetGeoIPRUInfo() GeoIPRUInfo {
+	return GetGeoIPRUInfo()
+}
+
+func (s *DiagnosticsService) GetBlockedSitesPreset() string {
+	return BlockedSitesWhitelistPreset()
 }

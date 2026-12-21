@@ -90,6 +90,14 @@ export function ListServers(): $CancellablePromise<$models.ManagedServer[] | nul
     return $Call.ByID(3605813360);
 }
 
+/**
+ * PreflightServerHost checks DNS resolution (system DNS vs encrypted DoH) and TCP reachability
+ * to warn users before deploying when Russian ISP DNS interception or IP/port blocking occurs.
+ */
+export function PreflightServerHost(host: string, sshPort: string): $CancellablePromise<$models.ServerPreflightResult> {
+    return $Call.ByID(2230926510, host, sshPort);
+}
+
 export function ResetHostKeyFingerprint(id: string): $CancellablePromise<void> {
     return $Call.ByID(2248096804, id);
 }

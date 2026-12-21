@@ -67,6 +67,7 @@ const fallbackSettings: Settings = {
   goDns: "yandex",
   dnsFallback: ["77.88.8.8", "1.1.1.1"],
   customDns: "",
+  blockOutsideDns: false,
   socksAddr: "127.0.0.1:1080",
   socksAuth: false,
   socksUser: "",
@@ -76,8 +77,12 @@ const fallbackSettings: Settings = {
   defaultDirectPort: 56002,
   defaultRawPort: 56003,
   connectTimeoutEnabled: true,
+  autoRecoverDeadTunnel: true,
   bypassMode: "all",
   bypassRules: "",
+  bypassRuGeoIp: false,
+  subAutoUpdateIntervalHours: 3,
+  subAutoUpdateOnStartup: true,
   updateCheckEnabled: false,
   updateRepo: "AnarogTheDragon/BetterPWDTT",
   lastUpdateCheckAt: 0,
@@ -227,6 +232,7 @@ export function App() {
       onEvent<Settings>("settings:changed", (s) => s && setSettings(s)),
       onEvent<Profile[]>("profiles:changed", (p) => p && setProfiles(p)),
       onEvent<ProfileGroup[]>("groups:changed", (g) => g && setGroups(g)),
+      onEvent<Subscription[]>("subscriptions:changed", (sub) => sub && setSubscriptions(sub)),
       onEvent<ManagedServer[]>("servers:changed", (s) => s && setServers(s)),
       onEvent<TunnelStatus>("tunnel:state", (st) => st && setTunnel(st)),
       onEvent<TunnelStatus>("tunnel:stats", (st) => st && setTunnel(st)),
@@ -236,6 +242,9 @@ export function App() {
         setLogs((prev) => [...prev.slice(-1999), entry]);
       }),
       onEvent<boolean>("tunnel:logs_cleared", () => setLogs([])),
+      onEvent<{ message?: string }>("tunnel:notice", (ev) => {
+        if (ev?.message) pushToast(ev.message);
+      }),
       onEvent<{ message?: string }>("vk:anon_disabled", (ev) => {
         pushToast(ev?.message || t("vkAnonDisabledMsg"));
       }),
@@ -409,6 +418,7 @@ export function App() {
               setImportOpen(true);
               setPage("profiles");
             }}
+            onOpenBypass={() => setPage("bypass")}
             onToast={pushToast}
           />
         )}

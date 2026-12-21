@@ -138,6 +138,7 @@ func summarizeSettingsDiff(prev, next Settings) string {
 	addBool("autoStart", prev.AutoStart, next.AutoStart)
 	addBool("autoConnect", prev.AutoConnect, next.AutoConnect)
 	addBool("connectTimeoutEnabled", prev.ConnectTimeoutEnabled, next.ConnectTimeoutEnabled)
+	addBool("autoRecoverDeadTunnel", prev.AutoRecoverDeadTunnel, next.AutoRecoverDeadTunnel)
 	addBool("debugMode", prev.VerboseLogs, next.VerboseLogs)
 	addBool("logsAutoScroll", prev.LogsAutoScroll, next.LogsAutoScroll)
 	addStr("activeProfileId", prev.ActiveProfileID, next.ActiveProfileID)
@@ -158,6 +159,7 @@ func summarizeSettingsDiff(prev, next Settings) string {
 		changes = append(changes, fmt.Sprintf("dnsFallback=%v->%v", prev.DNSFallback, next.DNSFallback))
 	}
 	addStr("customDns", prev.CustomDNS, next.CustomDNS)
+	addBool("blockOutsideDns", prev.BlockOutsideDNS, next.BlockOutsideDNS)
 	addStr("socksAddr", prev.SocksAddr, next.SocksAddr)
 	addBool("socksAuth", prev.SocksAuth, next.SocksAuth)
 	addStr("socksUser", prev.SocksUser, next.SocksUser)
@@ -169,9 +171,12 @@ func summarizeSettingsDiff(prev, next Settings) string {
 	addInt("defaultDirectPort", prev.DefaultDirectPort, next.DefaultDirectPort)
 	addInt("defaultRawPort", prev.DefaultRawPort, next.DefaultRawPort)
 	addStr("bypassMode", prev.BypassMode, next.BypassMode)
+	addBool("bypassRuGeoIp", prev.BypassRuGeoIP, next.BypassRuGeoIP)
 	if prev.BypassRules != next.BypassRules {
 		changes = append(changes, fmt.Sprintf("bypassRules=%d->%d_rules", len(ParseBypassRules(prev.BypassRules)), len(ParseBypassRules(next.BypassRules))))
 	}
+	addInt("subAutoUpdateIntervalHours", prev.SubAutoUpdateIntervalHours, next.SubAutoUpdateIntervalHours)
+	addBool("subAutoUpdateOnStartup", prev.SubAutoUpdateOnStartup, next.SubAutoUpdateOnStartup)
 	addBool("updateCheckEnabled", prev.UpdateCheckEnabled, next.UpdateCheckEnabled)
 
 	return strings.Join(changes, ", ")

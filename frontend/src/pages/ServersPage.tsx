@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import {
+  IconAlertTriangle,
   IconCheck,
   IconCloudUpload,
   IconCopy,
@@ -14,6 +15,7 @@ import {
   IconShieldCheck,
   IconTrash,
   IconUserPlus,
+  IconWorldSearch,
 } from "@tabler/icons-react";
 import {
   AdminPasswordRecord,
@@ -21,9 +23,11 @@ import {
   DeployProgressEvent,
   ManagedServer,
   onEvent,
+  ServerPreflightResult,
   ServerSSHStatus,
   ShareLinksResult,
 } from "../lib/api";
+import { IPV4_RE } from "../lib/dnsPresets";
 import { formatBytes, formatTimestamp } from "../lib/format";
 import { Lang, useT } from "../lib/i18n";
 import { ModalDialog } from "../components/ModalDialog";
@@ -79,6 +83,8 @@ export function ServersPage({ lang, servers, onRefresh, onToast }: ServersPagePr
   const [draft, setDraft] = useState<ManagedServer>(emptyServer);
   const [showSshPass, setShowSshPass] = useState(false);
   const [showAdminPass, setShowAdminPass] = useState(false);
+  const [preflight, setPreflight] = useState<ServerPreflightResult | null>(null);
+  const [checkingHost, setCheckingHost] = useState(false);
 
   // Health Check modal
   const [healthOpen, setHealthOpen] = useState(false);
@@ -126,7 +132,35 @@ export function ServersPage({ lang, servers, onRefresh, onToast }: ServersPagePr
     setDraft(srv ? { ...srv } : emptyServer());
     setShowSshPass(false);
     setShowAdminPass(false);
+    setPreflight(null);
     setEditOpen(true);
+  };
+
+  const handlePreflightHost = async () => {
+    const host = draft.ip.trim();
+    if (!host || checkingHost) return;
+    setCheckingHost(true);
+    setPreflight(null);
+    try {
+      const res = await api.servers.PreflightServerHost(host, draft.sshPort || "22");
+      setPreflight(res);
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : String(err));
+    } finally {
+      setCheckingHost(false);
+    }
+  };
+
+  const handleSwitchDeployHostAndRetry = async (serverId: string, suggestedIp: string) => {
+    const target = servers.find((x) => x.id === serverId);
+    if (!target || !suggestedIp) return;
+    try {
+      const updated = await api.servers.SaveServer({ ...target, ip: suggestedIp });
+      await onRefresh();
+      await handleDeployOne(updated ?? { ...target, ip: suggestedIp });
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : String(err));
+    }
   };
 
   const handleSaveServer = async (e: React.FormEvent) => {
@@ -333,8 +367,30 @@ export function ServersPage({ lang, servers, onRefresh, onToast }: ServersPagePr
             />
           </div>
           {deployState.error && (
-            <div className="alert err" style={{ marginTop: 10, marginBottom: 0 }}>
-              {deployState.error}
+            <div
+              className="alert err"
+              style={{
+                marginTop: 10,
+                marginBottom: 0,
+                flexDirection: "column",
+                alignItems: "flex-start",
+              }}
+            >
+              <span>{deployState.error}</span>
+              {deployState.suggestedIp && (
+                <button
+                  type="button"
+                  className="btn btn-sm btn-primary"
+                  onClick={() =>
+                    void handleSwitchDeployHostAndRetry(
+                      deployState.serverId,
+                      deployState.suggestedIp!,
+                    )
+                  }
+                >
+                  {t("vpsSwitchIpRetryBtn")} ({deployState.suggestedIp})
+                </button>
+              )}
             </div>
           )}
           {deployLogs.length > 0 && (
@@ -493,18 +549,106 @@ export function ServersPage({ lang, servers, onRefresh, onToast }: ServersPagePr
             </div>
             <div className="field">
               <label htmlFor="srv-ip">{t("vpsIpLabel")}</label>
-              <input
-                id="srv-ip"
-                className="input mono"
-                required
-                spellCheck={false}
-                placeholder="203.0.113.10"
-                value={draft.ip}
-                onChange={(e) => setDraft({ ...draft, ip: e.target.value })}
-              />
+              <div className="input-with-toggle">
+                <input
+                  id="srv-ip"
+                  className="input mono"
+                  required
+                  spellCheck={false}
+                  placeholder="203.0.113.10"
+                  value={draft.ip}
+                  onChange={(e) => {
+                    setDraft({ ...draft, ip: e.target.value });
+                    setPreflight(null);
+                  }}
+                />
+                <button
+                  type="button"
+                  className="btn"
+                  disabled={!draft.ip.trim() || checkingHost}
+                  onClick={() => void handlePreflightHost()}
+                >
+                  <IconWorldSearch size={15} aria-hidden="true" />
+                  {checkingHost ? t("vpsCheckingHostLabel") : t("vpsCheckHostBtn")}
+                </button>
+              </div>
               <span className="field-hint">{t("vpsIpHint")}</span>
             </div>
           </div>
+
+          {draft.ip.trim() !== "" && !IPV4_RE.test(draft.ip.trim()) && (
+            <div className="alert warn" role="note" style={{ margin: 0 }}>
+              <div style={{ display: "flex", alignItems: "flex-start", gap: 8 }}>
+                <IconAlertTriangle size={16} style={{ flexShrink: 0, marginTop: 2 }} aria-hidden="true" />
+                <span style={{ fontSize: 12.5 }}>{t("vpsDomainWarn")}</span>
+              </div>
+            </div>
+          )}
+
+          {preflight && (
+            <div
+              className={`preflight-box ${
+                preflight.diagnosis === "ok"
+                  ? "ok"
+                  : preflight.diagnosis === "dns_blocked" || preflight.diagnosis === "port_refused"
+                    ? "warn"
+                    : "err"
+              }`}
+              role="status"
+            >
+              <div className="row-actions" style={{ justifyContent: "space-between" }}>
+                <strong>
+                  {preflight.diagnosis === "ok"
+                    ? t("vpsPreflightOk")
+                    : preflight.diagnosis === "dns_blocked"
+                      ? t("vpsPreflightDnsBlocked")
+                      : preflight.diagnosis === "dns_not_found"
+                        ? t("vpsPreflightDnsNotFound")
+                        : preflight.diagnosis === "port_refused"
+                          ? t("vpsPreflightPortRefused")
+                          : preflight.diagnosis === "connection_reset"
+                            ? t("vpsPreflightReset")
+                            : t("vpsPreflightIpBlocked")}
+                </strong>
+                {preflight.suggestedIp && draft.ip.trim() !== preflight.suggestedIp && (
+                  <button
+                    type="button"
+                    className="btn btn-sm btn-primary"
+                    onClick={() => {
+                      setDraft((prev) => ({ ...prev, ip: preflight.suggestedIp! }));
+                    }}
+                  >
+                    {t("vpsUseIpBtn")} {preflight.suggestedIp}
+                  </button>
+                )}
+              </div>
+              <div className="preflight-meta mono">
+                {!preflight.isIp && (
+                  <>
+                    <span>
+                      {t("vpsPreflightSysDns")}:{" "}
+                      {(preflight.systemIps ?? []).length > 0
+                        ? (preflight.systemIps ?? []).join(", ")
+                        : t("vpsPreflightFailed")}
+                    </span>
+                    <span>
+                      {t("vpsPreflightDohDns")}:{" "}
+                      {(preflight.dohIps ?? []).length > 0
+                        ? `${(preflight.dohIps ?? []).join(", ")} (${preflight.dohProvider || "DoH"})`
+                        : t("vpsPreflightFailed")}
+                    </span>
+                  </>
+                )}
+                <span>
+                  {t("vpsPreflightTcp")} :{preflight.port}:{" "}
+                  {preflight.tcpReachable
+                    ? `${t("vpsPreflightReachable")} (${preflight.tcpLatencyMs} ms)`
+                    : t("vpsPreflightFailed")}
+                </span>
+              </div>
+              {preflight.warning && <span>{preflight.warning}</span>}
+            </div>
+          )}
 
           <div className="grid-3">
             <div className="field">

@@ -25,8 +25,10 @@ declare module "@wailsio/runtime" {
             "profiles:changed": backend$0.Profile[] | null;
             "servers:changed": backend$0.ManagedServer[] | null;
             "settings:changed": backend$0.Settings;
+            "subscriptions:changed": backend$0.Subscription[] | null;
             "tunnel:log": backend$0.LogEntry;
             "tunnel:logs_cleared": boolean;
+            "tunnel:notice": { [_ in string]?: string } | null;
             "tunnel:state": backend$0.TunnelStatus;
             "tunnel:stats": backend$0.TunnelStatus;
             "vk:anon_disabled": { [_ in string]?: string } | null;

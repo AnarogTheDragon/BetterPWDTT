@@ -59,6 +59,11 @@ export const ServersChanged = "servers:changed";
 export const SettingsChanged = "settings:changed";
 
 /**
+ * Name of the custom event "subscriptions:changed".
+ */
+export const SubscriptionsChanged = "subscriptions:changed";
+
+/**
  * Name of the custom event "tunnel:log".
  */
 export const TunnelLog = "tunnel:log";
@@ -67,6 +72,11 @@ export const TunnelLog = "tunnel:log";
  * Name of the custom event "tunnel:logs_cleared".
  */
 export const TunnelLogsCleared = "tunnel:logs_cleared";
+
+/**
+ * Name of the custom event "tunnel:notice".
+ */
+export const TunnelNotice = "tunnel:notice";
 
 /**
  * Name of the custom event "tunnel:state".

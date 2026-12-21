@@ -101,11 +101,32 @@ type ServerSSHStatus struct {
 
 // DeployProgressEvent is streamed to frontend during deploy/uninstall/multi-deploy.
 type DeployProgressEvent struct {
-	ServerID string  `json:"serverId"`
-	Progress float64 `json:"progress"`
-	Step     string  `json:"step"`
-	Status   string  `json:"status"` // "running" | "success" | "error" | "cancelled"
-	Error    string  `json:"error,omitempty"`
+	ServerID    string  `json:"serverId"`
+	Progress    float64 `json:"progress"`
+	Step        string  `json:"step"`
+	Status      string  `json:"status"` // "running" | "success" | "error" | "cancelled"
+	Error       string  `json:"error,omitempty"`
+	SuggestedIP string  `json:"suggestedIp,omitempty"`
+}
+
+// ServerPreflightResult summarizes DNS (system vs encrypted DoH) and TCP reachability checks
+// before or during SSH VPS deployment from networks with DNS interception or IP/port blocking.
+type ServerPreflightResult struct {
+	Host           string   `json:"host"`
+	Port           string   `json:"port"`
+	IsIP           bool     `json:"isIp"`
+	SystemIPs      []string `json:"systemIps"`
+	SystemDNSErr   string   `json:"systemDnsErr,omitempty"`
+	DoHIPs         []string `json:"dohIps"`
+	DoHDNSErr      string   `json:"dohDnsErr,omitempty"`
+	DoHProvider    string   `json:"dohProvider,omitempty"`
+	DNSIntercepted bool     `json:"dnsIntercepted"`
+	TCPReachable   bool     `json:"tcpReachable"`
+	TCPLatencyMs   int64    `json:"tcpLatencyMs"`
+	TCPErr         string   `json:"tcpErr,omitempty"`
+	Diagnosis      string   `json:"diagnosis"` // "ok" | "dns_blocked" | "dns_not_found" | "ip_blocked_or_timeout" | "port_refused" | "connection_reset" | "invalid_host"
+	SuggestedIP    string   `json:"suggestedIp,omitempty"`
+	Warning        string   `json:"warning,omitempty"`
 }
 
 // ServersService manages VPS inventory, SSH/SFTP deployment, health checks, and Admin HTTPS API calls.
@@ -376,6 +397,64 @@ func (m ManagedServer) effectiveSudoPass() string {
 	return m.SSHKeyPassphrase
 }
 
+var (
+	lookupSystemHostIPv4Fn = func(ctx context.Context, host string) ([]string, error) {
+		addrs, err := net.DefaultResolver.LookupIPAddr(ctx, host)
+		if err != nil {
+			return nil, err
+		}
+		seen := map[string]bool{}
+		var ips []string
+		for _, a := range addrs {
+			if v4 := a.IP.To4(); v4 != nil {
+				s := v4.String()
+				if !seen[s] {
+					seen[s] = true
+					ips = append(ips, s)
+				}
+			}
+		}
+		if len(ips) == 0 {
+			return nil, fmt.Errorf("no IPv4 A records for %s", host)
+		}
+		return ips, nil
+	}
+	lookupDoHHostIPv4Fn = core.ResolveHostViaDoH
+	dialTCPProbeFn      = func(ctx context.Context, addr string) (int64, error) {
+		t0 := time.Now()
+		d := net.Dialer{Timeout: 5 * time.Second}
+		conn, err := d.DialContext(ctx, "tcp4", addr)
+		if err != nil {
+			return 0, err
+		}
+		_ = conn.Close()
+		return time.Since(t0).Milliseconds(), nil
+	}
+)
+
+func classifyTCPDialFailure(err error) string {
+	if err == nil {
+		return "ok"
+	}
+	low := strings.ToLower(err.Error())
+	switch {
+	case strings.Contains(low, "refused"):
+		return "port_refused"
+	case strings.Contains(low, "reset") || strings.Contains(low, "forcibly closed") || strings.Contains(low, "broken pipe") || strings.Contains(low, "eof"):
+		return "connection_reset"
+	default:
+		return "ip_blocked_or_timeout"
+	}
+}
+
+func isSuspiciousLocalPoisonIP(ipStr string) bool {
+	ip := net.ParseIP(strings.TrimSpace(ipStr))
+	if ip == nil {
+		return false
+	}
+	return ip.IsLoopback() || ip.IsUnspecified() || ip.IsPrivate() || ip.IsLinkLocalUnicast()
+}
+
 func formatSSHDialError(host string, err error) error {
 	if err == nil {
 		return nil
@@ -386,12 +465,168 @@ func formatSSHDialError(host string, err error) error {
 		(strings.Contains(low, "lookup ") || strings.Contains(low, "no such host") || strings.Contains(low, "i/o timeout"))
 	if isDNSLookup {
 		return errors.New(appTrf(
-			"SSH connection failed — DNS lookup failed for %q (%v). Verify the domain name exists or enter your VPS public IPv4 address directly.",
+			"SSH connection failed: DNS lookup failed for %q (%v). Verify the domain name exists or enter your VPS public IPv4 address directly.",
 			"Ошибка SSH: не удалось определить IP для домена %q (%v). Проверьте доменное имя или укажите публичный IPv4-адрес VPS напрямую.",
 			trimmed, err,
 		))
 	}
+	switch classifyTCPDialFailure(err) {
+	case "port_refused":
+		return errors.New(appTrf(
+			"SSH connection refused on %q (%v). The server is reachable, but SSH is not listening on this port or the VPS firewall rejected it.",
+			"Сервер %q отклонил подключение SSH (%v). Хост доступен, но SSH не слушает этот порт или его блокирует файрвол VPS.",
+			trimmed, err,
+		))
+	case "connection_reset":
+		return errors.New(appTrf(
+			"SSH connection to %q was reset (%v). Your ISP or network firewall may be blocking this VPS IP/port. Try connecting to a working VPN first or check the SSH port.",
+			"Соединение SSH с %q было сброшено (%v). Провайдер или сетевой файрвол может блокировать этот IP/порт VPS. Попробуйте подключиться через рабочий VPN или проверьте SSH-порт.",
+			trimmed, err,
+		))
+	default:
+		if strings.Contains(low, "timeout") || strings.Contains(low, "unreachable") || strings.Contains(low, "connectex") {
+			return errors.New(appTrf(
+				"SSH connection to %q timed out (%v). This VPS IP/subnet or SSH port may be blocked by your ISP or dropped by the VPS firewall. Try verifying the IP/port or deploying while connected to a working VPN.",
+				"Истекло время подключения SSH к %q (%v). Этот IP/подсеть VPS или SSH-порт может быть заблокирован провайдером или файрволом сервера. Проверьте IP/порт или запустите деплой при подключённом рабочем VPN.",
+				trimmed, err,
+			))
+		}
+	}
 	return err
+}
+
+// PreflightServerHost checks DNS resolution (system DNS vs encrypted DoH) and TCP reachability
+// to warn users before deploying when Russian ISP DNS interception or IP/port blocking occurs.
+func (s *ServersService) PreflightServerHost(host, sshPort string) ServerPreflightResult {
+	trimmedHost := strings.TrimSpace(host)
+	trimmedPort := strings.TrimSpace(sshPort)
+	if trimmedPort == "" {
+		trimmedPort = "22"
+	}
+	res := ServerPreflightResult{
+		Host:      trimmedHost,
+		Port:      trimmedPort,
+		Diagnosis: "ok",
+	}
+	if trimmedHost == "" {
+		res.Diagnosis = "invalid_host"
+		res.Warning = appTr("Enter a VPS public IPv4 address or domain name first.", "Сначала укажите публичный IPv4-адрес или домен VPS.")
+		return res
+	}
+	if pNum, err := strconv.Atoi(trimmedPort); err != nil || pNum < 1 || pNum > 65535 {
+		res.Diagnosis = "invalid_host"
+		res.Warning = appTr("SSH port must be between 1 and 65535.", "Порт SSH должен быть от 1 до 65535.")
+		return res
+	}
+
+	preferredGoDNS := ""
+	if s.settings != nil {
+		preferredGoDNS = s.settings.GetSettings().GoDNS
+	}
+
+	if ip := net.ParseIP(trimmedHost); ip != nil {
+		res.IsIP = true
+		if v4 := ip.To4(); v4 != nil {
+			res.SystemIPs = []string{v4.String()}
+		}
+	} else {
+		ctxSys, cancelSys := context.WithTimeout(context.Background(), 4*time.Second)
+		sysIPs, sysErr := lookupSystemHostIPv4Fn(ctxSys, trimmedHost)
+		cancelSys()
+		res.SystemIPs = sysIPs
+		if sysErr != nil {
+			res.SystemDNSErr = sysErr.Error()
+		}
+
+		ctxDoH, cancelDoH := context.WithTimeout(context.Background(), 6*time.Second)
+		dohIPs, dohProv, dohErr := lookupDoHHostIPv4Fn(ctxDoH, trimmedHost, preferredGoDNS)
+		cancelDoH()
+		res.DoHIPs = dohIPs
+		res.DoHProvider = dohProv
+		if dohErr != nil {
+			res.DoHDNSErr = dohErr.Error()
+		}
+
+		// Detect DNS interception: system DNS failed while DoH resolved, or system returned bogus local/private IP while DoH returned public IP.
+		if len(sysIPs) == 0 && len(dohIPs) > 0 {
+			res.DNSIntercepted = true
+			res.SuggestedIP = dohIPs[0]
+			res.Diagnosis = "dns_blocked"
+		} else if len(sysIPs) > 0 && len(dohIPs) > 0 && isSuspiciousLocalPoisonIP(sysIPs[0]) && !isSuspiciousLocalPoisonIP(dohIPs[0]) {
+			res.DNSIntercepted = true
+			res.SuggestedIP = dohIPs[0]
+			res.Diagnosis = "dns_blocked"
+		} else if len(sysIPs) == 0 && len(dohIPs) == 0 {
+			res.Diagnosis = "dns_not_found"
+			res.Warning = appTrf(
+				"Domain %q could not be resolved by either system DNS (%s) or encrypted DoH (%s). Check the domain spelling or enter your VPS public IPv4 address directly.",
+				"Домен %q не удалось резолвить ни системным DNS (%s), ни через зашифрованный DoH (%s). Проверьте написание домена или укажите публичный IPv4-адрес VPS напрямую.",
+				trimmedHost, res.SystemDNSErr, res.DoHDNSErr,
+			)
+			return res
+		}
+	}
+
+	probeTarget := trimmedHost
+	if res.SuggestedIP != "" {
+		probeTarget = res.SuggestedIP
+	} else if len(res.SystemIPs) > 0 {
+		probeTarget = res.SystemIPs[0]
+	} else if len(res.DoHIPs) > 0 {
+		probeTarget = res.DoHIPs[0]
+	}
+
+	ctxTCP, cancelTCP := context.WithTimeout(context.Background(), 5*time.Second)
+	latMs, tcpErr := dialTCPProbeFn(ctxTCP, net.JoinHostPort(probeTarget, trimmedPort))
+	cancelTCP()
+	if tcpErr == nil {
+		res.TCPReachable = true
+		res.TCPLatencyMs = latMs
+		if res.DNSIntercepted {
+			res.Warning = appTrf(
+				"Your system/ISP DNS failed to resolve %q (likely Russian UDP/53 DNS interception), but encrypted %s resolved it to %s and SSH port %s is reachable (%d ms). Switch to %s directly.",
+				"Системный DNS провайдера не смог резолвить %q (вероятный перехват UDP/53 DNS), но зашифрованный %s вернул IP %s и SSH-порт %s доступен (%d мс). Переключитесь на IP %s напрямую.",
+				trimmedHost, res.DoHProvider, res.SuggestedIP, trimmedPort, latMs, res.SuggestedIP,
+			)
+		} else if !res.IsIP && len(res.SystemIPs) > 0 {
+			res.SuggestedIP = res.SystemIPs[0]
+		}
+		return res
+	}
+
+	res.TCPErr = tcpErr.Error()
+	tcpDiag := classifyTCPDialFailure(tcpErr)
+	if res.DNSIntercepted {
+		res.Warning = appTrf(
+			"System DNS failed for %q (likely ISP DNS interception; %s resolved it to %s), AND TCP connection to %s:%s also failed (%s). Both the domain and IP/port may be blocked by your ISP or VPS firewall.",
+			"Системный DNS не смог найти %q (перехват DNS; %s вернул %s), И подключение TCP к %s:%s тоже не удалось (%s). Возможно, заблокированы и домен, и IP/порт VPS (или закрыт файрвол).",
+			trimmedHost, res.DoHProvider, res.SuggestedIP, probeTarget, trimmedPort, res.TCPErr,
+		)
+		return res
+	}
+
+	res.Diagnosis = tcpDiag
+	switch tcpDiag {
+	case "port_refused":
+		res.Warning = appTrf(
+			"Host %s is reachable, but TCP port %s refused the connection. Verify SSH is running on port %s and allowed in the VPS firewall.",
+			"Хост %s доступен, но TCP-порт %s отклонил соединение. Проверьте, запущен ли SSH на порту %s и открыт ли порт в файрволе VPS.",
+			probeTarget, trimmedPort, trimmedPort,
+		)
+	case "connection_reset":
+		res.Warning = appTrf(
+			"Connection to %s:%s was reset by the network/firewall. Your ISP may be blocking this IP or SSH port. Try deploying over an active VPN or using another SSH port.",
+			"Соединение с %s:%s было сброшено сетью или файрволом. Провайдер может блокировать этот IP или SSH-порт. Попробуйте деплой через активный VPN или другой порт SSH.",
+			probeTarget, trimmedPort,
+		)
+	default:
+		res.Warning = appTrf(
+			"TCP connection to %s:%s timed out. This VPS IP/subnet or port %s may be blocked by your Russian ISP, or dropped by the VPS firewall. Try checking the VPS firewall, switching SSH port, or connecting to a working VPN before deploying.",
+			"Истекло время TCP-подключения к %s:%s. Этот IP/подсеть VPS или порт %s может быть заблокирован провайдером, либо пакеты отбрасывает файрвол VPS. Проверьте файрвол сервера, порт SSH или выполните деплой через рабочий VPN.",
+			probeTarget, trimmedPort, trimmedPort,
+		)
+	}
+	return res
 }
 
 func sanitizeDeployDNS(dns1, dns2 string) string {
@@ -408,6 +643,11 @@ func normalizeUnixLF(data []byte) []byte {
 }
 
 func (s *ServersService) dialSSH(srv ManagedServer) (*ssh.Client, error) {
+	client, _, err := s.dialSSHWithDiag(srv)
+	return client, err
+}
+
+func (s *ServersService) dialSSHWithDiag(srv ManagedServer) (*ssh.Client, string, error) {
 	port := strings.TrimSpace(srv.SSHPort)
 	if port == "" {
 		port = "22"
@@ -427,7 +667,7 @@ func (s *ServersService) dialSSH(srv ManagedServer) (*ssh.Client, error) {
 			signer, err = ssh.ParsePrivateKey([]byte(srv.SSHPrivateKey))
 		}
 		if err != nil {
-			return nil, fmt.Errorf("SSH private key parse failed: %w", err)
+			return nil, "", fmt.Errorf("SSH private key parse failed: %w", err)
 		}
 		authMethods = append(authMethods, ssh.PublicKeys(signer))
 	}
@@ -445,7 +685,7 @@ func (s *ServersService) dialSSH(srv ManagedServer) (*ssh.Client, error) {
 		)
 	}
 	if len(authMethods) == 0 {
-		return nil, errors.New("no SSH credentials (password or private key) provided")
+		return nil, "", errors.New("no SSH credentials (password or private key) provided")
 	}
 
 	hostKeyCallback := func(_ string, _ net.Addr, key ssh.PublicKey) error {
@@ -456,7 +696,7 @@ func (s *ServersService) dialSSH(srv ManagedServer) (*ssh.Client, error) {
 			return nil
 		}
 		if srv.KnownHostKeyFP != fp {
-			return fmt.Errorf("SSH host key changed (expected %s, got %s) — clear cached fingerprint if server was reinstalled", srv.KnownHostKeyFP, fp)
+			return fmt.Errorf("SSH host key changed (expected %s, got %s): clear cached fingerprint if server was reinstalled", srv.KnownHostKeyFP, fp)
 		}
 		return nil
 	}
@@ -469,9 +709,28 @@ func (s *ServersService) dialSSH(srv ManagedServer) (*ssh.Client, error) {
 	}
 	client, err := ssh.Dial("tcp", net.JoinHostPort(srv.IP, port), cfg)
 	if err != nil {
-		return nil, formatSSHDialError(srv.IP, err)
+		trimmed := strings.TrimSpace(srv.IP)
+		low := strings.ToLower(err.Error())
+		if net.ParseIP(trimmed) == nil && (strings.Contains(low, "lookup ") || strings.Contains(low, "no such host") || strings.Contains(low, "i/o timeout")) {
+			preferredGoDNS := ""
+			if s.settings != nil {
+				preferredGoDNS = s.settings.GetSettings().GoDNS
+			}
+			ctxDoH, cancelDoH := context.WithTimeout(context.Background(), 6*time.Second)
+			dohIPs, dohProv, dohErr := lookupDoHHostIPv4Fn(ctxDoH, trimmed, preferredGoDNS)
+			cancelDoH()
+			if dohErr == nil && len(dohIPs) > 0 {
+				sug := dohIPs[0]
+				return nil, sug, errors.New(appTrf(
+					"SSH DNS lookup failed for %q (likely ISP DNS interception/NXDOMAIN), while encrypted %s resolved it to %s. Switch the VPS host to %s and retry.",
+					"Не удалось определить IP домена %q через системный DNS (вероятный перехват DNS / NXDOMAIN), однако зашифрованный %s вернул IP %s. Замените домен на %s и повторите попытку.",
+					trimmed, dohProv, sug, sug,
+				))
+			}
+		}
+		return nil, "", formatSSHDialError(srv.IP, err)
 	}
-	return client, nil
+	return client, "", nil
 }
 
 func sshRootCommand(login, script string) string {
@@ -697,12 +956,17 @@ var (
 )
 
 func (s *ServersService) emitDeployProgress(serverID string, p float64, step, status, errMsg string) {
+	s.emitDeployProgressWithHint(serverID, p, step, status, errMsg, "")
+}
+
+func (s *ServersService) emitDeployProgressWithHint(serverID string, p float64, step, status, errMsg, suggestedIP string) {
 	emitEvent("deploy:progress", DeployProgressEvent{
-		ServerID: serverID,
-		Progress: p,
-		Step:     step,
-		Status:   status,
-		Error:    errMsg,
+		ServerID:    serverID,
+		Progress:    p,
+		Step:        step,
+		Status:      status,
+		Error:       errMsg,
+		SuggestedIP: suggestedIP,
 	})
 }
 
@@ -817,10 +1081,18 @@ func (s *ServersService) deployLanguage() string {
 func (s *ServersService) deploySingleInternal(ctx context.Context, srv ManagedServer) error {
 	deployLang := s.deployLanguage()
 	core.SetLogLanguage(deployLang)
+	if net.ParseIP(strings.TrimSpace(srv.IP)) == nil {
+		s.emitDeployLog(srv.ID, appTrf(
+			"[WARN] Host %q is a domain name. If your ISP intercepts UDP/53 DNS, use the VPS public IPv4 address directly.",
+			"[WARN] Адрес %q является доменом. При перехвате DNS провайдером рекомендуется указывать публичный IPv4-адрес VPS напрямую.",
+			srv.IP,
+		))
+	}
 	s.emitDeployProgress(srv.ID, 0.02, appTr("Connecting via SSH...", "Подключение по SSH..."), "running", "")
-	client, err := s.dialSSH(srv)
+	client, suggestedIP, err := s.dialSSHWithDiag(srv)
 	if err != nil {
-		s.emitDeployProgress(srv.ID, 0, appTr("SSH error", "Ошибка SSH"), "error", err.Error())
+		s.emitDeployLog(srv.ID, "[ERROR] "+err.Error())
+		s.emitDeployProgressWithHint(srv.ID, 0, appTr("SSH error", "Ошибка SSH"), "error", err.Error(), suggestedIP)
 		return err
 	}
 	s.deployMu.Lock()

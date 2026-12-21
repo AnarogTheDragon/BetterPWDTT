@@ -71,6 +71,17 @@ export interface DeployProgressEvent {
      */
     "status": string;
     "error"?: string;
+    "suggestedIp"?: string;
+}
+
+/**
+ * GeoIPRUInfo describes the embedded offline Russia IPv4 CIDR dataset.
+ */
+export interface GeoIPRUInfo {
+    "country": string;
+    "prefixCount": number;
+    "source": string;
+    "updatedAt": string;
 }
 
 /**
@@ -206,6 +217,32 @@ export interface ProfileSelfStatus {
 }
 
 /**
+ * ServerPreflightResult summarizes DNS (system vs encrypted DoH) and TCP reachability checks
+ * before or during SSH VPS deployment from networks with DNS interception or IP/port blocking.
+ */
+export interface ServerPreflightResult {
+    "host": string;
+    "port": string;
+    "isIp": boolean;
+    "systemIps": string[] | null;
+    "systemDnsErr"?: string;
+    "dohIps": string[] | null;
+    "dohDnsErr"?: string;
+    "dohProvider"?: string;
+    "dnsIntercepted": boolean;
+    "tcpReachable": boolean;
+    "tcpLatencyMs": number;
+    "tcpErr"?: string;
+
+    /**
+     * "ok" | "dns_blocked" | "dns_not_found" | "ip_blocked_or_timeout" | "port_refused" | "connection_reset" | "invalid_host"
+     */
+    "diagnosis": string;
+    "suggestedIp"?: string;
+    "warning"?: string;
+}
+
+/**
  * ServerSSHStatus reports health check telemetry collected over SSH.
  */
 export interface ServerSSHStatus {
@@ -334,6 +371,11 @@ export interface Settings {
      * optional comma-separated IPv4 DNS for Wintun adapter
      */
     "customDns": string;
+
+    /**
+     * dynamic WFP guard blocking plaintext port 53 outside Wintun (IPv4/IPv6)
+     */
+    "blockOutsideDns": boolean;
     "socksAddr": string;
     "socksAuth": boolean;
     "socksUser": string;
@@ -341,6 +383,7 @@ export interface Settings {
     "setSystemProxy": boolean;
     "diagAuto": boolean;
     "connectTimeoutEnabled": boolean;
+    "autoRecoverDeadTunnel": boolean;
     "defaultDirectPort": number;
     "defaultRawPort": number;
 
@@ -354,6 +397,22 @@ export interface Settings {
      * newline-separated rules
      */
     "bypassRules": string;
+
+    /**
+     * offline Russia GeoIP direct bypass (active in exclude mode)
+     */
+    "bypassRuGeoIp": boolean;
+
+    /**
+     * Subscription auto-update settings (safe against startup races, active tunnel, and shutdown).
+     * 0 (off) | 3 (default) | 6 | 12
+     */
+    "subAutoUpdateIntervalHours": number;
+
+    /**
+     * true by default
+     */
+    "subAutoUpdateOnStartup": boolean;
 
     /**
      * Update checker: target repository is hardcoded to UpdateGitHubRepo and cannot be altered via config/UI.

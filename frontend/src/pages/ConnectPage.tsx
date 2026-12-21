@@ -47,6 +47,7 @@ interface ConnectPageProps {
   onUpdateSettings: (next: Settings) => Promise<void>;
   onRefreshProfiles?: () => Promise<void>;
   onOpenImport: () => void;
+  onOpenBypass?: () => void;
   onToast: (msg: string) => void;
 }
 
@@ -74,6 +75,7 @@ export function ConnectPage({
   onUpdateSettings,
   onRefreshProfiles,
   onOpenImport,
+  onOpenBypass,
   onToast,
 }: ConnectPageProps) {
   const t = useT(lang);
@@ -81,6 +83,7 @@ export function ConnectPage({
   const [pinging, setPinging] = useState(false);
   const [refreshingSubs, setRefreshingSubs] = useState(false);
   const [busyToggle, setBusyToggle] = useState(false);
+  const [frozenProfiles, setFrozenProfiles] = useState<Profile[] | null>(null);
 
   const [quotaOpen, setQuotaOpen] = useState(false);
   const [quotaLoading, setQuotaLoading] = useState(false);
@@ -107,6 +110,12 @@ export function ConnectPage({
     profiles.find((p) => p.id === settings.activeProfileId) ?? profiles[0] ?? null;
 
   const isBusy = tunnel.state === "connected" || tunnel.state === "connecting";
+
+  useEffect(() => {
+    if (isBusy) {
+      setFrozenProfiles(null);
+    }
+  }, [isBusy]);
 
   // Resolve effective protocol parameters including server/subscription profile overrides.
   const modeLocked = Boolean(activeProfile?.modeOverride);
@@ -166,7 +175,18 @@ export function ConnectPage({
   };
 
   const handleSelectProfile = async (id: string) => {
+    setFrozenProfiles(null);
     if (isBusy) return;
+    if (!profiles.some((p) => p.id === id)) {
+      const fallback =
+        profiles.find((p) => p.id === settings.activeProfileId) ?? profiles[0] ?? null;
+      if (fallback) {
+        onToast(`${t("profileRemovedDuringPickToast")} ${fallback.name}`);
+      } else {
+        onToast(t("profileRemovedDuringPickEmptyToast"));
+      }
+      return;
+    }
     try {
       await api.profiles.SetActiveProfile(id);
       await onUpdateSettings({ ...settings, activeProfileId: id });
@@ -174,6 +194,11 @@ export function ConnectPage({
       onToast(err instanceof Error ? err.message : String(err));
     }
   };
+
+  const dropdownProfiles = frozenProfiles ?? profiles;
+  const selectValue = dropdownProfiles.some((p) => p.id === activeProfile?.id)
+    ? (activeProfile?.id ?? "")
+    : (dropdownProfiles[0]?.id ?? "");
 
   const handleRefreshAllSubs = async () => {
     if (refreshingSubs) return;
@@ -431,15 +456,26 @@ export function ConnectPage({
                   id="connect-profile-select"
                   className="select"
                   disabled={isBusy}
-                  value={activeProfile?.id ?? ""}
+                  value={selectValue}
+                  onMouseDown={() => {
+                    if (!isBusy && !frozenProfiles) {
+                      setFrozenProfiles(profiles);
+                    }
+                  }}
+                  onFocus={() => {
+                    if (!isBusy && !frozenProfiles) {
+                      setFrozenProfiles(profiles);
+                    }
+                  }}
+                  onBlur={() => setFrozenProfiles(null)}
                   onChange={(e) => handleSelectProfile(e.target.value)}
                 >
-                  {profiles.length === 0 ? (
+                  {dropdownProfiles.length === 0 ? (
                     <option value="">{t("noProfileSelected")}</option>
                   ) : (
-                    profiles.map((p) => (
+                    dropdownProfiles.map((p) => (
                       <option key={p.id} value={p.id}>
-                        {p.name} — {p.serverAddr}
+                        {p.name} - {p.serverAddr}
                         {p.lastLatencyMs > 0 ? ` (${p.lastLatencyMs} ms)` : ""}
                       </option>
                     ))
@@ -846,27 +882,69 @@ export function ConnectPage({
         {activeProfile && (
           <div
             className="row-actions"
-            style={{ marginBlockStart: 12, color: "var(--text-muted)", fontSize: 12.5 }}
+            style={{
+              marginBlockStart: 12,
+              justifyContent: "space-between",
+              color: "var(--text-muted)",
+              fontSize: 12.5,
+            }}
           >
-            <IconShieldCheck size={15} />
-            <span>
-              {t("obfsShort")}: <b>{effectiveObfs.toUpperCase()}</b> ·{" "}
-              {t("turnTransportShort")}:{" "}
-              <b>{effectiveTurnTransport.toUpperCase()}</b> · {t("dnsShort")}:{" "}
-              <b>{settings.goDns}</b> · {t("routesShort")}:{" "}
-              <b>
-                {settings.bypassMode === "all"
-                  ? t("routeAllShort")
-                  : settings.bypassMode === "exclude"
-                    ? t("routeExcludeShort")
-                    : t("routeWhitelistShort")}
-              </b>
-            </span>
-            {effectiveMode === "socks" && (
-              <span className="badge accent">
-                <IconBolt size={12} /> SOCKS5 {settings.socksAddr}
+            <div className="row-actions" style={{ gap: 8 }}>
+              <IconShieldCheck size={15} />
+              <span>
+                {t("obfsShort")}: <b>{effectiveObfs.toUpperCase()}</b> ·{" "}
+                {t("turnTransportShort")}:{" "}
+                <b>{effectiveTurnTransport.toUpperCase()}</b> · {t("dnsShort")}:{" "}
+                <b>{settings.goDns}</b> · {t("routesShort")}:{" "}
+                <b>
+                  {settings.bypassMode === "all"
+                    ? t("routeAllShort")
+                    : settings.bypassMode === "exclude" && settings.bypassRuGeoIp
+                      ? t("routeRuModeShort")
+                      : settings.bypassMode === "exclude"
+                        ? t("routeExcludeShort")
+                        : t("routeWhitelistShort")}
+                </b>
               </span>
-            )}
+              {settings.blockOutsideDns && (
+                <span className="badge ok">{t("connectDnsGuardBadge")}</span>
+              )}
+              {effectiveMode === "socks" && (
+                <span className="badge accent">
+                  <IconBolt size={12} /> SOCKS5 {settings.socksAddr}
+                </span>
+              )}
+            </div>
+            <div className="row-actions" style={{ gap: 6 }}>
+              <label
+                className={`quick-ru-toggle ${settings.bypassMode === "exclude" && settings.bypassRuGeoIp ? "active" : ""}`}
+                title={t("connectRuQuickTooltip")}
+              >
+                <input
+                  type="checkbox"
+                  disabled={isBusy}
+                  checked={settings.bypassMode === "exclude" && Boolean(settings.bypassRuGeoIp)}
+                  onChange={(e) => {
+                    const enableRu = e.target.checked;
+                    void onUpdateSettings({
+                      ...settings,
+                      bypassMode: enableRu
+                        ? "exclude"
+                        : settings.bypassRules.trim()
+                          ? "exclude"
+                          : "all",
+                      bypassRuGeoIp: enableRu,
+                    });
+                  }}
+                />
+                <span>{t("connectRuQuickToggle")}</span>
+              </label>
+              {onOpenBypass && (
+                <button type="button" className="btn btn-sm" onClick={onOpenBypass}>
+                  {t("connectConfigureRoutingBtn")}
+                </button>
+              )}
+            </div>
           </div>
         )}
       </div>

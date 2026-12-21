@@ -155,6 +155,7 @@ describe("App English default, explanations & settings validation", () => {
           goDns: "yandex",
           dnsFallback: [],
           customDns: "",
+      blockOutsideDns: false,
           socksAddr: "127.0.0.1:1080",
           socksAuth: false,
           socksUser: "",
@@ -162,10 +163,14 @@ describe("App English default, explanations & settings validation", () => {
           setSystemProxy: false,
           diagAuto: true,
           connectTimeoutEnabled: true,
+      autoRecoverDeadTunnel: true,
           defaultDirectPort: 56003,
           defaultRawPort: 56004,
           bypassMode: "all",
           bypassRules: "",
+      bypassRuGeoIp: false,
+      subAutoUpdateIntervalHours: 3,
+      subAutoUpdateOnStartup: true,
           updateCheckEnabled: false,
           updateRepo: "AnarogTheDragon/BetterPWDTT",
           lastUpdateCheckAt: 0,
@@ -283,6 +288,7 @@ describe("App English default, explanations & settings validation", () => {
         goDns: "yandex",
         dnsFallback: ["77.88.8.8", "1.1.1.1"],
         customDns: "",
+      blockOutsideDns: false,
         socksAddr: "127.0.0.1:1080",
         socksAuth: false,
         socksUser: "",
@@ -290,10 +296,14 @@ describe("App English default, explanations & settings validation", () => {
         setSystemProxy: false,
         diagAuto: true,
         connectTimeoutEnabled: true,
+      autoRecoverDeadTunnel: true,
         defaultDirectPort: 56003,
         defaultRawPort: 56004,
         bypassMode: "all",
         bypassRules: "",
+      bypassRuGeoIp: false,
+      subAutoUpdateIntervalHours: 3,
+      subAutoUpdateOnStartup: true,
         updateCheckEnabled: false,
         updateRepo: "AnarogTheDragon/BetterPWDTT",
         lastUpdateCheckAt: 0,
@@ -463,6 +473,7 @@ describe("App English default, explanations & settings validation", () => {
           goDns: "yandex",
           dnsFallback: ["77.88.8.8", "1.1.1.1"],
           customDns: "",
+      blockOutsideDns: false,
           socksAddr: "127.0.0.1:1080",
           socksAuth: false,
           socksUser: "",
@@ -470,10 +481,14 @@ describe("App English default, explanations & settings validation", () => {
           setSystemProxy: false,
           diagAuto: true,
           connectTimeoutEnabled: true,
+      autoRecoverDeadTunnel: true,
           defaultDirectPort: 56003,
           defaultRawPort: 56004,
           bypassMode: "all",
           bypassRules: "",
+      bypassRuGeoIp: false,
+      subAutoUpdateIntervalHours: 3,
+      subAutoUpdateOnStartup: true,
           updateCheckEnabled: false,
           updateRepo: "AnarogTheDragon/BetterPWDTT",
           lastUpdateCheckAt: 0,
@@ -565,6 +580,7 @@ describe("App English default, explanations & settings validation", () => {
       goDns: "yandex",
       dnsFallback: ["77.88.8.8", "1.1.1.1"],
       customDns: "",
+      blockOutsideDns: false,
       socksAddr: "127.0.0.1:1080",
       socksAuth: false,
       socksUser: "",
@@ -572,10 +588,14 @@ describe("App English default, explanations & settings validation", () => {
       setSystemProxy: false,
       diagAuto: true,
       connectTimeoutEnabled: true,
+      autoRecoverDeadTunnel: true,
       defaultDirectPort: 56003,
       defaultRawPort: 56004,
       bypassMode: "all",
       bypassRules: "",
+      bypassRuGeoIp: false,
+      subAutoUpdateIntervalHours: 3,
+      subAutoUpdateOnStartup: true,
       updateCheckEnabled: false,
       updateRepo: "AnarogTheDragon/BetterPWDTT",
       lastUpdateCheckAt: 0,
@@ -662,6 +682,7 @@ describe("App English default, explanations & settings validation", () => {
           goDns: "yandex",
           dnsFallback: ["77.88.8.8", "1.1.1.1"],
           customDns: "",
+      blockOutsideDns: false,
           socksAddr: "127.0.0.1:1080",
           socksAuth: false,
           socksUser: "",
@@ -669,10 +690,14 @@ describe("App English default, explanations & settings validation", () => {
           setSystemProxy: false,
           diagAuto: true,
           connectTimeoutEnabled: true,
+      autoRecoverDeadTunnel: true,
           defaultDirectPort: 56003,
           defaultRawPort: 56004,
           bypassMode: "all",
           bypassRules: "",
+      bypassRuGeoIp: false,
+      subAutoUpdateIntervalHours: 3,
+      subAutoUpdateOnStartup: true,
           updateCheckEnabled: false,
           updateRepo: "AnarogTheDragon/BetterPWDTT",
           lastUpdateCheckAt: 0,
@@ -753,6 +778,7 @@ describe("App English default, explanations & settings validation", () => {
       goDns: "yandex",
       dnsFallback: ["77.88.8.8", "1.1.1.1"],
       customDns: "",
+      blockOutsideDns: false,
       socksAddr: "127.0.0.1:1080",
       socksAuth: false,
       socksUser: "",
@@ -760,10 +786,14 @@ describe("App English default, explanations & settings validation", () => {
       setSystemProxy: false,
       diagAuto: true,
       connectTimeoutEnabled: true,
+      autoRecoverDeadTunnel: true,
       defaultDirectPort: 56003,
       defaultRawPort: 56004,
       bypassMode: "exclude",
       bypassRules: "1.1.1.1",
+      bypassRuGeoIp: false,
+      subAutoUpdateIntervalHours: 3,
+      subAutoUpdateOnStartup: true,
       updateCheckEnabled: false,
       updateRepo: "AnarogTheDragon/BetterPWDTT",
       lastUpdateCheckAt: 0,
@@ -899,6 +929,7 @@ describe("App English default, explanations & settings validation", () => {
       goDns: "yandex",
       dnsFallback: ["77.88.8.8", "1.1.1.1"],
       customDns: "",
+      blockOutsideDns: false,
       socksAddr: "127.0.0.1:1080",
       socksAuth: false,
       socksUser: "",
@@ -906,10 +937,14 @@ describe("App English default, explanations & settings validation", () => {
       setSystemProxy: false,
       diagAuto: true,
       connectTimeoutEnabled: true,
+      autoRecoverDeadTunnel: true,
       defaultDirectPort: 56003,
       defaultRawPort: 56004,
       bypassMode: "all",
       bypassRules: "",
+      bypassRuGeoIp: false,
+      subAutoUpdateIntervalHours: 3,
+      subAutoUpdateOnStartup: true,
       updateCheckEnabled: false,
       updateRepo: "AnarogTheDragon/BetterPWDTT",
       lastUpdateCheckAt: 0,
@@ -1029,6 +1064,7 @@ describe("App English default, explanations & settings validation", () => {
       goDns: "yandex",
       dnsFallback: ["77.88.8.8", "1.1.1.1"],
       customDns: "",
+      blockOutsideDns: false,
       socksAddr: "127.0.0.1:1080",
       socksAuth: false,
       socksUser: "",
@@ -1036,10 +1072,14 @@ describe("App English default, explanations & settings validation", () => {
       setSystemProxy: false,
       diagAuto: true,
       connectTimeoutEnabled: true,
+      autoRecoverDeadTunnel: true,
       defaultDirectPort: 56002,
       defaultRawPort: 56003,
       bypassMode: "all",
       bypassRules: "",
+      bypassRuGeoIp: false,
+      subAutoUpdateIntervalHours: 3,
+      subAutoUpdateOnStartup: true,
       updateCheckEnabled: false,
       updateRepo: "AnarogTheDragon/BetterPWDTT",
       lastUpdateCheckAt: 0,
@@ -1187,6 +1227,7 @@ describe("App English default, explanations & settings validation", () => {
       goDns: "yandex",
       dnsFallback: [],
       customDns: "",
+      blockOutsideDns: false,
       socksAddr: "127.0.0.1:1080",
       socksAuth: false,
       socksUser: "",
@@ -1194,10 +1235,14 @@ describe("App English default, explanations & settings validation", () => {
       setSystemProxy: false,
       diagAuto: true,
       connectTimeoutEnabled: true,
+      autoRecoverDeadTunnel: true,
       defaultDirectPort: 56002,
       defaultRawPort: 56003,
       bypassMode: "all",
       bypassRules: "",
+      bypassRuGeoIp: false,
+      subAutoUpdateIntervalHours: 3,
+      subAutoUpdateOnStartup: true,
       updateCheckEnabled: false,
       updateRepo: "AnarogTheDragon/BetterPWDTT",
       lastUpdateCheckAt: 0,
@@ -1343,6 +1388,7 @@ describe("App English default, explanations & settings validation", () => {
       goDns: "yandex",
       dnsFallback: [],
       customDns: "",
+      blockOutsideDns: false,
       socksAddr: "127.0.0.1:1080",
       socksAuth: false,
       socksUser: "",
@@ -1350,10 +1396,14 @@ describe("App English default, explanations & settings validation", () => {
       setSystemProxy: false,
       diagAuto: true,
       connectTimeoutEnabled: true,
+      autoRecoverDeadTunnel: true,
       defaultDirectPort: 56002,
       defaultRawPort: 56003,
       bypassMode: "all",
       bypassRules: "",
+      bypassRuGeoIp: false,
+      subAutoUpdateIntervalHours: 3,
+      subAutoUpdateOnStartup: true,
       updateCheckEnabled: false,
       updateRepo: "AnarogTheDragon/BetterPWDTT",
       lastUpdateCheckAt: 0,
@@ -1475,5 +1525,492 @@ describe("App English default, explanations & settings validation", () => {
       expect(toastFn).toHaveBeenCalledWith(expect.stringMatching(/Unsupported distro/));
     });
     deploySpy.mockRestore();
+  });
+
+  it("enables Russia Mode 1-click preset and quick toggle on BypassPage and ConnectPage", async () => {
+    const baseSettings = {
+      theme: "dark",
+      language: "en",
+      minimizeToTray: true,
+      startMinimized: false,
+      autoStart: false,
+      autoConnect: false,
+      verboseLogs: false,
+      logsAutoScroll: true,
+      activeProfileId: "p-1",
+      activeGroupId: "default",
+      mode: "vpn",
+      noDtls: false,
+      obfsMode: "audio",
+      turnTransport: "udp",
+      turnHosts: "",
+      turnPort: "",
+      vkAuthMode: "teams",
+      vkAnonPath: "vkcalls",
+      captchaMode: "auto",
+      workers: 18,
+      accountPerHash: 8,
+      goDns: "yandex",
+      dnsFallback: ["77.88.8.8", "1.1.1.1"],
+      customDns: "",
+      blockOutsideDns: false,
+      socksAddr: "127.0.0.1:1080",
+      socksAuth: false,
+      socksUser: "",
+      socksPass: "",
+      setSystemProxy: false,
+      diagAuto: true,
+      defaultDirectPort: 56002,
+      defaultRawPort: 56003,
+      connectTimeoutEnabled: true,
+      autoRecoverDeadTunnel: true,
+      bypassMode: "all",
+      bypassRules: "",
+      bypassRuGeoIp: false,
+      subAutoUpdateIntervalHours: 3,
+      subAutoUpdateOnStartup: true,
+      updateCheckEnabled: false,
+      updateRepo: "AnarogTheDragon/BetterPWDTT",
+      lastUpdateCheckAt: 0,
+    };
+    const disconnectedTunnel = {
+      state: "disconnected",
+      profileId: "",
+      profileName: "",
+      serverAddr: "",
+      mode: "vpn",
+      vkAuthMode: "teams",
+      activeWorkers: 0,
+      bytesUp: 0,
+      bytesDown: 0,
+      upBps: 0,
+      downBps: 0,
+      connectedSince: 0,
+    };
+
+    const updateSpy = vi.fn(async () => {});
+    const toastFn = vi.fn();
+
+    render(
+      <BypassPage
+        lang="en"
+        settings={baseSettings}
+        tunnel={disconnectedTunnel}
+        onUpdateSettings={updateSpy}
+        onToast={toastFn}
+      />,
+    );
+
+    expect(screen.getByText(/How Split Routing & DNS Work/i)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /Russia Mode \(RU Direct, Abroad via VPN\)/i }));
+    await waitFor(() => {
+      expect(updateSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          bypassMode: "exclude",
+          bypassRuGeoIp: true,
+        }),
+      );
+    });
+  });
+
+  it("warns on plain UDP Google/Cloudflare DNS and toggles Windows DNS leak protection in Settings", async () => {
+    const baseSettings = {
+      theme: "dark",
+      language: "en",
+      minimizeToTray: true,
+      startMinimized: false,
+      autoStart: false,
+      autoConnect: false,
+      verboseLogs: false,
+      logsAutoScroll: true,
+      activeProfileId: "",
+      activeGroupId: "default",
+      mode: "vpn",
+      noDtls: false,
+      obfsMode: "audio",
+      turnTransport: "udp",
+      turnHosts: "",
+      turnPort: "",
+      vkAuthMode: "teams",
+      vkAnonPath: "vkcalls",
+      captchaMode: "auto",
+      workers: 18,
+      accountPerHash: 8,
+      goDns: "google",
+      dnsFallback: ["77.88.8.8", "1.1.1.1"],
+      customDns: "",
+      blockOutsideDns: false,
+      socksAddr: "127.0.0.1:1080",
+      socksAuth: false,
+      socksUser: "",
+      socksPass: "",
+      setSystemProxy: false,
+      diagAuto: true,
+      defaultDirectPort: 56002,
+      defaultRawPort: 56003,
+      connectTimeoutEnabled: true,
+      autoRecoverDeadTunnel: true,
+      bypassMode: "all",
+      bypassRules: "",
+      bypassRuGeoIp: false,
+      subAutoUpdateIntervalHours: 3,
+      subAutoUpdateOnStartup: true,
+      updateCheckEnabled: false,
+      updateRepo: "AnarogTheDragon/BetterPWDTT",
+      lastUpdateCheckAt: 0,
+    };
+    const updateSpy = vi.fn(async () => {});
+
+    render(
+      <SettingsPage
+        lang="en"
+        settings={baseSettings}
+        tunnel={{
+          state: "disconnected",
+          profileId: "",
+          profileName: "",
+          serverAddr: "",
+          mode: "vpn",
+          vkAuthMode: "teams",
+          activeWorkers: 0,
+          bytesUp: 0,
+          bytesDown: 0,
+          upBps: 0,
+          downBps: 0,
+          connectedSince: 0,
+        }}
+        appInfo={null}
+        vkAuth={{
+          loggedIn: false,
+          lastLoginAt: 0,
+          captchaPending: false,
+          captchaMode: "",
+          accountJoinPending: false,
+          accountJoinLink: "",
+        }}
+        updateResult={null}
+        onUpdateResult={() => {}}
+        onUpdateSettings={updateSpy}
+        onResetSettings={async () => {}}
+        onRefreshAppInfo={async () => {}}
+        onToast={() => {}}
+      />,
+    );
+
+    expect(screen.getByText(/Russian ISPs widely intercept plain UDP\/53 queries/i)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /Switch to Quad9 DoH/i }));
+    await waitFor(() => {
+      expect(updateSpy).toHaveBeenCalledWith(expect.objectContaining({ goDns: "doh-quad9" }));
+    });
+
+    const leakCheckbox = screen.getByLabelText(/Windows DNS Leak Protection/i);
+    fireEvent.click(leakCheckbox);
+    await waitFor(() => {
+      expect(updateSpy).toHaveBeenCalledWith(expect.objectContaining({ blockOutsideDns: true }));
+    });
+  });
+
+  it("shows domain interception warning and 1-click Use IP action after VPS preflight check", async () => {
+    const preflightSpy = vi.spyOn(api.servers, "PreflightServerHost").mockImplementation(
+      () =>
+        Object.assign(
+          Promise.resolve({
+            host: "de-vps.example.com",
+            port: "22",
+            isIp: false,
+            systemIps: null,
+            systemDnsErr: "no such host",
+            dohIps: ["185.10.20.30"],
+            dohProvider: "Quad9 DoH",
+            dnsIntercepted: true,
+            tcpReachable: true,
+            tcpLatencyMs: 38,
+            diagnosis: "dns_blocked",
+            suggestedIp: "185.10.20.30",
+            warning: "System DNS failed; Quad9 DoH resolved 185.10.20.30",
+          }),
+          { cancel: () => {}, cancelOn: () => {} },
+        ) as unknown as ReturnType<typeof api.servers.PreflightServerHost>,
+    );
+
+    render(
+      <ServersPage
+        lang="en"
+        servers={[]}
+        onRefresh={async () => {}}
+        onToast={() => {}}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: /Add VPS/i }));
+    const hostInput = screen.getByLabelText(/VPS IP Address or Hostname/i) as HTMLInputElement;
+    fireEvent.change(hostInput, { target: { value: "de-vps.example.com" } });
+
+    expect(screen.getByText(/You entered a domain name/i)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /Check Host/i }));
+
+    await waitFor(() => {
+      expect(preflightSpy).toHaveBeenCalledWith("de-vps.example.com", "22");
+      expect(screen.getByText(/DNS interception detected/i)).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: /Use IP 185\.10\.20\.30/i }));
+    expect(hostInput.value).toBe("185.10.20.30");
+    preflightSpy.mockRestore();
+  });
+
+  it("configures Subscriptions Auto-Update interval (3h/6h/12h/off) and startup toggle in Settings", async () => {
+    const baseSettings = {
+      theme: "dark",
+      language: "en",
+      minimizeToTray: true,
+      startMinimized: false,
+      autoStart: false,
+      autoConnect: false,
+      verboseLogs: false,
+      logsAutoScroll: true,
+      activeProfileId: "",
+      activeGroupId: "default",
+      mode: "vpn",
+      noDtls: false,
+      obfsMode: "audio",
+      turnTransport: "udp",
+      turnHosts: "",
+      turnPort: "",
+      vkAuthMode: "teams",
+      vkAnonPath: "vkcalls",
+      captchaMode: "auto",
+      workers: 18,
+      accountPerHash: 8,
+      goDns: "yandex",
+      dnsFallback: ["77.88.8.8", "1.1.1.1"],
+      customDns: "",
+      blockOutsideDns: false,
+      socksAddr: "127.0.0.1:1080",
+      socksAuth: false,
+      socksUser: "",
+      socksPass: "",
+      setSystemProxy: false,
+      diagAuto: true,
+      defaultDirectPort: 56002,
+      defaultRawPort: 56003,
+      connectTimeoutEnabled: true,
+      autoRecoverDeadTunnel: true,
+      bypassMode: "all",
+      bypassRules: "",
+      bypassRuGeoIp: false,
+      subAutoUpdateIntervalHours: 3,
+      subAutoUpdateOnStartup: true,
+      updateCheckEnabled: false,
+      updateRepo: "AnarogTheDragon/BetterPWDTT",
+      lastUpdateCheckAt: 0,
+    };
+    const updateSpy = vi.fn(async () => {});
+
+    render(
+      <SettingsPage
+        lang="en"
+        settings={baseSettings}
+        tunnel={{
+          state: "disconnected",
+          profileId: "",
+          profileName: "",
+          serverAddr: "",
+          mode: "vpn",
+          vkAuthMode: "teams",
+          activeWorkers: 0,
+          bytesUp: 0,
+          bytesDown: 0,
+          upBps: 0,
+          downBps: 0,
+          connectedSince: 0,
+        }}
+        appInfo={null}
+        vkAuth={{
+          loggedIn: false,
+          lastLoginAt: 0,
+          captchaPending: false,
+          captchaMode: "",
+          accountJoinPending: false,
+          accountJoinLink: "",
+        }}
+        updateResult={null}
+        onUpdateResult={() => {}}
+        onUpdateSettings={updateSpy}
+        onResetSettings={async () => {}}
+        onRefreshAppInfo={async () => {}}
+        onToast={() => {}}
+      />,
+    );
+
+    expect(screen.getByRole("radio", { name: /Every 3 hours/i })).toBeChecked();
+    expect(screen.getByLabelText(/Update subscriptions on app startup/i)).toBeChecked();
+
+    fireEvent.click(screen.getByRole("radio", { name: /Every 6 hours/i }));
+    await waitFor(() => {
+      expect(updateSpy).toHaveBeenCalledWith(
+        expect.objectContaining({ subAutoUpdateIntervalHours: 6 }),
+      );
+    });
+
+    fireEvent.click(screen.getByLabelText(/Update subscriptions on app startup/i));
+    await waitFor(() => {
+      expect(updateSpy).toHaveBeenCalledWith(
+        expect.objectContaining({ subAutoUpdateOnStartup: false }),
+      );
+    });
+
+    const recoverCheckbox = screen.getByLabelText(/Auto-recover dead tunnel/i);
+    expect(recoverCheckbox).toBeChecked();
+    fireEvent.click(recoverCheckbox);
+    await waitFor(() => {
+      expect(updateSpy).toHaveBeenCalledWith(
+        expect.objectContaining({ autoRecoverDeadTunnel: false }),
+      );
+    });
+  });
+
+  it("freezes Active Profile dropdown options while open and handles removed server picks gracefully", async () => {
+    const fiProfile = {
+      id: "p-fi",
+      name: "Finland",
+      groupId: "sub-1",
+      serverAddr: "rtc-fi1.example.com:56000",
+      password: "pw1",
+      hashes: ["h1"],
+      workers: 16,
+      directPort: 0,
+      rawPort: 0,
+      diagKey: "",
+      adminPort: 0,
+      adminPin: "",
+      modeOverride: "",
+      obfsOverride: "",
+      noDtlsOverride: "",
+      subscriptionId: "sub-1",
+      sortOrder: 0,
+      lastLatencyMs: 0,
+      createdAt: 1000,
+      updatedAt: 1000,
+    };
+    const nlProfile = { ...fiProfile, id: "p-nl", name: "Netherlands", serverAddr: "rtc-nl1.example.com:56000", sortOrder: 1 };
+    const lvProfile = { ...fiProfile, id: "p-lv", name: "Latvia", serverAddr: "rtc-lv1.example.com:56000", sortOrder: 0 };
+
+    const baseSettings = {
+      theme: "dark",
+      language: "en",
+      minimizeToTray: true,
+      startMinimized: false,
+      autoStart: false,
+      autoConnect: false,
+      verboseLogs: false,
+      logsAutoScroll: true,
+      activeProfileId: "p-fi",
+      activeGroupId: "sub-1",
+      mode: "vpn",
+      noDtls: false,
+      obfsMode: "audio",
+      turnTransport: "udp",
+      turnHosts: "",
+      turnPort: "",
+      vkAuthMode: "teams",
+      vkAnonPath: "vkcalls",
+      captchaMode: "auto",
+      workers: 18,
+      accountPerHash: 8,
+      goDns: "yandex",
+      dnsFallback: ["77.88.8.8", "1.1.1.1"],
+      customDns: "",
+      blockOutsideDns: false,
+      socksAddr: "127.0.0.1:1080",
+      socksAuth: false,
+      socksUser: "",
+      socksPass: "",
+      setSystemProxy: false,
+      diagAuto: true,
+      defaultDirectPort: 56002,
+      defaultRawPort: 56003,
+      connectTimeoutEnabled: true,
+      autoRecoverDeadTunnel: true,
+      bypassMode: "all",
+      bypassRules: "",
+      bypassRuGeoIp: false,
+      subAutoUpdateIntervalHours: 3,
+      subAutoUpdateOnStartup: true,
+      updateCheckEnabled: false,
+      updateRepo: "AnarogTheDragon/BetterPWDTT",
+      lastUpdateCheckAt: 0,
+    };
+    const disconnectedTunnel = {
+      state: "disconnected",
+      profileId: "",
+      profileName: "",
+      serverAddr: "",
+      mode: "vpn",
+      vkAuthMode: "teams",
+      activeWorkers: 0,
+      bytesUp: 0,
+      bytesDown: 0,
+      upBps: 0,
+      downBps: 0,
+      connectedSince: 0,
+    };
+    const vkAuth = {
+      loggedIn: false,
+      lastLoginAt: 0,
+      captchaPending: false,
+      captchaMode: "",
+      accountJoinPending: false,
+      accountJoinLink: "",
+    };
+
+    const setActiveSpy = vi.spyOn(api.profiles, "SetActiveProfile");
+    const toastFn = vi.fn();
+
+    const view = render(
+      <ConnectPage
+        lang="en"
+        settings={baseSettings}
+        profiles={[fiProfile, nlProfile]}
+        subscriptionsCount={1}
+        tunnel={disconnectedTunnel}
+        vkAuth={vkAuth}
+        onUpdateSettings={async () => {}}
+        onOpenImport={() => {}}
+        onToast={toastFn}
+      />,
+    );
+
+    const selectEl = screen.getByLabelText(/Active Profile/i) as HTMLSelectElement;
+    // User opens the dropdown -> snapshot freezes [Finland, Netherlands]
+    fireEvent.focus(selectEl);
+
+    // Background subscription update arrives removing Finland & Netherlands and leaving only Latvia
+    view.rerender(
+      <ConnectPage
+        lang="en"
+        settings={{ ...baseSettings, activeProfileId: "p-lv" }}
+        profiles={[lvProfile]}
+        subscriptionsCount={1}
+        tunnel={disconnectedTunnel}
+        vkAuth={vkAuth}
+        onUpdateSettings={async () => {}}
+        onOpenImport={() => {}}
+        onToast={toastFn}
+      />,
+    );
+
+    // While open, options stay frozen so the native menu never jumps under the user's cursor
+    expect(selectEl.options).toHaveLength(2);
+    expect(selectEl.options[1].text).toContain("Netherlands");
+
+    // User clicks Netherlands (which was just removed) -> friendly toast, no broken SetActiveProfile call, list flushes to Latvia
+    fireEvent.change(selectEl, { target: { value: "p-nl" } });
+    expect(setActiveSpy).not.toHaveBeenCalled();
+    expect(toastFn).toHaveBeenCalledWith(expect.stringMatching(/removed by a subscription update.*Latvia/i));
+    expect(selectEl.options).toHaveLength(1);
+    expect(selectEl.options[0].text).toContain("Latvia");
+
+    setActiveSpy.mockRestore();
   });
 });

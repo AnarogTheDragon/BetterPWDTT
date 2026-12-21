@@ -18,14 +18,15 @@ import (
 const stillActiveExitCode = 259
 
 type activeSessionState struct {
-	PID          int      `json:"pid"`
-	StartedAt    string   `json:"startedAt"`
-	Mode         string   `json:"mode"`
-	Gateway      string   `json:"gateway,omitempty"`
-	Iface        string   `json:"iface,omitempty"`
-	SocksProxy   string   `json:"socksProxy,omitempty"`
-	ExcludeCIDRs []string `json:"excludeCidrs,omitempty"`
-	TunnelCIDRs  []string `json:"tunnelCidrs,omitempty"`
+	PID             int      `json:"pid"`
+	StartedAt       string   `json:"startedAt"`
+	Mode            string   `json:"mode"`
+	Gateway         string   `json:"gateway,omitempty"`
+	Iface           string   `json:"iface,omitempty"`
+	SocksProxy      string   `json:"socksProxy,omitempty"`
+	ExcludeCIDRs    []string `json:"excludeCidrs,omitempty"`
+	TunnelCIDRs     []string `json:"tunnelCidrs,omitempty"`
+	RuGeoIPExcluded bool     `json:"ruGeoIpExcluded,omitempty"`
 }
 
 func activeSessionPath() string {

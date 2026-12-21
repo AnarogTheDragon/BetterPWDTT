@@ -74,6 +74,19 @@ type TunnelService struct {
 	prevStatsAt time.Time
 	prevUp      int64
 	prevDown    int64
+
+	// Dead-tunnel watchdog & automatic subscription recovery state.
+	recoveryMu             sync.Mutex
+	recoveryActive         bool
+	recoveryCancel         context.CancelFunc
+	recoveryAttempts       int
+	recoveryTriedIDs       map[string]bool
+	recoveryOrigProfile    Profile
+	recoveryInProgressConn bool
+	deadTunnelGrace        time.Duration
+	recoveryHealthyReset   time.Duration
+	recoverySettleDelay    time.Duration
+	recoveryConnectFn      func(profileID string) error
 }
 
 func NewTunnelService(settings *SettingsService, profiles *ProfilesService, auth *AuthService) *TunnelService {
@@ -91,6 +104,9 @@ func NewTunnelService(settings *SettingsService, profiles *ProfilesService, auth
 	SetAppLogSink(sink)
 	if settings != nil {
 		settings.setTunnelActiveChecker(svc.IsActive)
+	}
+	if profiles != nil {
+		profiles.setTunnelActiveChecker(svc.IsActive)
 	}
 	return svc
 }
@@ -114,7 +130,22 @@ func (s *TunnelService) ServiceStartup(_ context.Context, _ application.ServiceO
 	s.AppendLog("INFO", appTrf("[APP] ServiceStartup initialized (debug=%v, autoConnect=%v)", "[APP] Инициализация ServiceStartup (debug=%v, autoConnect=%v)", debugOn, autoConnect))
 	s.CleanupDirtySession("startup")
 
-	if autoConnect && activeProfileID != "" {
+	if s.profiles != nil {
+		if autoConnect && activeProfileID != "" {
+			s.AppendLog("INFO", appTrf("[TUNNEL] Auto-connect scheduled for active profile id=%s", "[TUNNEL] Запланировано автоподключение для активного профиля id=%s", activeProfileID))
+		}
+		s.profiles.startAutoUpdateLifecycle(autoConnect && activeProfileID != "", func() {
+			pid := activeProfileID
+			if s.settings != nil {
+				if freshID := s.settings.GetSettings().ActiveProfileID; freshID != "" {
+					pid = freshID
+				}
+			}
+			if pid != "" {
+				_ = s.Connect(pid)
+			}
+		})
+	} else if autoConnect && activeProfileID != "" {
 		s.AppendLog("INFO", appTrf("[TUNNEL] Auto-connect scheduled for active profile id=%s", "[TUNNEL] Запланировано автоподключение для активного профиля id=%s", activeProfileID))
 		go func(pid string) {
 			time.Sleep(1500 * time.Millisecond)
@@ -246,9 +277,17 @@ func (s *TunnelService) IsActive() bool {
 }
 
 func (s *TunnelService) Connect(profileID string) error {
+	s.cancelRecovery()
+	s.resetRecoveryBudget()
+	return s.connectInternal(profileID, false)
+}
+
+func (s *TunnelService) connectInternal(profileID string, isRecovery bool) error {
 	if s.profiles == nil || s.settings == nil {
 		return errors.New("services not initialized")
 	}
+	// Abort any in-flight background subscription auto-update cleanly before reading profile state or touching Wintun.
+	s.profiles.cancelInFlightAutoUpdate(2 * time.Second)
 	st := s.settings.GetSettings()
 	core.SetLogLanguage(st.Language)
 	core.SetVerboseLogging(st.VerboseLogs)
@@ -260,7 +299,7 @@ func (s *TunnelService) Connect(profileID string) error {
 		return errors.New("select or import a server profile first")
 	}
 
-	_ = s.Disconnect()
+	_ = s.disconnectInternal(isRecovery)
 	_ = s.settings.SetActiveSelection(p.ID, p.GroupID)
 
 	mode, obfs, noDTLS, workers := resolveEffectiveProfileConfig(st, p)
@@ -277,10 +316,14 @@ func (s *TunnelService) Connect(profileID string) error {
 		s.connectTimer.Stop()
 		s.connectTimer = nil
 	}
-	if st.ConnectTimeoutEnabled {
+	if st.ConnectTimeoutEnabled || isRecovery {
 		timeout := s.connectTimeout
 		if timeout <= 0 {
-			timeout = defaultConnectTimeout
+			if isRecovery && !st.ConnectTimeoutEnabled {
+				timeout = defaultRecoveryConnectTimeout
+			} else {
+				timeout = defaultConnectTimeout
+			}
 		}
 		s.connectTimer = time.AfterFunc(timeout, func() {
 			s.handleConnectTimeout(attemptID, timeout)
@@ -297,23 +340,24 @@ func (s *TunnelService) Connect(profileID string) error {
 	}
 	s.mu.Unlock()
 	emitEvent("tunnel:state", s.GetStatus())
-	s.AppendLog("INFO", appTrf("[TUNNEL] Connecting profile %q (%s) listener=%s portSrc=%s ports=[dtls=%d direct=%d raw=%d] mode=%s vkAuth=%s obfs=%s turn=%s noDTLS=%v goDns=%s workers=%d bypass=%s connectTimeout=%v",
-		"[TUNNEL] Подключение профиля %q (%s) listener=%s portSrc=%s ports=[dtls=%d direct=%d raw=%d] mode=%s vkAuth=%s obfs=%s turn=%s noDTLS=%v goDns=%s workers=%d bypass=%s connectTimeout=%v",
-		p.Name, peerAddr, ep.Listener, ep.PortSource, ep.DTLSPort, ep.DirectPort, ep.RawPort, mode, st.VkAuthMode, obfs, st.TurnTransport, noDTLS, st.GoDNS, workers, st.BypassMode, st.ConnectTimeoutEnabled))
+	ruGeoIPActive := st.BypassMode == "exclude" && st.BypassRuGeoIP
+	s.AppendLog("INFO", appTrf("[TUNNEL] Connecting profile %q (%s) listener=%s portSrc=%s ports=[dtls=%d direct=%d raw=%d] mode=%s vkAuth=%s obfs=%s turn=%s noDTLS=%v goDns=%s workers=%d bypass=%s ruGeoIp=%v blockOutsideDns=%v connectTimeout=%v",
+		"[TUNNEL] Подключение профиля %q (%s) listener=%s portSrc=%s ports=[dtls=%d direct=%d raw=%d] mode=%s vkAuth=%s obfs=%s turn=%s noDTLS=%v goDns=%s workers=%d bypass=%s ruGeoIp=%v blockOutsideDns=%v connectTimeout=%v",
+		p.Name, peerAddr, ep.Listener, ep.PortSource, ep.DTLSPort, ep.DirectPort, ep.RawPort, mode, st.VkAuthMode, obfs, st.TurnTransport, noDTLS, st.GoDNS, workers, st.BypassMode, ruGeoIPActive, st.BlockOutsideDNS, st.ConnectTimeoutEnabled))
 
 	dnsFallback := effectiveDNSFallback(st.DNSFallback)
 
-	bypassCtx, bypassCancel := context.WithTimeout(context.Background(), 6*time.Second)
+	bypassCtx, bypassCancel := context.WithTimeout(context.Background(), 10*time.Second)
 	var bypassCIDRs []string
 	if st.BypassMode != "all" && strings.TrimSpace(st.BypassRules) != "" {
-		bRes := BuildBypassCIDRs(bypassCtx, st.BypassRules, dnsFallback)
+		bRes := BuildBypassCIDRsWithOptions(bypassCtx, st.BypassRules, st.GoDNS, dnsFallback, st.BypassMode == "whitelist")
 		bypassCIDRs = bRes.CIDRs
 		s.AppendLog("INFO", appTrf("[TUNNEL] Bypass (%s): %d CIDR(s) resolved", "[TUNNEL] Обход (%s): резолвлено %d CIDR", st.BypassMode, len(bypassCIDRs)))
 		if len(bRes.Unresolved) > 0 {
 			s.AppendLog("WARNING", appTr("Failed to resolve bypass domains: ", "Не удалось резолвить bypass домены: ")+strings.Join(bRes.Unresolved, ", "))
 		}
 	} else {
-		s.AppendLog("INFO", appTrf("[TUNNEL] Bypass (%s): domain resolution skipped", "[TUNNEL] Обход (%s): резолв доменов не требуется", st.BypassMode))
+		s.AppendLog("INFO", appTrf("[TUNNEL] Bypass (%s, ruGeoIp=%v): custom domain resolution skipped", "[TUNNEL] Обход (%s, ruGeoIp=%v): резолв пользовательских доменов не требуется", st.BypassMode, ruGeoIPActive))
 	}
 	bypassCancel()
 
@@ -356,11 +400,12 @@ func (s *TunnelService) Connect(profileID string) error {
 		socksGuardAddr = st.SocksAddr
 	}
 	_ = writeActiveSessionGuard(activeSessionState{
-		Mode:         mode,
-		Gateway:      physGW,
-		Iface:        wintunAdapterName,
-		SocksProxy:   socksGuardAddr,
-		ExcludeCIDRs: append([]string(nil), bypassCIDRs...),
+		Mode:            mode,
+		Gateway:         physGW,
+		Iface:           wintunAdapterName,
+		SocksProxy:      socksGuardAddr,
+		ExcludeCIDRs:    append([]string(nil), bypassCIDRs...),
+		RuGeoIPExcluded: ruGeoIPActive,
 	})
 
 	eventsCh, err := coreInst.Start()
@@ -382,7 +427,7 @@ func (s *TunnelService) Connect(profileID string) error {
 	s.sessionCancel = sessCancel
 	s.mu.Unlock()
 
-	if st.BypassMode != "all" && HasDomainBypassRules(st.BypassRules) {
+	if st.BypassMode == "exclude" && HasDomainBypassRules(st.BypassRules) {
 		go s.domainBypassRefreshLoop(sessCtx, st)
 	}
 
@@ -400,7 +445,7 @@ func (s *TunnelService) domainBypassRefreshLoop(ctx context.Context, st Settings
 		case <-t.C:
 			ClearBypassResolveCache()
 			rctx, cancel := context.WithTimeout(ctx, 8*time.Second)
-			bRes := BuildBypassCIDRs(rctx, st.BypassRules, effectiveDNSFallback(st.DNSFallback))
+			bRes := BuildBypassCIDRsWithOptions(rctx, st.BypassRules, st.GoDNS, effectiveDNSFallback(st.DNSFallback), false)
 			cancel()
 			if len(bRes.CIDRs) > 0 {
 				var ips []string
@@ -437,6 +482,7 @@ func (s *TunnelService) eventPumpLoop(
 		}
 	}
 
+	var recoveryFired bool
 	defer func() {
 		s.tun.Teardown()
 		if st.SetSystemProxy {
@@ -462,10 +508,55 @@ func (s *TunnelService) eventPumpLoop(
 		s.mu.Unlock()
 		if isCurrent {
 			emitEvent("tunnel:state", s.GetStatus())
+			if s.profiles != nil && !recoveryFired {
+				s.profiles.onTunnelDisconnected()
+			}
 		}
 	}()
 
-	for ev := range eventsCh {
+	grace := s.effectiveDeadTunnelGrace()
+	healthyReset := s.effectiveRecoveryHealthyReset()
+	tickInterval := 2 * time.Second
+	if grace/4 < tickInterval && grace >= 80*time.Millisecond {
+		tickInterval = grace / 4
+	}
+	watchTicker := time.NewTicker(tickInterval)
+	defer watchTicker.Stop()
+
+	var (
+		hadWorkersOnce   bool
+		curActiveWorkers int32
+		zeroWorkersSince time.Time
+		healthySince     time.Time
+		lastTickAt       = time.Now()
+	)
+
+	for {
+		var ev core.Event
+		var ok bool
+		select {
+		case ev, ok = <-eventsCh:
+			if !ok {
+				return
+			}
+		case now := <-watchTicker.C:
+			// Detect OS sleep/hibernate clock jump so we grant a fresh grace period after resume.
+			if now.Sub(lastTickAt) > sleepJumpDetectThreshold {
+				zeroWorkersSince = time.Time{}
+				healthySince = time.Time{}
+			}
+			lastTickAt = now
+			if !recoveryFired && st.AutoRecoverDeadTunnel && hadWorkersOnce && curActiveWorkers == 0 && !zeroWorkersSince.IsZero() && now.Sub(zeroWorkersSince) >= grace && s.GetStatus().State == "connected" {
+				recoveryFired = true
+				go s.triggerDeadTunnelRecovery(p, "dead_workers_timeout")
+			}
+			if hadWorkersOnce && curActiveWorkers > 0 && !healthySince.IsZero() && now.Sub(healthySince) >= healthyReset {
+				s.resetRecoveryBudget()
+				healthySince = time.Time{}
+			}
+			continue
+		}
+
 		switch ev.Type {
 		case core.EventLog:
 			s.AppendLog(ev.Level, ev.Message)
@@ -480,10 +571,30 @@ func (s *TunnelService) eventPumpLoop(
 		case core.EventDiag:
 			if ev.Diag != nil {
 				emitEvent("diag:event", *ev.Diag)
+				if !recoveryFired && st.AutoRecoverDeadTunnel && ev.Diag.Ev == "verdict" && hadWorkersOnce && curActiveWorkers == 0 && isRecoverableNetDiagVerdict(ev.Diag.Code) && s.GetStatus().State == "connected" {
+					recoveryFired = true
+					go s.triggerDeadTunnelRecovery(p, "netdiag:"+ev.Diag.Code)
+				}
 			}
 
 		case core.EventStats:
 			now := time.Now()
+			curActiveWorkers = ev.Active
+			if ev.Active > 0 {
+				hadWorkersOnce = true
+				zeroWorkersSince = time.Time{}
+				if healthySince.IsZero() {
+					healthySince = now
+				} else if now.Sub(healthySince) >= healthyReset {
+					s.resetRecoveryBudget()
+					healthySince = time.Time{}
+				}
+			} else if hadWorkersOnce {
+				healthySince = time.Time{}
+				if zeroWorkersSince.IsZero() {
+					zeroWorkersSince = now
+				}
+			}
 			s.mu.Lock()
 			dt := now.Sub(s.prevStatsAt).Seconds()
 			if dt >= 0.25 {
@@ -511,7 +622,13 @@ func (s *TunnelService) eventPumpLoop(
 			case "wg_config":
 				turnAndServer := append([]string{}, ev.TurnIPs...)
 				turnAndServer = append(turnAndServer, serverBypassIPs...)
-				if err := s.tun.ApplyWG(ev.Data, turnAndServer, bypassCIDRs, st.CustomDNS, whitelist, func(msg string) {
+				tunOpts := TunApplyOptions{
+					CustomDNS:       st.CustomDNS,
+					Whitelist:       whitelist,
+					ExcludeRuGeoIP:  !whitelist && st.BypassMode == "exclude" && st.BypassRuGeoIP,
+					BlockOutsideDNS: st.BlockOutsideDNS,
+				}
+				if err := s.tun.ApplyWG(ev.Data, turnAndServer, bypassCIDRs, tunOpts, func(msg string) {
 					s.AppendLog("INFO", msg)
 				}); err != nil {
 					s.AppendLog("ERROR", appTr("Wintun/WireGuard error: ", "Ошибка Wintun/WireGuard: ")+err.Error())
@@ -528,7 +645,13 @@ func (s *TunnelService) eventPumpLoop(
 			case "raw_config":
 				turnAndServer := append([]string{}, ev.TurnIPs...)
 				turnAndServer = append(turnAndServer, serverBypassIPs...)
-				rawIO, err := s.tun.ApplyRaw(ev.Data, turnAndServer, bypassCIDRs, st.CustomDNS, whitelist, func(msg string) {
+				tunOpts := TunApplyOptions{
+					CustomDNS:       st.CustomDNS,
+					Whitelist:       whitelist,
+					ExcludeRuGeoIP:  !whitelist && st.BypassMode == "exclude" && st.BypassRuGeoIP,
+					BlockOutsideDNS: st.BlockOutsideDNS,
+				}
+				rawIO, err := s.tun.ApplyRaw(ev.Data, turnAndServer, bypassCIDRs, tunOpts, func(msg string) {
 					s.AppendLog("INFO", msg)
 				})
 				if err != nil {
@@ -608,11 +731,13 @@ func (s *TunnelService) handleConnectTimeout(attemptID uint64, timeout time.Dura
 		return
 	}
 	s.connectTimer = nil
+	profileID := s.status.ProfileID
 	profileName := s.status.ProfileName
 	mode := s.status.Mode
 	serverAddr := s.status.ServerAddr
 	s.mu.Unlock()
 
+	wasRecovery := s.isRecoveryConn()
 	secs := int(timeout.Round(time.Second).Seconds())
 	if secs < 1 {
 		secs = 1
@@ -627,7 +752,18 @@ func (s *TunnelService) handleConnectTimeout(attemptID uint64, timeout time.Dura
 		"[TUNNEL] Автоотключение: профиль %q не подключился за %d с (%s, %s)",
 		profileName, secs, mode, serverAddr,
 	))
-	_ = s.Disconnect()
+	_ = s.disconnectInternal(wasRecovery)
+
+	if wasRecovery && s.profiles != nil {
+		failedProf, ok := s.profiles.GetProfile(profileID)
+		if !ok {
+			s.recoveryMu.Lock()
+			failedProf = s.recoveryOrigProfile
+			s.recoveryMu.Unlock()
+		}
+		go s.triggerDeadTunnelRecovery(failedProf, "recovery_connect_timeout")
+		return
+	}
 
 	s.mu.Lock()
 	if s.status.State == "disconnected" {
@@ -660,10 +796,14 @@ func (s *TunnelService) CleanupDirtySession(trigger string) bool {
 	var gateway string
 	var excludeCIDRs []string
 	var tunnelCIDRs []string
+	var includeRuGeoIP bool
 	if routesState != nil {
 		gateway = routesState.Gateway
 		excludeCIDRs = append(excludeCIDRs, routesState.ExcludeCIDRs...)
 		tunnelCIDRs = append(tunnelCIDRs, routesState.TunnelCIDRs...)
+		if routesState.RuGeoIPExcluded {
+			includeRuGeoIP = true
+		}
 	}
 	if guard != nil {
 		if gateway == "" {
@@ -671,6 +811,9 @@ func (s *TunnelService) CleanupDirtySession(trigger string) bool {
 		}
 		excludeCIDRs = append(excludeCIDRs, guard.ExcludeCIDRs...)
 		tunnelCIDRs = append(tunnelCIDRs, guard.TunnelCIDRs...)
+		if guard.RuGeoIPExcluded {
+			includeRuGeoIP = true
+		}
 	}
 
 	s.AppendLog("WARNING", appTrf("Detected unclean previous shutdown (%s); cleaning up leftover tunnel adapter, routes, and system proxy", "Обнаружено некорректное предыдущее завершение работы (%s); очистка оставшегося адаптера, маршрутов и системного прокси", trigger))
@@ -681,7 +824,7 @@ func (s *TunnelService) CleanupDirtySession(trigger string) bool {
 	CleanupStaleRoutes(func(msg string) {
 		s.AppendLog("INFO", msg)
 	})
-	resetBetterPWDTTAdapterConfig(wintunAdapterName, gateway, excludeCIDRs, tunnelCIDRs, func(msg string) {
+	resetBetterPWDTTAdapterConfig(wintunAdapterName, gateway, excludeCIDRs, tunnelCIDRs, includeRuGeoIP, func(msg string) {
 		s.AppendLog("INFO", msg)
 	})
 	CleanupStaleSystemProxy()
@@ -690,6 +833,16 @@ func (s *TunnelService) CleanupDirtySession(trigger string) bool {
 }
 
 func (s *TunnelService) Disconnect() error {
+	s.cancelRecovery()
+	s.resetRecoveryBudget()
+	return s.disconnectInternal(false)
+}
+
+func (s *TunnelService) disconnectInternal(preserveRecovery bool) error {
+	if !preserveRecovery {
+		s.cancelRecovery()
+		s.resetRecoveryBudget()
+	}
 	s.disconnectMu.Lock()
 	defer s.disconnectMu.Unlock()
 
@@ -734,15 +887,17 @@ func (s *TunnelService) Disconnect() error {
 	} else if routesState, hasRoutes := readPersistedRoutesState(); hasRoutes || hasBetterPWDTTRoutes(wintunAdapterName) {
 		var gw string
 		var ex, tunCIDRs []string
+		var includeRuGeoIP bool
 		if routesState != nil {
 			gw = routesState.Gateway
 			ex = routesState.ExcludeCIDRs
 			tunCIDRs = routesState.TunnelCIDRs
+			includeRuGeoIP = routesState.RuGeoIPExcluded
 		}
 		CleanupStaleRoutes(func(msg string) {
 			s.AppendLog("INFO", msg)
 		})
-		resetBetterPWDTTAdapterConfig(wintunAdapterName, gw, ex, tunCIDRs, func(msg string) {
+		resetBetterPWDTTAdapterConfig(wintunAdapterName, gw, ex, tunCIDRs, includeRuGeoIP, func(msg string) {
 			s.AppendLog("INFO", msg)
 		})
 	}
@@ -760,6 +915,9 @@ func (s *TunnelService) Disconnect() error {
 		s.mu.Unlock()
 		s.AppendLog("INFO", appTr("[TUNNEL] Disconnected cleanly", "[TUNNEL] Туннель корректно отключён"))
 		emitEvent("tunnel:state", s.GetStatus())
+		if s.profiles != nil && !preserveRecovery {
+			s.profiles.onTunnelDisconnected()
+		}
 	}
 	return nil
 }

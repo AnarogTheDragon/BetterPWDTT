@@ -15,9 +15,9 @@ import (
 )
 
 const (
-	MaxBypassRules           = 100
-	maxResolvedBypassPrefixes = 400
-	bypassResolveTTL         = 5 * time.Minute
+	MaxBypassRules            = 300
+	maxResolvedBypassPrefixes = 1200
+	bypassResolveTTL          = 5 * time.Minute
 )
 
 // BypassBuildResult summarizes parsed & resolved IP/CIDR bypass routes.
@@ -145,6 +145,12 @@ func domainLookupHosts(rule string) []string {
 
 // BuildBypassCIDRs resolves all IP, CIDR, wildcard IP, and domain rules into IPv4 CIDRs.
 func BuildBypassCIDRs(ctx context.Context, rawRules string, dnsServers []string) BypassBuildResult {
+	return BuildBypassCIDRsWithOptions(ctx, rawRules, "", dnsServers, false)
+}
+
+// BuildBypassCIDRsWithOptions resolves rules into IPv4 CIDRs using GoDNS (including DoH) and
+// encrypted DoH fallback when resolving blocked domains (e.g. whitelist mode in Russia).
+func BuildBypassCIDRsWithOptions(ctx context.Context, rawRules string, goDNS string, dnsServers []string, preferEncrypted bool) BypassBuildResult {
 	rules := ParseBypassRules(rawRules)
 	var out BypassBuildResult
 	seen := map[string]bool{}
@@ -196,7 +202,7 @@ func BuildBypassCIDRs(ctx context.Context, rawRules string, dnsServers []string)
 			case <-ctx.Done():
 				return
 			}
-			ips := resolveHostsIPv4(ctx, hosts, dnsServers)
+			ips := resolveHostsIPv4WithOptions(ctx, hosts, goDNS, dnsServers, preferEncrypted)
 			mu.Lock()
 			defer mu.Unlock()
 			if len(ips) == 0 {
@@ -213,9 +219,9 @@ func BuildBypassCIDRs(ctx context.Context, rawRules string, dnsServers []string)
 	return out
 }
 
-func resolveHostsIPv4(ctx context.Context, hosts []string, dnsServers []string) []string {
+func resolveHostsIPv4WithOptions(ctx context.Context, hosts []string, goDNS string, dnsServers []string, preferEncrypted bool) []string {
 	now := time.Now()
-	key := strings.Join(hosts, ",")
+	key := fmt.Sprintf("%s|%v|%s", strings.ToLower(strings.TrimSpace(goDNS)), preferEncrypted, strings.Join(hosts, ","))
 	bypassCacheMu.Lock()
 	if ent, ok := bypassCache[key]; ok && now.Before(ent.expires) {
 		bypassCacheMu.Unlock()
@@ -223,55 +229,102 @@ func resolveHostsIPv4(ctx context.Context, hosts []string, dnsServers []string) 
 	}
 	bypassCacheMu.Unlock()
 
-	resolvers := []*net.Resolver{net.DefaultResolver}
-	for _, srv := range dnsServers {
-		srv = strings.TrimSpace(srv)
-		if srv == "" {
-			continue
-		}
-		if !strings.Contains(srv, ":") {
-			srv += ":53"
-		}
-		target := srv
-		resolvers = append(resolvers, &net.Resolver{
-			PreferGo: true,
-			Dial: func(dctx context.Context, network, _ string) (net.Conn, error) {
-				return core.DialDNSContext(dctx, "udp", target, 2500*time.Millisecond, nil)
-			},
-		})
-	}
-
 	seen := map[string]bool{}
 	var ips []string
 	var mu sync.Mutex
-	var wg sync.WaitGroup
-	for _, h := range hosts {
-		for _, r := range resolvers {
-			wg.Add(1)
-			go func(host string, res *net.Resolver) {
-				defer wg.Done()
-				lctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	addIP := func(ip string) {
+		mu.Lock()
+		if !seen[ip] {
+			seen[ip] = true
+			ips = append(ips, ip)
+		}
+		mu.Unlock()
+	}
+
+	// When resolving whitelist/blocked domains (or when GoDNS is already DoH), query encrypted DoH first
+	// so Russian UDP/53 NXDOMAIN interception cannot poison YouTube/WhatsApp/X/Facebook lookups.
+	if preferEncrypted || core.IsGoDNSDoH(goDNS) {
+		var dohWG sync.WaitGroup
+		for _, h := range hosts {
+			dohWG.Add(1)
+			go func(host string) {
+				defer dohWG.Done()
+				dctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 				defer cancel()
-				addrs, err := res.LookupIPAddr(lctx, host)
+				resolved, _, err := core.ResolveHostViaDoH(dctx, host, goDNS)
 				if err != nil {
-					core.VerboseErrorf("[DNS/Bypass] lookup %q failed: %v", host, err)
+					core.VerboseErrorf("[DNS/Bypass/DoH] lookup %q failed: %v", host, err)
 					return
 				}
-				mu.Lock()
-				for _, a := range addrs {
-					if v4 := a.IP.To4(); v4 != nil {
-						s := v4.String()
-						if !seen[s] {
-							seen[s] = true
-							ips = append(ips, s)
+				for _, ip := range resolved {
+					addIP(ip)
+				}
+			}(h)
+		}
+		dohWG.Wait()
+	}
+
+	// If DoH did not satisfy (or in exclude mode where local DNS returns closest RU IPs), also query GoDNS + fallbacks.
+	if !preferEncrypted || len(ips) == 0 {
+		var resolvers []*net.Resolver
+		if strings.TrimSpace(goDNS) != "" && !core.IsGoDNSDoH(goDNS) {
+			resolvers = append(resolvers, core.NewGoDNSResolver(goDNS, dnsServers))
+		}
+		resolvers = append(resolvers, net.DefaultResolver)
+		for _, srv := range dnsServers {
+			srv = strings.TrimSpace(srv)
+			if srv == "" {
+				continue
+			}
+			if !strings.Contains(srv, ":") {
+				srv += ":53"
+			}
+			target := srv
+			resolvers = append(resolvers, &net.Resolver{
+				PreferGo: true,
+				Dial: func(dctx context.Context, network, _ string) (net.Conn, error) {
+					return core.DialDNSContext(dctx, "udp", target, 2500*time.Millisecond, nil)
+				},
+			})
+		}
+
+		var wg sync.WaitGroup
+		for _, h := range hosts {
+			for _, r := range resolvers {
+				wg.Add(1)
+				go func(host string, res *net.Resolver) {
+					defer wg.Done()
+					lctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+					defer cancel()
+					addrs, err := res.LookupIPAddr(lctx, host)
+					if err != nil {
+						core.VerboseErrorf("[DNS/Bypass] lookup %q failed: %v", host, err)
+						return
+					}
+					for _, a := range addrs {
+						if v4 := a.IP.To4(); v4 != nil {
+							addIP(v4.String())
 						}
 					}
+				}(h, r)
+			}
+		}
+		wg.Wait()
+	}
+
+	// Last-chance encrypted DoH fallback if plain UDP/system DNS failed or was intercepted with NXDOMAIN.
+	if len(ips) == 0 && !preferEncrypted && !core.IsGoDNSDoH(goDNS) {
+		for _, h := range hosts {
+			dctx, cancel := context.WithTimeout(ctx, 4500*time.Millisecond)
+			resolved, _, err := core.ResolveHostViaDoH(dctx, h, "")
+			cancel()
+			if err == nil {
+				for _, ip := range resolved {
+					addIP(ip)
 				}
-				mu.Unlock()
-			}(h, r)
+			}
 		}
 	}
-	wg.Wait()
 
 	if len(ips) > 0 {
 		bypassCacheMu.Lock()

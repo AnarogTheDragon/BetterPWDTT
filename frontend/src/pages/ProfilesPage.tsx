@@ -398,6 +398,25 @@ export function ProfilesPage({
             <span>
               {t("subscriptionsTitle")} ({subscriptions.length})
             </span>
+            <span
+              className={`badge ${
+                settings.subAutoUpdateIntervalHours > 0 || settings.subAutoUpdateOnStartup
+                  ? "ok"
+                  : ""
+              }`}
+            >
+              {t("subAutoUpdateBadgePrefix")}{" "}
+              {settings.subAutoUpdateIntervalHours > 0 || settings.subAutoUpdateOnStartup
+                ? [
+                    settings.subAutoUpdateIntervalHours > 0
+                      ? `${settings.subAutoUpdateIntervalHours}${lang === "ru" ? "ч" : "h"}`
+                      : "",
+                    settings.subAutoUpdateOnStartup ? t("subAutoUpdateBadgeStartup") : "",
+                  ]
+                    .filter(Boolean)
+                    .join(" + ")
+                : t("subAutoUpdateBadgeOff")}
+            </span>
           </div>
           <div className="form-stack">
             {subscriptions.map((sub) => {

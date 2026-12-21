@@ -10,6 +10,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -1631,5 +1632,158 @@ func TestSubscriptionRefreshPrunesRemovedServersUpdatesAndFixesActiveProfile(t *
 	}
 	if got := len(profSvc.ListProfiles()); got != 4 {
 		t.Fatalf("failed refresh must preserve existing profiles, got %d", got)
+	}
+}
+
+func TestGeoIPRUOfflineDatasetAndSafety(t *testing.T) {
+	info := GetGeoIPRUInfo()
+	if info.Country != "RU" || info.PrefixCount < 5000 || info.UpdatedAt == "" {
+		t.Fatalf("unexpected offline RU GeoIP metadata: %+v", info)
+	}
+	cidrs := GeoIPRUCIDRs()
+	if len(cidrs) != info.PrefixCount {
+		t.Fatalf("prefix count mismatch: len=%d info=%d", len(cidrs), info.PrefixCount)
+	}
+
+	var parsed []netip.Prefix
+	for _, c := range cidrs {
+		p, err := netip.ParsePrefix(c)
+		if err != nil || !p.Addr().Is4() {
+			t.Fatalf("invalid IPv4 prefix in offline RU GeoIP: %q (%v)", c, err)
+		}
+		parsed = append(parsed, p)
+	}
+	containsIP := func(ipStr string) bool {
+		a := netip.MustParseAddr(ipStr)
+		for _, p := range parsed {
+			if p.Contains(a) {
+				return true
+			}
+		}
+		return false
+	}
+
+	// Major Russian ranges (Yandex, VK, Rostelecom) must be included.
+	for _, ruIP := range []string{"77.88.55.242", "87.240.132.72", "95.167.13.1"} {
+		if !containsIP(ruIP) {
+			t.Fatalf("expected Russian IP %s to be covered by offline RU GeoIP", ruIP)
+		}
+	}
+	// Global DNS resolvers, foreign IPs, and RFC1918 LAN ranges must NEVER be included.
+	for _, excludedIP := range []string{"1.1.1.1", "8.8.8.8", "9.9.9.9", "192.168.1.1", "10.0.0.1", "127.0.0.1"} {
+		if containsIP(excludedIP) {
+			t.Fatalf("unsafe IP %s must not be present in offline RU GeoIP list", excludedIP)
+		}
+	}
+
+	preset := BlockedSitesWhitelistPreset()
+	for _, dom := range []string{"youtube.com", "facebook.com", "x.com", "bsky.app", "discord.com", "whatsapp.com"} {
+		if !strings.Contains(preset, dom) {
+			t.Fatalf("BlockedSitesWhitelistPreset missing %q", dom)
+		}
+	}
+}
+
+func TestSettingsSanitizeBypassRuGeoIPAndBlockOutsideDNS(t *testing.T) {
+	setupTempAppData(t)
+	svc := NewSettingsService()
+
+	st := svc.GetSettings()
+	if st.BypassMode != "all" || st.BypassRuGeoIP || st.BlockOutsideDNS {
+		t.Fatalf("expected safe defaults (all, bypassRuGeoIp=false, blockOutsideDns=false), got %+v", st)
+	}
+
+	st.BypassMode = "exclude"
+	st.BypassRuGeoIP = true
+	st.BlockOutsideDNS = true
+	saved, err := svc.SaveSettings(st)
+	if err != nil {
+		t.Fatalf("SaveSettings exclude+ruGeoIP+blockOutsideDNS: %v", err)
+	}
+	if !saved.BypassRuGeoIP || !saved.BlockOutsideDNS {
+		t.Fatalf("expected BypassRuGeoIP and BlockOutsideDNS persisted, got %+v", saved)
+	}
+
+	// Switching back to "all" must clear BypassRuGeoIP cleanly.
+	saved.BypassMode = "all"
+	saved2, err := svc.SaveSettings(saved)
+	if err != nil {
+		t.Fatalf("SaveSettings all: %v", err)
+	}
+	if saved2.BypassRuGeoIP {
+		t.Fatal("expected BypassRuGeoIP cleared when BypassMode != exclude")
+	}
+	if !saved2.BlockOutsideDNS {
+		t.Fatal("expected BlockOutsideDNS preserved across BypassMode changes")
+	}
+}
+
+func TestServerPreflightDetectsDNSInterceptionAndBlockedIP(t *testing.T) {
+	setupTempAppData(t)
+	core.SetLogLanguage("en")
+	settingsSvc := NewSettingsService()
+	srvSvc := NewServersService(settingsSvc, nil)
+
+	origSys := lookupSystemHostIPv4Fn
+	origDoH := lookupDoHHostIPv4Fn
+	origTCP := dialTCPProbeFn
+	defer func() {
+		lookupSystemHostIPv4Fn = origSys
+		lookupDoHHostIPv4Fn = origDoH
+		dialTCPProbeFn = origTCP
+	}()
+
+	// 1. System DNS returns NXDOMAIN while encrypted DoH resolves to real IPv4 and TCP port 22 is reachable.
+	lookupSystemHostIPv4Fn = func(_ context.Context, host string) ([]string, error) {
+		return nil, fmt.Errorf("lookup %s: no such host", host)
+	}
+	lookupDoHHostIPv4Fn = func(_ context.Context, host, _ string) ([]string, string, error) {
+		return []string{"185.10.20.30"}, "Quad9 DoH", nil
+	}
+	dialTCPProbeFn = func(_ context.Context, addr string) (int64, error) {
+		if addr != "185.10.20.30:22" {
+			t.Fatalf("expected TCP probe against DoH IP 185.10.20.30:22, got %q", addr)
+		}
+		return 42, nil
+	}
+	r1 := srvSvc.PreflightServerHost("vps-de.example.com", "22")
+	if r1.Diagnosis != "dns_blocked" || !r1.DNSIntercepted || r1.SuggestedIP != "185.10.20.30" || !r1.TCPReachable {
+		t.Fatalf("unexpected dns_blocked preflight result: %+v", r1)
+	}
+
+	// 2. Both System DNS and DoH fail -> dns_not_found.
+	lookupDoHHostIPv4Fn = func(_ context.Context, host, _ string) ([]string, string, error) {
+		return nil, "", fmt.Errorf("NXDOMAIN for %s", host)
+	}
+	r2 := srvSvc.PreflightServerHost("nonexistent.invalid", "22")
+	if r2.Diagnosis != "dns_not_found" || r2.SuggestedIP != "" {
+		t.Fatalf("unexpected dns_not_found preflight result: %+v", r2)
+	}
+
+	// 3. Direct IP times out -> ip_blocked_or_timeout.
+	dialTCPProbeFn = func(_ context.Context, _ string) (int64, error) {
+		return 0, fmt.Errorf("dial tcp4 203.0.113.10:22: i/o timeout")
+	}
+	r3 := srvSvc.PreflightServerHost("203.0.113.10", "22")
+	if r3.Diagnosis != "ip_blocked_or_timeout" || !strings.Contains(r3.Warning, "blocked") {
+		t.Fatalf("unexpected ip_blocked_or_timeout preflight result: %+v", r3)
+	}
+
+	// 4. Direct IP refuses port -> port_refused.
+	dialTCPProbeFn = func(_ context.Context, _ string) (int64, error) {
+		return 0, fmt.Errorf("dial tcp4 203.0.113.10:2222: connectex: connection refused")
+	}
+	r4 := srvSvc.PreflightServerHost("203.0.113.10", "2222")
+	if r4.Diagnosis != "port_refused" || !strings.Contains(r4.Warning, "refused") {
+		t.Fatalf("unexpected port_refused preflight result: %+v", r4)
+	}
+
+	// 5. Connection reset by firewall/ISP -> connection_reset.
+	dialTCPProbeFn = func(_ context.Context, _ string) (int64, error) {
+		return 0, fmt.Errorf("read tcp: connection reset by peer")
+	}
+	r5 := srvSvc.PreflightServerHost("203.0.113.10", "22")
+	if r5.Diagnosis != "connection_reset" || !strings.Contains(r5.Warning, "reset") {
+		t.Fatalf("unexpected connection_reset preflight result: %+v", r5)
 	}
 }
