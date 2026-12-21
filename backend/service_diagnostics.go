@@ -392,7 +392,7 @@ func (s *DiagnosticsService) TestBypassRulesForMode(rawRules, mode string) Bypas
 	if s.settings != nil {
 		st = s.settings.GetSettings()
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 	ClearBypassResolveCache()
 	preferDoH := strings.EqualFold(strings.TrimSpace(mode), "whitelist")

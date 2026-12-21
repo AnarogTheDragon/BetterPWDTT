@@ -25,6 +25,7 @@ import {
   formatDnsProviderOption,
 } from "../lib/dnsPresets";
 import { Lang, useT } from "../lib/i18n";
+import { ActionTip } from "../components/ActionTip";
 
 interface DiagnosticsPageProps {
   lang: Lang;
@@ -251,14 +252,16 @@ export function DiagnosticsPage({
                   <IconPlayerStop size={16} /> {t("stopDiag")}
                 </button>
               ) : (
-                <button
-                  type="button"
-                  className="btn btn-primary"
-                  disabled={isBusy}
-                  onClick={handleRunDiag}
-                >
-                  <IconPlayerPlay size={16} /> {t("diagStartBtn")}
-                </button>
+                <ActionTip tip={t("diagStartTooltip")} align="end">
+                  <button
+                    type="button"
+                    className="btn btn-primary"
+                    disabled={isBusy}
+                    onClick={handleRunDiag}
+                  >
+                    <IconPlayerPlay size={16} /> {t("diagStartBtn")}
+                  </button>
+                </ActionTip>
               )}
             </div>
           </div>
@@ -370,14 +373,16 @@ export function DiagnosticsPage({
             </div>
 
             <div className="row-actions" style={{ justifyContent: "space-between" }}>
-              <button
-                type="submit"
-                className="btn btn-primary"
-                disabled={isBusy || checkingHashes}
-              >
-                <IconCheck size={16} />
-                {checkingHashes ? t("checkingHashesLabel") : t("hashesBtn")}
-              </button>
+              <ActionTip tip={t("hashesVerifyTooltip")} align="start">
+                <button
+                  type="submit"
+                  className="btn btn-primary"
+                  disabled={isBusy || checkingHashes}
+                >
+                  <IconCheck size={16} />
+                  {checkingHashes ? t("checkingHashesLabel") : t("hashesBtn")}
+                </button>
+              </ActionTip>
               {!vkAuth.loggedIn && (
                 <button
                   type="button"
@@ -477,14 +482,16 @@ export function DiagnosticsPage({
                   );
                 })}
               </datalist>
-              <button
-                type="submit"
-                className="btn btn-primary"
-                disabled={isBusy || probingDns}
-              >
-                <IconWorldSearch size={16} />
-                {probingDns ? t("probingDnsLabel") : t("probeDnsBtn")}
-              </button>
+              <ActionTip tip={t("probeDnsTooltip")} align="end">
+                <button
+                  type="submit"
+                  className="btn btn-primary"
+                  disabled={isBusy || probingDns}
+                >
+                  <IconWorldSearch size={16} />
+                  {probingDns ? t("probingDnsLabel") : t("probeDnsBtn")}
+                </button>
+              </ActionTip>
             </div>
           </fieldset>
           {dnsResult && (

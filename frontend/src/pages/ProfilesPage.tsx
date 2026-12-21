@@ -32,6 +32,7 @@ import {
 import { formatDateOnly, formatGiB, formatTimestamp } from "../lib/format";
 import { DEFAULT_DIRECT_PORT, DEFAULT_RAW_PORT } from "../lib/ports";
 import { Lang, useT } from "../lib/i18n";
+import { ActionTip } from "../components/ActionTip";
 import { ModalDialog } from "../components/ModalDialog";
 import { QrPreviewModal } from "../components/QrPreviewModal";
 import { ServerFlag } from "../components/ServerFlag";
@@ -307,33 +308,43 @@ export function ProfilesPage({
           <p className="page-subtitle">{t("profilesSubtitle")}</p>
         </div>
         <div className="row-actions">
-          <button type="button" className="btn" onClick={() => setGroupOpen(true)}>
-            <IconFolderPlus size={16} /> {t("groupBtn")}
-          </button>
-          <button type="button" className="btn" onClick={() => setImportOpen(true)}>
-            <IconClipboardPlus size={16} /> {t("importLink")}
-          </button>
-          <button
-            type="button"
-            className="btn"
-            disabled={pingingAll || profiles.length === 0 || isBusy}
-            onClick={handlePingAll}
-          >
-            <IconActivity size={16} />
-            {pingingAll ? t("pingingLabel") : t("pingAllBtn")}
-          </button>
-          <button
-            type="button"
-            className="btn"
-            disabled={checkingDevices || profiles.length === 0}
-            onClick={() => refreshDeviceStatuses(profiles.map((p) => p.id))}
-          >
-            <IconDevices size={16} />
-            {checkingDevices ? t("checkingLabel") : t("refreshDevicesBtn")}
-          </button>
-          <button type="button" className="btn btn-primary" onClick={() => openEditModal()}>
-            <IconPlus size={16} /> {t("newProfileBtn")}
-          </button>
+          <ActionTip tip={t("groupBtnTooltip")} align="center">
+            <button type="button" className="btn" onClick={() => setGroupOpen(true)}>
+              <IconFolderPlus size={16} /> {t("groupBtn")}
+            </button>
+          </ActionTip>
+          <ActionTip tip={t("importLinkTooltip")} align="center">
+            <button type="button" className="btn" onClick={() => setImportOpen(true)}>
+              <IconClipboardPlus size={16} /> {t("importLink")}
+            </button>
+          </ActionTip>
+          <ActionTip tip={t("pingAllTooltip")} align="center">
+            <button
+              type="button"
+              className="btn"
+              disabled={pingingAll || profiles.length === 0 || isBusy}
+              onClick={handlePingAll}
+            >
+              <IconActivity size={16} />
+              {pingingAll ? t("pingingLabel") : t("pingAllBtn")}
+            </button>
+          </ActionTip>
+          <ActionTip tip={t("refreshDevicesTooltip")} align="end">
+            <button
+              type="button"
+              className="btn"
+              disabled={checkingDevices || profiles.length === 0}
+              onClick={() => refreshDeviceStatuses(profiles.map((p) => p.id))}
+            >
+              <IconDevices size={16} />
+              {checkingDevices ? t("checkingLabel") : t("refreshDevicesBtn")}
+            </button>
+          </ActionTip>
+          <ActionTip tip={t("newProfileTooltip")} align="end">
+            <button type="button" className="btn btn-primary" onClick={() => openEditModal()}>
+              <IconPlus size={16} /> {t("newProfileBtn")}
+            </button>
+          </ActionTip>
         </div>
       </div>
 

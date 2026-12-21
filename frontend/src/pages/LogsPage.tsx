@@ -8,6 +8,7 @@ import {
 } from "@tabler/icons-react";
 import { api, LogEntry } from "../lib/api";
 import { Lang, useT } from "../lib/i18n";
+import { ActionTip } from "../components/ActionTip";
 
 interface LogsPageProps {
   lang: Lang;
@@ -91,18 +92,26 @@ export function LogsPage({
           </p>
         </div>
         <div className="row-actions">
-          <button type="button" className="btn" onClick={handleCopy}>
-            <IconCopy size={16} /> {t("copyBtn")}
-          </button>
-          <button type="button" className="btn" onClick={handleOpenLogsFolder}>
-            <IconFolderOpen size={16} /> {t("openLogsFolderBtn")}
-          </button>
-          <button type="button" className="btn" onClick={handleSaveBugReport}>
-            <IconFileDownload size={16} /> {t("bugReportBtn")}
-          </button>
-          <button type="button" className="btn btn-danger" onClick={onClearLogs}>
-            <IconTrash size={16} /> {t("clearBtn")}
-          </button>
+          <ActionTip tip={t("copyLogsTooltip")} align="center">
+            <button type="button" className="btn" onClick={handleCopy}>
+              <IconCopy size={16} /> {t("copyBtn")}
+            </button>
+          </ActionTip>
+          <ActionTip tip={t("openLogsFolderTooltip")} align="center">
+            <button type="button" className="btn" onClick={handleOpenLogsFolder}>
+              <IconFolderOpen size={16} /> {t("openLogsFolderBtn")}
+            </button>
+          </ActionTip>
+          <ActionTip tip={t("bugReportTooltip")} align="end">
+            <button type="button" className="btn" onClick={handleSaveBugReport}>
+              <IconFileDownload size={16} /> {t("bugReportBtn")}
+            </button>
+          </ActionTip>
+          <ActionTip tip={t("clearLogsTooltip")} align="end">
+            <button type="button" className="btn btn-danger" onClick={onClearLogs}>
+              <IconTrash size={16} /> {t("clearBtn")}
+            </button>
+          </ActionTip>
         </div>
       </div>
 

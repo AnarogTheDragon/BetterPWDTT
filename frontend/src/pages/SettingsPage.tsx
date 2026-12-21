@@ -34,6 +34,7 @@ import {
   splitGoDnsValue,
 } from "../lib/dnsPresets";
 import { Lang, useT } from "../lib/i18n";
+import { ActionTip } from "../components/ActionTip";
 
 interface SettingsPageProps {
   lang: Lang;
@@ -413,30 +414,32 @@ export function SettingsPage({
                   ? t("settingsInvalidBadge")
                   : t("settingsAutoSavedBadge")}
           </span>
-          <button
-            type="button"
-            className="btn"
-            disabled={saving || isBusy}
-            onClick={async () => {
-              if (isBusy) return;
-              if (debounceRef.current !== null) {
-                clearTimeout(debounceRef.current);
-                debounceRef.current = null;
-              }
-              pendingSaveRef.current = null;
-              lastCommittedJsonRef.current = "";
-              try {
-                await onResetSettings();
-                setSaveStatus("saved");
-                onToast(t("settingsResetDoneToast"));
-              } catch (err) {
-                onToast(err instanceof Error ? err.message : String(err));
-              }
-            }}
-          >
-            <IconRestore size={16} />
-            {t("settingsResetBtn")}
-          </button>
+          <ActionTip tip={t("settingsResetTooltip")} align="end">
+            <button
+              type="button"
+              className="btn"
+              disabled={saving || isBusy}
+              onClick={async () => {
+                if (isBusy) return;
+                if (debounceRef.current !== null) {
+                  clearTimeout(debounceRef.current);
+                  debounceRef.current = null;
+                }
+                pendingSaveRef.current = null;
+                lastCommittedJsonRef.current = "";
+                try {
+                  await onResetSettings();
+                  setSaveStatus("saved");
+                  onToast(t("settingsResetDoneToast"));
+                } catch (err) {
+                  onToast(err instanceof Error ? err.message : String(err));
+                }
+              }}
+            >
+              <IconRestore size={16} />
+              {t("settingsResetBtn")}
+            </button>
+          </ActionTip>
         </div>
       </div>
 
@@ -656,8 +659,8 @@ export function SettingsPage({
                 applyImmediate({ ...draft, turnTransport: e.target.value })
               }
             >
-              <option value="udp">UDP</option>
               <option value="tcp">TCP</option>
+              <option value="udp">UDP</option>
             </select>
             <span className="field-hint">{t("turnTransportHint")}</span>
           </div>
@@ -743,15 +746,17 @@ export function SettingsPage({
                   ))}
                 </optgroup>
               </select>
-              <button
-                type="button"
-                className="btn"
-                disabled={probingDns}
-                onClick={handleCheckDns}
-              >
-                <IconWorldSearch size={16} />
-                {probingDns ? t("checkingLabel") : t("dnsCheckBtn")}
-              </button>
+              <ActionTip tip={t("dnsCheckTooltip")} align="end">
+                <button
+                  type="button"
+                  className="btn"
+                  disabled={probingDns}
+                  onClick={handleCheckDns}
+                >
+                  <IconWorldSearch size={16} />
+                  {probingDns ? t("checkingLabel") : t("dnsCheckBtn")}
+                </button>
+              </ActionTip>
             </div>
             <span id="hint-godns" className="field-hint">
               <span className="mono">{dnsOptionFmt.detail}</span> - {t("goDnsHint")}
@@ -1335,31 +1340,35 @@ export function SettingsPage({
         </fieldset>
 
         <div className="row-actions">
-          <button
-            type="button"
-            className="btn"
-            disabled={isBusy}
-            onClick={async () => {
-              try {
-                await api.settings.RegisterURIHandlers();
-                await onRefreshAppInfo();
-                onToast(t("uriRegisteredToast"));
-              } catch (err) {
-                onToast(err instanceof Error ? err.message : String(err));
-              }
-            }}
-          >
-            <IconLink size={16} />
-            {t("registerUriBtn")}
-            {appInfo?.uriRegistered ? ` ${t("uriActiveSuffix")}` : ""}
-          </button>
-          <button
-            type="button"
-            className="btn"
-            onClick={() => api.settings.OpenConfigFolder()}
-          >
-            <IconFolderOpen size={16} /> {t("openConfigFolderBtn")}
-          </button>
+          <ActionTip tip={t("registerUriTooltip")} align="start" placement="top">
+            <button
+              type="button"
+              className="btn"
+              disabled={isBusy}
+              onClick={async () => {
+                try {
+                  await api.settings.RegisterURIHandlers();
+                  await onRefreshAppInfo();
+                  onToast(t("uriRegisteredToast"));
+                } catch (err) {
+                  onToast(err instanceof Error ? err.message : String(err));
+                }
+              }}
+            >
+              <IconLink size={16} />
+              {t("registerUriBtn")}
+              {appInfo?.uriRegistered ? ` ${t("uriActiveSuffix")}` : ""}
+            </button>
+          </ActionTip>
+          <ActionTip tip={t("openConfigFolderTooltip")} align="center" placement="top">
+            <button
+              type="button"
+              className="btn"
+              onClick={() => api.settings.OpenConfigFolder()}
+            >
+              <IconFolderOpen size={16} /> {t("openConfigFolderBtn")}
+            </button>
+          </ActionTip>
         </div>
 
         {appInfo && (
@@ -1509,15 +1518,17 @@ export function SettingsPage({
             </div>
 
             <div className="row-actions" style={{ marginTop: "10px" }}>
-              <button
-                type="button"
-                className="btn"
-                disabled={checkingUpdate}
-                onClick={handleCheckUpdates}
-              >
-                <IconRefresh size={16} />
-                {checkingUpdate ? t("checkingLabel") : t("updateCheckBtn")}
-              </button>
+              <ActionTip tip={t("updateCheckTooltip")} align="center" placement="top">
+                <button
+                  type="button"
+                  className="btn"
+                  disabled={checkingUpdate}
+                  onClick={handleCheckUpdates}
+                >
+                  <IconRefresh size={16} />
+                  {checkingUpdate ? t("checkingLabel") : t("updateCheckBtn")}
+                </button>
+              </ActionTip>
               <button
                 type="button"
                 className="btn"

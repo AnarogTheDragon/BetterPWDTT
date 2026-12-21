@@ -927,7 +927,7 @@ func TestSettingsLockedWhileTunnelActive(t *testing.T) {
 		tun.mu.Unlock()
 
 		next := settings.GetSettings()
-		next.TurnTransport = "tcp"
+		next.TurnTransport = "udp"
 		next.Workers = 27
 		if _, err := settings.SaveSettings(next); err != errSettingsLockedWhileActive {
 			t.Fatalf("SaveSettings while %s: got err=%v, want %v", activeState, err, errSettingsLockedWhileActive)
@@ -944,7 +944,7 @@ func TestSettingsLockedWhileTunnelActive(t *testing.T) {
 		if err := settings.SetActiveSelection("p-new", "g-new"); err != errSettingsLockedWhileActive {
 			t.Fatalf("SetActiveSelection while %s: got err=%v, want %v", activeState, err, errSettingsLockedWhileActive)
 		}
-		if got := settings.GetSettings(); got.TurnTransport != "udp" || got.Workers != 18 || got.ActiveProfileID != "" {
+		if got := settings.GetSettings(); got.TurnTransport != "tcp" || got.Workers != 18 || got.ActiveProfileID != "" {
 			t.Fatalf("settings mutated while tunnel %s: %+v", activeState, got)
 		}
 	}
@@ -954,13 +954,13 @@ func TestSettingsLockedWhileTunnelActive(t *testing.T) {
 	tun.mu.Unlock()
 
 	st := settings.GetSettings()
-	st.TurnTransport = "tcp"
+	st.TurnTransport = "udp"
 	saved, err := settings.SaveSettings(st)
 	if err != nil {
 		t.Fatalf("SaveSettings while disconnected failed: %v", err)
 	}
-	if saved.TurnTransport != "tcp" {
-		t.Fatalf("expected turnTransport=tcp saved, got %q", saved.TurnTransport)
+	if saved.TurnTransport != "udp" {
+		t.Fatalf("expected turnTransport=udp saved, got %q", saved.TurnTransport)
 	}
 }
 
@@ -1785,5 +1785,89 @@ func TestServerPreflightDetectsDNSInterceptionAndBlockedIP(t *testing.T) {
 	r5 := srvSvc.PreflightServerHost("203.0.113.10", "22")
 	if r5.Diagnosis != "connection_reset" || !strings.Contains(r5.Warning, "reset") {
 		t.Fatalf("unexpected connection_reset preflight result: %+v", r5)
+	}
+}
+
+func TestDefaultTurnTCPAndSeparateRoutingListsAndHighRuleCap(t *testing.T) {
+	setupTempAppData(t)
+
+	// 1. Default TURN transport is TCP, while explicit UDP is preserved by sanitizeSettings.
+	def := DefaultSettings()
+	if def.TurnTransport != "tcp" {
+		t.Fatalf("expected default TurnTransport=tcp, got %q", def.TurnTransport)
+	}
+	bad := def
+	bad.TurnTransport = "invalid"
+	cleaned, _ := sanitizeSettings(bad)
+	if cleaned.TurnTransport != "tcp" {
+		t.Fatalf("expected invalid TurnTransport sanitized to tcp, got %q", cleaned.TurnTransport)
+	}
+	udpExplicit := def
+	udpExplicit.TurnTransport = "udp"
+	cleanedUDP, _ := sanitizeSettings(udpExplicit)
+	if cleanedUDP.TurnTransport != "udp" {
+		t.Fatalf("expected explicit udp preserved, got %q", cleanedUDP.TurnTransport)
+	}
+
+	// 2. ActiveRoutingRules cleanly isolates bypassRules vs whitelistRules and returns empty in "all" mode.
+	st := DefaultSettings()
+	st.BypassRules = "192.168.1.0/24\nmybank.ru"
+	st.WhitelistRules = "youtube.com\ndiscord.com"
+	st.BypassMode = "all"
+	if got := st.ActiveRoutingRules(); got != "" {
+		t.Fatalf("expected empty ActiveRoutingRules in all mode, got %q", got)
+	}
+	st.BypassMode = "exclude"
+	if got := st.ActiveRoutingRules(); got != st.BypassRules {
+		t.Fatalf("expected bypassRules in exclude mode, got %q", got)
+	}
+	st.BypassMode = "whitelist"
+	if got := st.ActiveRoutingRules(); got != st.WhitelistRules {
+		t.Fatalf("expected whitelistRules in whitelist mode, got %q", got)
+	}
+
+	// 3. Legacy JSON migration moves whitelist rules out of bypassRules AND heals poisoned starter preset in Russia Mode.
+	legacyWL := `{"bypassMode":"whitelist","bypassRules":"youtube.com\nx.com","turnTransport":"tcp"}`
+	decWL, err := strictDecodeSettingsBytes([]byte(legacyWL))
+	if err != nil {
+		t.Fatalf("strictDecodeSettingsBytes legacy whitelist: %v", err)
+	}
+	if decWL.BypassRules != "" || decWL.WhitelistRules != "youtube.com\nx.com" {
+		t.Fatalf("expected legacy whitelist moved out of bypassRules, got bypass=%q whitelist=%q", decWL.BypassRules, decWL.WhitelistRules)
+	}
+
+	poisonedPreset, _ := json.Marshal(map[string]any{
+		"bypassMode":    "exclude",
+		"bypassRuGeoIp": true,
+		"bypassRules":   BlockedSitesWhitelistPreset(),
+		"turnTransport": "tcp",
+	})
+	decHeal, err := strictDecodeSettingsBytes(poisonedPreset)
+	if err != nil {
+		t.Fatalf("strictDecodeSettingsBytes poisoned preset: %v", err)
+	}
+	if decHeal.BypassRules != "" || decHeal.WhitelistRules == "" {
+		t.Fatalf("expected poisoned blocked-sites starter preset healed into whitelistRules, got bypass=%q whitelist_len=%d", decHeal.BypassRules, len(decHeal.WhitelistRules))
+	}
+
+	// 4. High rule cap supports well over 300 rules (test 1,500 static IPv4 entries).
+	var sb strings.Builder
+	for i := 0; i < 1500; i++ {
+		sb.WriteString(fmt.Sprintf("10.%d.%d.1/32\n", i/250, i%250))
+	}
+	largeRules := sb.String()
+	parsed := ParseBypassRules(largeRules)
+	if len(parsed) != 1500 {
+		t.Fatalf("expected 1500 parsed rules (MaxBypassRules=%d), got %d", MaxBypassRules, len(parsed))
+	}
+	built := BuildBypassCIDRs(context.Background(), largeRules, nil)
+	if len(built.CIDRs) != 1500 || built.Truncated {
+		t.Fatalf("expected 1500 resolved CIDRs without truncation, got len=%d truncated=%v", len(built.CIDRs), built.Truncated)
+	}
+	stLarge := DefaultSettings()
+	stLarge.BypassMode = "exclude"
+	stLarge.BypassRules = largeRules
+	if err := ValidateSettings(stLarge); err != nil {
+		t.Fatalf("expected 1500 rules to pass ValidateSettings, got %v", err)
 	}
 }

@@ -394,9 +394,14 @@ export interface Settings {
     "bypassMode": string;
 
     /**
-     * newline-separated rules
+     * newline-separated direct-bypass rules (exclude mode only)
      */
     "bypassRules": string;
+
+    /**
+     * newline-separated VPN-only rules (whitelist mode only)
+     */
+    "whitelistRules": string;
 
     /**
      * offline Russia GeoIP direct bypass (active in exclude mode)

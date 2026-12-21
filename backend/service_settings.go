@@ -25,8 +25,8 @@ import (
 
 const (
 	settingsSchemaVersion   = 3
-	maxSettingsFileBytes    = 256 << 10 // 256 KB safety limit against corrupted/bloated files
-	maxBypassRuleBytes      = 64 << 10
+	maxSettingsFileBytes    = 2 << 20   // 2 MB safety limit against corrupted/bloated files
+	maxBypassRuleBytes      = 512 << 10 // 512 KB per routing list (supports 10,000+ rules)
 	UpdateGitHubRepo        = "AnarogTheDragon/BetterPWDTT"
 	UpdateGitHubURL         = "https://github.com/" + UpdateGitHubRepo
 	UpdateGitHubReleasesURL = UpdateGitHubURL + "/releases"
@@ -77,9 +77,10 @@ type Settings struct {
 	DefaultRawPort        int  `json:"defaultRawPort"`
 
 	// Split tunneling: IP / CIDR / wildcard / domain-resolved routing ONLY (no .exe filter).
-	BypassMode    string `json:"bypassMode"`    // "all" | "exclude" | "whitelist"
-	BypassRules   string `json:"bypassRules"`   // newline-separated rules
-	BypassRuGeoIP bool   `json:"bypassRuGeoIp"` // offline Russia GeoIP direct bypass (active in exclude mode)
+	BypassMode     string `json:"bypassMode"`     // "all" | "exclude" | "whitelist"
+	BypassRules    string `json:"bypassRules"`    // newline-separated direct-bypass rules (exclude mode only)
+	WhitelistRules string `json:"whitelistRules"` // newline-separated VPN-only rules (whitelist mode only)
+	BypassRuGeoIP  bool   `json:"bypassRuGeoIp"`  // offline Russia GeoIP direct bypass (active in exclude mode)
 
 	// Subscription auto-update settings (safe against startup races, active tunnel, and shutdown).
 	SubAutoUpdateIntervalHours int  `json:"subAutoUpdateIntervalHours"` // 0 (off) | 3 (default) | 6 | 12
@@ -149,6 +150,19 @@ func NewSettingsService() *SettingsService {
 	return &SettingsService{}
 }
 
+// ActiveRoutingRules returns the rule list that applies to the current BypassMode.
+// Returns empty string in "all" mode because custom rules are ignored when routing all traffic via VPN.
+func (s Settings) ActiveRoutingRules() string {
+	switch strings.ToLower(strings.TrimSpace(s.BypassMode)) {
+	case "exclude":
+		return s.BypassRules
+	case "whitelist":
+		return s.WhitelistRules
+	default:
+		return ""
+	}
+}
+
 // DefaultSettings returns safe English-default settings.
 func DefaultSettings() Settings {
 	return Settings{
@@ -166,7 +180,7 @@ func DefaultSettings() Settings {
 		Mode:               "vpn",
 		NoDTLS:             false,
 		ObfsMode:           "audio",
-		TurnTransport:      "udp",
+		TurnTransport:      "tcp",
 		VkAuthMode:         "teams",
 		VkAnonPath:         "vkcalls",
 		CaptchaMode:        "auto",
@@ -181,6 +195,7 @@ func DefaultSettings() Settings {
 		DefaultRawPort:     56003,
 		BypassMode:                 "all",
 		BypassRules:                "",
+		WhitelistRules:             "",
 		SubAutoUpdateIntervalHours: 3,
 		SubAutoUpdateOnStartup:     true,
 		UpdateCheckEnabled:         false,
@@ -451,7 +466,10 @@ func ValidateSettings(s Settings) error {
 		return fmt.Errorf("invalid bypass mode %q", s.BypassMode)
 	}
 	if len(s.BypassRules) > maxBypassRuleBytes || containsControlChars(s.BypassRules) {
-		return errors.New("bypass rules contain invalid control characters or exceed 64 KB")
+		return errors.New("bypass rules contain invalid control characters or exceed 512 KB")
+	}
+	if len(s.WhitelistRules) > maxBypassRuleBytes || containsControlChars(s.WhitelistRules) {
+		return errors.New("whitelist rules contain invalid control characters or exceed 512 KB")
 	}
 	switch s.SubAutoUpdateIntervalHours {
 	case 0, 3, 6, 12:
@@ -497,13 +515,13 @@ func sanitizeSettings(s Settings) (Settings, []string) {
 		s.ObfsMode = def.ObfsMode
 		fixes = append(fixes, "obfsMode")
 	}
-	if strings.EqualFold(strings.TrimSpace(s.TurnTransport), "tcp") {
-		s.TurnTransport = "tcp"
+	if strings.EqualFold(strings.TrimSpace(s.TurnTransport), "udp") {
+		s.TurnTransport = "udp"
 	} else {
-		if s.TurnTransport != "" && !strings.EqualFold(strings.TrimSpace(s.TurnTransport), "udp") {
+		if s.TurnTransport != "" && !strings.EqualFold(strings.TrimSpace(s.TurnTransport), "tcp") {
 			fixes = append(fixes, "turnTransport")
 		}
-		s.TurnTransport = "udp"
+		s.TurnTransport = "tcp"
 	}
 	switch strings.ToLower(strings.TrimSpace(s.VkAuthMode)) {
 	case "teams", "anonymous", "account":
@@ -640,6 +658,10 @@ func sanitizeSettings(s Settings) (Settings, []string) {
 		s.BypassRules = ""
 		fixes = append(fixes, "bypassRules")
 	}
+	if len(s.WhitelistRules) > maxBypassRuleBytes || containsControlChars(s.WhitelistRules) {
+		s.WhitelistRules = ""
+		fixes = append(fixes, "whitelistRules")
+	}
 	if s.BypassMode != "exclude" && s.BypassRuGeoIP {
 		s.BypassRuGeoIP = false
 	}
@@ -711,6 +733,16 @@ func strictDecodeSettingsBytes(raw []byte) (Settings, error) {
 		}
 		if _, hasSubStartup := rawKeys["subAutoUpdateOnStartup"]; !hasSubStartup {
 			disk.SubAutoUpdateOnStartup = true
+		}
+		if _, hasWhitelistRules := rawKeys["whitelistRules"]; !hasWhitelistRules {
+			if strings.EqualFold(strings.TrimSpace(disk.BypassMode), "whitelist") && strings.TrimSpace(disk.BypassRules) != "" {
+				disk.WhitelistRules = disk.BypassRules
+				disk.BypassRules = ""
+			} else if strings.TrimSpace(disk.BypassRules) != "" && strings.TrimSpace(disk.BypassRules) == strings.TrimSpace(BlockedSitesWhitelistPreset()) {
+				// Auto-heal configs where the whitelist starter preset leaked into bypassRules before separation.
+				disk.WhitelistRules = disk.BypassRules
+				disk.BypassRules = ""
+			}
 		}
 	}
 	if encPass := disk.SocksPass; encPass != "" {
@@ -934,6 +966,7 @@ func (s *SettingsService) SaveSettings(next Settings) (Settings, error) {
 
 	prev := s.settings
 	prevBypass := s.settings.BypassRules
+	prevWhitelist := s.settings.WhitelistRules
 	if normalized.AutoStart != s.settings.AutoStart {
 		if err := SetAutoStart(normalized.AutoStart); err != nil {
 			AppLog("ERROR", appTrf("[SETTINGS] Failed updating Windows Auto-Start (%v): %v", "[SETTINGS] Ошибка настройки автозапуска Windows (%v): %v", normalized.AutoStart, err))
@@ -942,7 +975,7 @@ func (s *SettingsService) SaveSettings(next Settings) (Settings, error) {
 	}
 	s.settings = normalized
 	core.SetVerboseLogging(s.settings.VerboseLogs)
-	if prevBypass != normalized.BypassRules {
+	if prevBypass != normalized.BypassRules || prevWhitelist != normalized.WhitelistRules {
 		ClearBypassResolveCache()
 	}
 	if err := s.persistLocked(); err != nil {
@@ -1228,7 +1261,7 @@ func (s *SettingsService) GenerateBugReport(recentLogs []string) string {
 	b.WriteString(fmt.Sprintf("Elevated: %v\n", info.IsAdmin))
 	b.WriteString(fmt.Sprintf("Mode: %s | Obfs: %s | NoDTLS: %v | Transport: %s\n", st.Mode, st.ObfsMode, st.NoDTLS, st.TurnTransport))
 	b.WriteString(fmt.Sprintf("VK Auth: %s | AnonPath: %s | Captcha: %s\n", st.VkAuthMode, st.VkAnonPath, st.CaptchaMode))
-	b.WriteString(fmt.Sprintf("GoDNS: %s | BlockOutsideDNS: %v | BypassMode: %s | BypassRuGeoIP: %v (%d rules) | SubAutoUpdate: %dh (startup=%v) | AutoRecoverDeadTunnel: %v\n", st.GoDNS, st.BlockOutsideDNS, st.BypassMode, st.BypassRuGeoIP, len(ParseBypassRules(st.BypassRules)), st.SubAutoUpdateIntervalHours, st.SubAutoUpdateOnStartup, st.AutoRecoverDeadTunnel))
+	b.WriteString(fmt.Sprintf("GoDNS: %s | BlockOutsideDNS: %v | BypassMode: %s | BypassRuGeoIP: %v (bypass=%d whitelist=%d rules) | SubAutoUpdate: %dh (startup=%v) | AutoRecoverDeadTunnel: %v\n", st.GoDNS, st.BlockOutsideDNS, st.BypassMode, st.BypassRuGeoIP, len(ParseBypassRules(st.BypassRules)), len(ParseBypassRules(st.WhitelistRules)), st.SubAutoUpdateIntervalHours, st.SubAutoUpdateOnStartup, st.AutoRecoverDeadTunnel))
 	b.WriteString(fmt.Sprintf("ConfigDir: %s\n\n", info.ConfigDir))
 	b.WriteString("=== Recent Logs ===\n")
 	for _, line := range recentLogs {

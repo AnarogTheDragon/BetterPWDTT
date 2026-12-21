@@ -119,7 +119,7 @@ func parseHeadlessArgs(args []string, errOut io.Writer) (*headlessOptions, error
 
 	fs.StringVar(&opts.vkAuthMode, "vk-auth", "", "VK auth mode: teams | anonymous | account")
 	fs.StringVar(&opts.obfsMode, "obfs", "", "RTP obfuscation: audio | video | unified")
-	fs.StringVar(&opts.turnTransport, "turn-transport", "", "TURN transport: udp | tcp")
+	fs.StringVar(&opts.turnTransport, "turn-transport", "", "TURN transport: tcp | udp")
 	fs.BoolVar(&opts.noDTLS, "no-dtls", false, "Use Direct No-DTLS RTP-obfs UDP listener")
 	fs.IntVar(&opts.workers, "workers", 0, "Number of workers/streams")
 	fs.IntVar(&opts.accountPerHash, "account-per-hash", 0, "Workers per call in account mode (1..10)")
@@ -358,10 +358,10 @@ func normalizeVkAuthModeValue(v string) string {
 }
 
 func normalizeTurnTransportValue(v string) string {
-	if strings.EqualFold(strings.TrimSpace(v), "tcp") {
-		return "tcp"
+	if strings.EqualFold(strings.TrimSpace(v), "udp") {
+		return "udp"
 	}
-	return "udp"
+	return "tcp"
 }
 
 func normalizeObfsModeValue(v string) string {

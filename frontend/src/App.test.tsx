@@ -168,6 +168,7 @@ describe("App English default, explanations & settings validation", () => {
           defaultRawPort: 56004,
           bypassMode: "all",
           bypassRules: "",
+      whitelistRules: "",
       bypassRuGeoIp: false,
       subAutoUpdateIntervalHours: 3,
       subAutoUpdateOnStartup: true,
@@ -253,7 +254,7 @@ describe("App English default, explanations & settings validation", () => {
     expect(screen.getByText(/Traffic: 246\.19 GB of 2154\.93 GB/i)).toBeInTheDocument();
 
     await waitFor(() => {
-      expect(screen.getByText(/Devices: 10 of 13/i)).toBeInTheDocument();
+      expect(screen.getByText(/Slots: 10 of 13/i)).toBeInTheDocument();
     });
     expect(
       screen.getByRole("button", { name: /Unbind this PC from server slot/i }),
@@ -301,6 +302,7 @@ describe("App English default, explanations & settings validation", () => {
         defaultRawPort: 56004,
         bypassMode: "all",
         bypassRules: "",
+      whitelistRules: "",
       bypassRuGeoIp: false,
       subAutoUpdateIntervalHours: 3,
       subAutoUpdateOnStartup: true,
@@ -486,6 +488,7 @@ describe("App English default, explanations & settings validation", () => {
           defaultRawPort: 56004,
           bypassMode: "all",
           bypassRules: "",
+      whitelistRules: "",
       bypassRuGeoIp: false,
       subAutoUpdateIntervalHours: 3,
       subAutoUpdateOnStartup: true,
@@ -593,6 +596,7 @@ describe("App English default, explanations & settings validation", () => {
       defaultRawPort: 56004,
       bypassMode: "all",
       bypassRules: "",
+      whitelistRules: "",
       bypassRuGeoIp: false,
       subAutoUpdateIntervalHours: 3,
       subAutoUpdateOnStartup: true,
@@ -695,6 +699,7 @@ describe("App English default, explanations & settings validation", () => {
           defaultRawPort: 56004,
           bypassMode: "all",
           bypassRules: "",
+      whitelistRules: "",
       bypassRuGeoIp: false,
       subAutoUpdateIntervalHours: 3,
       subAutoUpdateOnStartup: true,
@@ -791,6 +796,7 @@ describe("App English default, explanations & settings validation", () => {
       defaultRawPort: 56004,
       bypassMode: "exclude",
       bypassRules: "1.1.1.1",
+      whitelistRules: "",
       bypassRuGeoIp: false,
       subAutoUpdateIntervalHours: 3,
       subAutoUpdateOnStartup: true,
@@ -942,6 +948,7 @@ describe("App English default, explanations & settings validation", () => {
       defaultRawPort: 56004,
       bypassMode: "all",
       bypassRules: "",
+      whitelistRules: "",
       bypassRuGeoIp: false,
       subAutoUpdateIntervalHours: 3,
       subAutoUpdateOnStartup: true,
@@ -1077,6 +1084,7 @@ describe("App English default, explanations & settings validation", () => {
       defaultRawPort: 56003,
       bypassMode: "all",
       bypassRules: "",
+      whitelistRules: "",
       bypassRuGeoIp: false,
       subAutoUpdateIntervalHours: 3,
       subAutoUpdateOnStartup: true,
@@ -1240,6 +1248,7 @@ describe("App English default, explanations & settings validation", () => {
       defaultRawPort: 56003,
       bypassMode: "all",
       bypassRules: "",
+      whitelistRules: "",
       bypassRuGeoIp: false,
       subAutoUpdateIntervalHours: 3,
       subAutoUpdateOnStartup: true,
@@ -1401,6 +1410,7 @@ describe("App English default, explanations & settings validation", () => {
       defaultRawPort: 56003,
       bypassMode: "all",
       bypassRules: "",
+      whitelistRules: "",
       bypassRuGeoIp: false,
       subAutoUpdateIntervalHours: 3,
       subAutoUpdateOnStartup: true,
@@ -1566,6 +1576,7 @@ describe("App English default, explanations & settings validation", () => {
       autoRecoverDeadTunnel: true,
       bypassMode: "all",
       bypassRules: "",
+      whitelistRules: "",
       bypassRuGeoIp: false,
       subAutoUpdateIntervalHours: 3,
       subAutoUpdateOnStartup: true,
@@ -1652,6 +1663,7 @@ describe("App English default, explanations & settings validation", () => {
       autoRecoverDeadTunnel: true,
       bypassMode: "all",
       bypassRules: "",
+      whitelistRules: "",
       bypassRuGeoIp: false,
       subAutoUpdateIntervalHours: 3,
       subAutoUpdateOnStartup: true,
@@ -1798,6 +1810,7 @@ describe("App English default, explanations & settings validation", () => {
       autoRecoverDeadTunnel: true,
       bypassMode: "all",
       bypassRules: "",
+      whitelistRules: "",
       bypassRuGeoIp: false,
       subAutoUpdateIntervalHours: 3,
       subAutoUpdateOnStartup: true,
@@ -1934,6 +1947,7 @@ describe("App English default, explanations & settings validation", () => {
       autoRecoverDeadTunnel: true,
       bypassMode: "all",
       bypassRules: "",
+      whitelistRules: "",
       bypassRuGeoIp: false,
       subAutoUpdateIntervalHours: 3,
       subAutoUpdateOnStartup: true,
@@ -2012,5 +2026,213 @@ describe("App English default, explanations & settings validation", () => {
     expect(selectEl.options[0].text).toContain("Latvia");
 
     setActiveSpy.mockRestore();
+  });
+
+  it("isolates Whitelist rules from Russia Mode / Bypass, clarifies mode rules behavior, and explains Test button", async () => {
+    const starterSpy = vi
+      .spyOn(api.diagnostics, "GetBlockedSitesPreset")
+      .mockResolvedValue("youtube.com\ndiscord.com");
+    const updateSpy = vi.fn(async () => {});
+    const baseSettings = {
+      theme: "dark",
+      language: "en",
+      minimizeToTray: true,
+      startMinimized: false,
+      autoStart: false,
+      autoConnect: false,
+      verboseLogs: false,
+      logsAutoScroll: true,
+      activeProfileId: "",
+      activeGroupId: "default",
+      mode: "vpn",
+      noDtls: false,
+      obfsMode: "audio",
+      turnTransport: "tcp",
+      turnHosts: "",
+      turnPort: "",
+      vkAuthMode: "teams",
+      vkAnonPath: "vkcalls",
+      captchaMode: "auto",
+      workers: 18,
+      accountPerHash: 8,
+      goDns: "yandex",
+      dnsFallback: ["77.88.8.8", "1.1.1.1"],
+      customDns: "",
+      blockOutsideDns: false,
+      socksAddr: "127.0.0.1:1080",
+      socksAuth: false,
+      socksUser: "",
+      socksPass: "",
+      setSystemProxy: false,
+      diagAuto: true,
+      defaultDirectPort: 56002,
+      defaultRawPort: 56003,
+      connectTimeoutEnabled: true,
+      autoRecoverDeadTunnel: true,
+      bypassMode: "whitelist",
+      bypassRules: "",
+      whitelistRules: "",
+      bypassRuGeoIp: false,
+      subAutoUpdateIntervalHours: 3,
+      subAutoUpdateOnStartup: true,
+      updateCheckEnabled: false,
+      updateRepo: "AnarogTheDragon/BetterPWDTT",
+      lastUpdateCheckAt: 0,
+    };
+    const disconnectedTunnel = {
+      state: "disconnected",
+      profileId: "",
+      profileName: "",
+      serverAddr: "",
+      mode: "vpn",
+      vkAuthMode: "teams",
+      activeWorkers: 0,
+      bytesUp: 0,
+      bytesDown: 0,
+      upBps: 0,
+      downBps: 0,
+      connectedSince: 0,
+    };
+
+    render(
+      <BypassPage
+        lang="en"
+        settings={baseSettings}
+        tunnel={disconnectedTunnel}
+        onUpdateSettings={updateSpy}
+        onToast={() => {}}
+      />,
+    );
+
+    // Every routing mode clearly explains what happens to the rules list below
+    expect(screen.getByText(/Program completely ignores everything written in the rules list below/i)).toBeInTheDocument();
+    expect(screen.getByText(/Everything written in the list below connects directly through your ISP/i)).toBeInTheDocument();
+    expect(screen.getByText(/ONLY the websites and IPs written in the list below go through the VPN/i)).toBeInTheDocument();
+    expect(screen.getByText(/safely previews resolved IPv4 addresses without connecting VPN/i)).toBeInTheDocument();
+
+    // Load starter blocked sites list in Whitelist mode -> fills whitelistRules ONLY
+    fireEvent.click(screen.getByRole("button", { name: /Load blocked sites starter list/i }));
+    await waitFor(() => {
+      expect((screen.getByRole("textbox", { name: /^Rules \(one per line/i }) as HTMLTextAreaElement).value).toBe(
+        "youtube.com\ndiscord.com",
+      );
+    });
+
+    // Switch to Russia Mode -> bypassRules stays clean (""), whitelistRules is preserved separately!
+    fireEvent.click(screen.getByRole("button", { name: /Russia Mode \(RU Direct, Abroad via VPN\)/i }));
+    await waitFor(() => {
+      expect(updateSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          bypassMode: "exclude",
+          bypassRuGeoIp: true,
+          bypassRules: "",
+          whitelistRules: "youtube.com\ndiscord.com",
+        }),
+      );
+    });
+    expect((screen.getByRole("textbox", { name: /^Rules \(one per line/i }) as HTMLTextAreaElement).value).toBe("");
+
+    // Switch to All Traffic via VPN -> hides rules box and disables Test button cleanly
+    fireEvent.click(screen.getByRole("radio", { name: /Route all traffic through VPN/i }));
+    expect(screen.getByText(/completely ignores custom rules in this mode/i)).toBeInTheDocument();
+    expect(screen.queryByRole("textbox", { name: /^Rules \(one per line/i })).toBeNull();
+    expect(screen.getByRole("button", { name: /Test & Resolve Rules/i })).toBeDisabled();
+
+    starterSpy.mockRestore();
+  });
+
+  it("renames Profiles Devices button to Server Slots with WCAG 1.4.13 hover and Escape tooltip", async () => {
+    const fetchSpy = vi
+      .spyOn(api.profiles, "FetchProfileStatuses")
+      .mockResolvedValue({});
+
+    render(
+      <ProfilesPage
+        lang="en"
+        settings={{
+          theme: "dark",
+          language: "en",
+          minimizeToTray: true,
+          startMinimized: false,
+          autoStart: false,
+          autoConnect: false,
+          verboseLogs: false,
+          logsAutoScroll: true,
+          activeProfileId: "",
+          activeGroupId: "default",
+          mode: "vpn",
+          noDtls: false,
+          obfsMode: "audio",
+          turnTransport: "tcp",
+          turnHosts: "",
+          turnPort: "",
+          vkAuthMode: "teams",
+          vkAnonPath: "vkcalls",
+          captchaMode: "auto",
+          workers: 18,
+          accountPerHash: 8,
+          goDns: "yandex",
+          dnsFallback: ["77.88.8.8", "1.1.1.1"],
+          customDns: "",
+          blockOutsideDns: false,
+          socksAddr: "127.0.0.1:1080",
+          socksAuth: false,
+          socksUser: "",
+          socksPass: "",
+          setSystemProxy: false,
+          diagAuto: true,
+          defaultDirectPort: 56002,
+          defaultRawPort: 56003,
+          connectTimeoutEnabled: true,
+          autoRecoverDeadTunnel: true,
+          bypassMode: "all",
+          bypassRules: "",
+          whitelistRules: "",
+          bypassRuGeoIp: false,
+          subAutoUpdateIntervalHours: 3,
+          subAutoUpdateOnStartup: true,
+          updateCheckEnabled: false,
+          updateRepo: "AnarogTheDragon/BetterPWDTT",
+          lastUpdateCheckAt: 0,
+        }}
+        profiles={[]}
+        groups={[]}
+        subscriptions={[]}
+        tunnel={{
+          state: "disconnected",
+          profileId: "",
+          profileName: "",
+          serverAddr: "",
+          mode: "vpn",
+          vkAuthMode: "teams",
+          activeWorkers: 0,
+          bytesUp: 0,
+          bytesDown: 0,
+          upBps: 0,
+          downBps: 0,
+          connectedSince: 0,
+        }}
+        onRefresh={async () => {}}
+        onToast={() => {}}
+        importOpen={false}
+        setImportOpen={() => {}}
+        initialImportText=""
+      />,
+    );
+
+    const slotsBtn = screen.getByRole("button", { name: /Server Slots/i });
+    const tipId = slotsBtn.getAttribute("aria-describedby");
+    expect(tipId).toBeTruthy();
+    const tipEl = document.getElementById(tipId!);
+    expect(tipEl).toHaveTextContent(/Does not scan your PC or home network/i);
+    expect(tipEl).toHaveAttribute("aria-hidden", "true");
+
+    // Hover opens tooltip; Escape dismisses it without losing context
+    fireEvent.mouseEnter(slotsBtn.parentElement!);
+    expect(tipEl).toHaveAttribute("aria-hidden", "false");
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(tipEl).toHaveAttribute("aria-hidden", "true");
+
+    fetchSpy.mockRestore();
   });
 });

@@ -36,7 +36,7 @@ func TestParseTurnHosts(t *testing.T) {
 }
 
 func TestNormalizeTurnTransport(t *testing.T) {
-	cases := map[string]string{"": "udp", "udp": "udp", "TCP": "tcp", " tcp ": "tcp", "tls": "udp", "junk": "udp"}
+	cases := map[string]string{"": "tcp", "udp": "udp", "UDP": "udp", "TCP": "tcp", " tcp ": "tcp", "tls": "tcp", "junk": "tcp"}
 	for in, want := range cases {
 		if got := normalizeTurnTransport(in); got != want {
 			t.Errorf("normalizeTurnTransport(%q) = %q, want %q", in, got, want)
@@ -67,17 +67,17 @@ func TestSelectTurnTarget(t *testing.T) {
 		{
 			name: "own hosts replace VK host, keep VK port",
 			tp:   TurnParams{Hosts: []string{"9.9.9.9", "8.8.8.8"}}, entries: vk, idx: 1,
-			want: turnTarget{Addr: "8.8.8.8:3478", Transport: "udp"},
+			want: turnTarget{Addr: "8.8.8.8:3478", Transport: "tcp"},
 		},
 		{
 			name: "own host port wins over -port",
 			tp:   TurnParams{Hosts: []string{"9.9.9.9:19302"}, Port: "1000"}, entries: vk, idx: 0,
-			want: turnTarget{Addr: "9.9.9.9:19302", Transport: "udp"},
+			want: turnTarget{Addr: "9.9.9.9:19302", Transport: "tcp"},
 		},
 		{
 			name: "-port overrides VK port",
 			tp:   TurnParams{Port: "1000"}, entries: vk, idx: 0,
-			want: turnTarget{Addr: "1.1.1.1:1000", Transport: "udp"},
+			want: turnTarget{Addr: "1.1.1.1:1000", Transport: "tcp"},
 		},
 		{
 			name: "own IPv6 host",
@@ -87,7 +87,7 @@ func TestSelectTurnTarget(t *testing.T) {
 		{
 			name: "address without port gets default",
 			tp:   TurnParams{}, entries: []string{"1.1.1.1"}, idx: 0,
-			want: turnTarget{Addr: "1.1.1.1:3478", Transport: "udp"},
+			want: turnTarget{Addr: "1.1.1.1:3478", Transport: "tcp"},
 		},
 	}
 	for _, tt := range tests {

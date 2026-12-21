@@ -1339,3 +1339,133 @@ table.data-table tbody tr:last-child th {
 .quick-ru-toggle input {
   margin: 0;
 }
+
+/* ─── Routing Mode Cards & Accessible Action Tooltips ─── */
+.routing-mode-list {
+  display: grid;
+  gap: 8px;
+}
+
+.routing-mode-option {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border);
+  background: var(--surface-elevated);
+  cursor: pointer;
+  transition: border-color 0.15s ease, background-color 0.15s ease;
+}
+
+.routing-mode-option:hover {
+  border-color: var(--border-strong);
+  background: var(--surface-hover);
+}
+
+.routing-mode-option.is-active {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.routing-mode-option input {
+  margin-block-start: 3px;
+  flex-shrink: 0;
+}
+
+.routing-mode-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-inline-size: 0;
+}
+
+.routing-mode-title {
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.routing-mode-desc {
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--text-muted);
+}
+
+.action-tip-wrap {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+}
+
+.action-tip-bubble {
+  position: absolute;
+  z-index: 40;
+  inline-size: max-content;
+  max-inline-size: min(300px, 78vw);
+  padding: 8px 11px;
+  border-radius: 10px;
+  border: 1px solid var(--border-strong);
+  background: var(--surface);
+  color: var(--text);
+  box-shadow: var(--shadow-lg);
+  font-size: 12px;
+  font-weight: 400;
+  line-height: 1.45;
+  text-align: start;
+  white-space: normal;
+  visibility: hidden;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.14s ease, visibility 0.14s ease;
+}
+
+/* Invisible hover bridge so moving the pointer from button to tooltip stays hoverable (WCAG 1.4.13) */
+.action-tip-bubble::before {
+  content: "";
+  position: absolute;
+  inset-inline: 0;
+  block-size: 10px;
+}
+
+.action-tip-bubble.place-bottom {
+  inset-block-start: calc(100% + 7px);
+}
+
+.action-tip-bubble.place-bottom::before {
+  inset-block-start: -10px;
+}
+
+.action-tip-bubble.place-top {
+  inset-block-end: calc(100% + 7px);
+}
+
+.action-tip-bubble.place-top::before {
+  inset-block-end: -10px;
+}
+
+.action-tip-bubble.align-center {
+  inset-inline-start: 50%;
+  transform: translateX(-50%);
+}
+
+.action-tip-bubble.align-start {
+  inset-inline-start: 0;
+}
+
+.action-tip-bubble.align-end {
+  inset-inline-end: 0;
+}
+
+.action-tip-bubble.is-open {
+  visibility: visible;
+  opacity: 1;
+  pointer-events: auto;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .action-tip-bubble,
+  .routing-mode-option {
+    transition: none;
+  }
+}

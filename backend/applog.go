@@ -175,6 +175,9 @@ func summarizeSettingsDiff(prev, next Settings) string {
 	if prev.BypassRules != next.BypassRules {
 		changes = append(changes, fmt.Sprintf("bypassRules=%d->%d_rules", len(ParseBypassRules(prev.BypassRules)), len(ParseBypassRules(next.BypassRules))))
 	}
+	if prev.WhitelistRules != next.WhitelistRules {
+		changes = append(changes, fmt.Sprintf("whitelistRules=%d->%d_rules", len(ParseBypassRules(prev.WhitelistRules)), len(ParseBypassRules(next.WhitelistRules))))
+	}
 	addInt("subAutoUpdateIntervalHours", prev.SubAutoUpdateIntervalHours, next.SubAutoUpdateIntervalHours)
 	addBool("subAutoUpdateOnStartup", prev.SubAutoUpdateOnStartup, next.SubAutoUpdateOnStartup)
 	addBool("updateCheckEnabled", prev.UpdateCheckEnabled, next.UpdateCheckEnabled)

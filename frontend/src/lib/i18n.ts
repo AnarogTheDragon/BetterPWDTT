@@ -43,21 +43,26 @@ const en = {
 
   // Connect page
   pingLatency: "Ping",
+  pingActiveTooltip:
+    "Measures real handshake response time to the active server without starting the VPN.",
   pingFailed: "Ping failed",
   updateSubsBtn: "Update Subscriptions",
   updatingSubsBtn: "Updating...",
   updateSubsTooltip:
-    "Fetch fresh servers, quotas, and expiration dates from all saved subscription links",
+    "Fetch fresh servers, quotas, and expiration dates from all saved subscription links.",
   noSubscriptionsToast:
     "No saved subscriptions found. Import a subscription link in Profiles first.",
   subsUpdatedPrefix: "Subscriptions updated:",
   activeProfile: "Active Profile",
   noProfileSelected: "No profile selected",
-  checkQuotaTooltip: "Check server quota and device binding",
+  checkQuotaTooltip:
+    "Check how many device slots are used on this server for your password, expiry date, and unbind this PC if needed.",
   profileOverrideBadge: "Server override",
   profileOverrideHint:
     "Tunnel mode/obfuscation/No-DTLS below follows the active profile instructions so this server connects properly; threads and calls remain adjustable before connecting.",
   editHashesBtn: "VK Hashes",
+  editHashesTooltip:
+    "Edit VK call links/hashes saved in this profile (only needed for Account or VK Links auth modes).",
   editHashesTitle: "Edit VK Call Hashes",
   editHashesHint:
     "Enter one VK call link or hash per line (or comma-separated). Required when using Links or Account mode.",
@@ -102,6 +107,8 @@ const en = {
   directNoDtlsHint:
     "Works inside the tunnel between VK TURN and your VPS (applies cleanly with both UDP and TCP TURN transport). OFF: runs a DTLS handshake + double encryption on DTLS port (default 56000). ON: sends RTP-AEAD directly to the server's Direct port (default 56002, requires -listen-direct) for faster connect and lower overhead; forced ON in Raw-IP mode (default port 56003, requires -listen-raw).",
   editPortsBtn: "Ports",
+  editPortsTooltip:
+    "View or override DTLS, Direct No-DTLS, and Raw-IP ports for the active server.",
   editPortsTitle: "Server Ports",
   editPortsHint:
     "Subscription/profile custom ports override Settings defaults. Set Direct or Raw-IP port to 0 to automatically use the Settings defaults (standard qWDTT server ports: DTLS 56000, Direct 56002 UDP, Raw-IP 56003 UDP).",
@@ -131,6 +138,8 @@ const en = {
     "Send Russian services (banks, Gosuslugi, Yandex, Ozon, WB, VK) directly outside VPN, while YouTube, Facebook, X, Bluesky and other foreign sites go through VPN.",
   connectDnsGuardBadge: "DNS Guard",
   connectConfigureRoutingBtn: "Configure",
+  connectConfigureRoutingTooltip:
+    "Open the Split Routing tab to switch presets or edit custom Bypass/Whitelist rules.",
   profileRemovedDuringPickToast:
     "That server was just removed by a subscription update. Switched to:",
   profileRemovedDuringPickEmptyToast:
@@ -159,11 +168,19 @@ const en = {
   // Profiles page
   profilesSubtitle: "Profiles, groups, qwdtt://, wdtt://, Base64 and .conf JSON imports",
   defaultGroupName: "Default",
-  groupBtn: "Group",
+  groupBtn: "New Group",
+  groupBtnTooltip:
+    "Create a custom folder to group and organize your server profiles.",
+  importLinkTooltip:
+    "Import a subscription link, qwdtt:// or wdtt:// URI, Base64 payload, or .conf JSON file.",
   pingAllBtn: "Ping All",
+  pingAllTooltip:
+    "Tests real handshake latency to every saved server so you can pick the fastest one. Requires VPN to be disconnected.",
   pingingLabel: "Pinging...",
   pingAllDone: "Latency check completed",
   newProfileBtn: "New Profile",
+  newProfileTooltip:
+    "Manually add a single VPN server by entering its IP, port, and password.",
   allGroupFilter: "All",
   searchProfileAria: "Search profile",
   searchProfilePlaceholder: "Search by name or IP...",
@@ -175,11 +192,13 @@ const en = {
   subOfLabel: "of",
   subUpdatedPrefix: "Updated:",
   subProfilesSuffix: "profiles",
-  devicesCountLabel: "Devices:",
+  devicesCountLabel: "Slots:",
   devicesOfLabel: "of",
   devicesThisPcBound: "This PC is bound",
   unbindDeviceTooltip: "Unbind this PC from server slot",
-  refreshDevicesBtn: "Devices",
+  refreshDevicesBtn: "Server Slots",
+  refreshDevicesTooltip:
+    "Checks each VPN server to show how many device slots are used by your subscription password (for example, 3 of 10). Does not scan your PC or home network.",
   profilesEmpty:
     "No profiles found. Click Import Link / JSON or create a profile manually.",
   colProfile: "Profile",
@@ -233,6 +252,8 @@ const en = {
     "SSH/SFTP qWDTT wdtt-server deployment to Linux VPS and TLS-pinned HTTPS Admin Panel",
   deploySelectedBtn: "Deploy Selected",
   addVpsBtn: "Add VPS",
+  addVpsTooltip:
+    "Add a Linux VPS with SSH access to deploy and manage your own qWDTT server.",
   deployTitlePrefix: "Deploy",
   deployProgressAria: "Deployment progress",
   deployPrepStep: "Preparing deployment...",
@@ -251,7 +272,11 @@ const en = {
   pinNotConfigured: "Not configured",
   statusUnchecked: "not checked",
   deployBtn: "Deploy",
+  deployBtnTooltip:
+    "Connects to your Linux VPS over SSH and automatically installs or updates wdtt-server.",
   adminPanelBtn: "Admin Panel",
+  adminPanelTooltip:
+    "Opens the server's HTTPS Admin API to create, view, disable, or unbind VPN access passwords.",
   checkSshTooltip: "Check via SSH",
   uninstallTooltip: "Uninstall WDTT from VPS",
   deleteFromListTooltip: "Remove from list",
@@ -263,6 +288,8 @@ const en = {
   vpsDomainWarn:
     "You entered a domain name. Russian ISPs frequently intercept plain UDP/53 DNS and return NXDOMAIN for foreign domains. Using your VPS public IPv4 address directly is much more reliable.",
   vpsCheckHostBtn: "Check Host",
+  vpsCheckHostTooltip:
+    "Tests System DNS vs encrypted DoH and checks if the SSH port is reachable before deploying.",
   vpsCheckingHostLabel: "Checking...",
   vpsUseIpBtn: "Use IP",
   vpsSwitchIpRetryBtn: "Switch to IP and Retry",
@@ -338,6 +365,8 @@ const en = {
   dnsProbe: "DNS / DoH Probe",
   diagProfileLabel: "Target Profile",
   diagStartBtn: "Start NetDiag",
+  diagStartTooltip:
+    "Runs a safe step-by-step check of DNS, VK TURN, server ports, and password without connecting VPN.",
   diagPickProfileToast: "Select a profile to diagnose",
   diagEmptyHint:
     "Click Start NetDiag to test DNS, VK TURN, DTLS/Direct/Raw ports, and server authentication.",
@@ -357,11 +386,15 @@ const en = {
   hashesInputLabel: "VK call links or hashes (one per line or comma-separated)",
   checkingHashesLabel: "Checking...",
   hashesBtn: "Verify Hashes",
+  hashesVerifyTooltip:
+    "Checks whether each pasted VK call link or hash is valid and accepted by VK.",
   colHash: "Hash",
   colMessage: "Message",
   dnsPresetLabel: "DNS / DoH preset or URL (tests login.vk.ru resolution)",
   probingDnsLabel: "Probing...",
   probeDnsBtn: "Test DNS",
+  probeDnsTooltip:
+    "Tests whether the selected DNS/DoH server resolves login.vk.ru and shows its response latency.",
   noDnsRecords: "No DNS records returned",
 
   // Bypass page
@@ -387,7 +420,9 @@ const en = {
   bypassRuGeoIpHint:
     "Automatically routes all Russian networks outside the VPN tunnel via native Windows routing. Works offline and stays clean on disconnect.",
   bypassLoadBlockedPresetBtn: "Load blocked sites starter list (YouTube, Facebook, X, Bluesky, Discord)",
-  bypassBlockedPresetLoadedToast: "Loaded starter list of blocked sites (click Save or Test to resolve)",
+  bypassLoadBlockedTooltip:
+    "Fills ONLY the Whitelist box below with ready-made domains (YouTube, Facebook, Instagram, X, Bluesky, Discord). Never affects Russia Mode or Bypass rules.",
+  bypassBlockedPresetLoadedToast: "Loaded starter list into Whitelist rules (click Save or Test to resolve)",
   bypassWhitelistCdnNote:
     "Tip: Large platforms like YouTube, Instagram, and X constantly rotate CDN IPs. If a site partially fails to load in Whitelist mode, switch to Russia Mode above so all non-Russian CDNs automatically go through VPN.",
   bypassGuideSummary: "How Split Routing & DNS Work (Beginner Guide)",
@@ -397,26 +432,48 @@ const en = {
   bypassGuideStep2Title: "2. Why DNS matters in Russia (8.8.8.8 / 1.1.1.1 interception)",
   bypassGuideStep2Body:
     "Many Russian ISPs intercept plain UDP port 53 requests to 8.8.8.8 and 1.1.1.1 and return fake 'domain not found' (NXDOMAIN) answers for YouTube and WhatsApp. BetterPWDTT automatically uses encrypted DNS-over-HTTPS (DoH) when resolving Whitelist domains, and you can enable 'Windows DNS Leak Protection' in Settings to block Windows/IPv6 DNS leaks outside the tunnel.",
-  bypassGuideStep3Title: "3. Adding your own custom exceptions",
+  bypassGuideStep3Title: "3. Separate lists for Bypass vs Whitelist",
   bypassGuideStep3Body:
-    "You can still add extra IPs (1.2.3.4), subnets (77.88.0.0/18), wildcards (192.168.*.*), or domains (example.com, *.example.org) in the rules box below. Click 'Test & Resolve Rules' to verify everything resolves before connecting.",
+    "Bypass rules and Whitelist rules are stored separately so switching between Russia Mode, All Traffic, and Whitelist never mixes them up. You can add up to 10,000 rules (IPs, CIDR subnets, wildcards, or domains) and click 'Test & Resolve Rules' to preview resolved IPs safely before connecting.",
   bypassModeLegend: "Traffic Routing Mode",
   bypassModeAll: "Route all traffic through VPN",
+  bypassModeAllDesc:
+    "Program completely ignores everything written in the rules list below and sends 100% of your traffic through the VPN.",
   bypassModeExclude: "Bypass listed rules & Russia GeoIP (Direct / Split Exclude)",
+  bypassModeExcludeDesc:
+    "Everything written in the list below connects directly through your ISP and ignores the VPN. All other traffic goes through the VPN.",
   bypassModeWhitelist: "Route ONLY listed rules through VPN (Whitelist)",
+  bypassModeWhitelistDesc:
+    "ONLY the websites and IPs written in the list below go through the VPN. Everything else connects directly through your ISP without VPN.",
+  bypassAllIgnoredBanner:
+    "All Traffic via VPN is active: the program completely ignores custom rules in this mode. Your saved Bypass and Whitelist lists stay safely preserved separately if you switch modes later.",
   bypassRulesLabel:
-    "Rules (one per line; # for comments; max 300 rules / 1200 resolved IPv4 prefixes)",
+    "Rules (one per line; # for comments; max 10,000 rules / 25,000 IPv4 routes) - direct outside VPN",
+  bypassWhitelistRulesLabel:
+    "Rules (one per line; # for comments; max 10,000 rules / 25,000 IPv4 routes) - ONLY these go via VPN",
   bypassRulesPlaceholder:
-    "# Optional extra direct or tunneled hosts\n192.168.*.*\n77.88.0.0/18\nexample.com\n*.example.org",
+    "# Hosts or IPs that bypass VPN and connect directly via your ISP\n192.168.*.*\n77.88.0.0/18\nmy-bank.ru\n*.local-service.ru",
+  bypassWhitelistPlaceholder:
+    "# ONLY sites or IPs listed here go through VPN (everything else connects directly)\nyoutube.com\n*.googlevideo.com\nx.com\ndiscord.com",
+  bypassSeparateListsNote:
+    "Bypass rules and Whitelist rules are kept in two separate lists so switching modes never mixes them up.",
   bypassRefreshHint:
     "Domain rules resolve using encrypted DoH fallback when the tunnel starts and refresh every 20 minutes while connected.",
   bypassTestBtn: "Test & Resolve Rules",
+  bypassTestTooltip:
+    "Safe dry-run check: verifies rule syntax and previews which IPv4 addresses your domains/IPs resolve to right now. Does not connect VPN or modify Windows routing.",
+  bypassTestInlineHint:
+    "Test & Resolve Rules safely previews resolved IPv4 addresses without connecting VPN or changing Windows routes.",
   bypassTestingLabel: "Resolving...",
   bypassSaveBtn: "Save Routing Rules",
+  bypassSaveTooltip:
+    "Saves the selected routing mode and custom rule lists. Applied the next time you connect.",
   bypassSavedToast: "Split routing rules saved",
   bypassPreviewTitle: "Resolved Routes Preview",
   bypassPreviewRuIncluded: "Offline Russia GeoIP active:",
-  bypassTruncatedBadge: "Capped at 1200 CIDRs",
+  bypassTruncatedBadge: "Capped at 25,000 CIDRs",
+  bypassPreviewShowAllBtn: "Show all",
+  bypassPreviewMoreSuffix: "more hidden for speed",
   bypassUnresolvedPrefix: "Could not resolve:",
   bypassNoActiveRules: "No active static or resolved custom rules",
 
@@ -424,10 +481,17 @@ const en = {
   logsSubtitleCount: "entries",
   logsSubtitlePrefix: "Core engine and Windows tunnel journal",
   copyLogsDone: "Logs copied to clipboard",
+  copyLogsTooltip: "Copy all currently visible log lines to your clipboard.",
   clipboardUnavailable: "Clipboard unavailable",
   bugReportSaved: "Bug report saved to",
   bugReportBtn: "Save Bug Report (redacted)",
+  bugReportTooltip:
+    "Saves a text file with recent logs and settings for troubleshooting. Passwords, tokens, and hashes are automatically masked.",
   openLogsFolderBtn: "Open log folder",
+  openLogsFolderTooltip:
+    "Open the folder where Debug mode writes timestamped log files when the app exits.",
+  clearLogsTooltip:
+    "Clears the live in-memory log viewer (does not delete saved log files on disk).",
   autoScrollLabel: "Auto-scroll",
   verboseLogsShortLabel: "Debug",
   logsFilterAria: "Filter logs",
@@ -442,6 +506,8 @@ const en = {
   settingsAutoSavingBadge: "Saving...",
   settingsInvalidBadge: "Invalid fields not saved",
   settingsResetBtn: "Reset Defaults",
+  settingsResetTooltip:
+    "Restores all settings to safe defaults without removing your profiles, subscriptions, or Device ID.",
   settingsResetDoneToast: "Settings reset to safe defaults",
   fixValidationBanner: "Please correct the highlighted fields before saving.",
 
@@ -494,7 +560,7 @@ const en = {
   obfsUnifiedOpt: "Unified",
   turnTransportLabel: "TURN Relay Transport",
   turnTransportHint:
-    "UDP gives lowest latency and best speed. Switch to TCP only if your ISP or corporate firewall drops all external UDP.",
+    "TCP is the default and works most reliably when ISPs throttle or block UDP traffic. Switch to UDP for slightly lower latency if your network allows unrestricted UDP.",
   goDnsLabel: "DNS for VK (Resolver / DoH)",
   goDnsHint:
     "Resolves login.vk.ru and api.vk.me on connection. If the selected DNS does not respond, your network / fallback DNS is used.",
@@ -503,6 +569,8 @@ const en = {
   dnsCustomUdpLabel: "Custom UDP DNS Server(s)",
   dnsCustomDohLabel: "Custom DoH Endpoint URL(s)",
   dnsCheckBtn: "Check DNS",
+  dnsCheckTooltip:
+    "Tests right now whether this DNS/DoH provider can resolve login.vk.ru.",
   dnsReachablePrefix: "Reachable:",
   dnsFallbackLabel: "Fallback DNS Servers (comma-separated)",
   dnsFallbackHint:
@@ -578,9 +646,13 @@ const en = {
   autoScrollSettingHint:
     "Automatically scrolls the Logs view to the newest entries and remembers your choice across restarts.",
   registerUriBtn: "Register qwdtt:// & wdtt:// Handlers",
+  registerUriTooltip:
+    "Registers Windows link handlers so clicking qwdtt:// or wdtt:// links opens them in BetterPWDTT.",
   uriActiveSuffix: "(registered)",
   uriRegisteredToast: "qwdtt:// and wdtt:// URI handlers registered in Windows",
   openConfigFolderBtn: "Open Config Folder (%APPDATA%\\BetterPWDTT)",
+  openConfigFolderTooltip:
+    "Opens %APPDATA%\\BetterPWDTT in Explorer where settings, profiles, and device_id are stored.",
 
   secSubAutoUpdateTitle: "Subscriptions Auto-Update",
   subAutoUpdateIntervalLegend: "Background Update Interval",
@@ -610,6 +682,8 @@ const en = {
   latestVersionLabel: "Latest version on GitHub:",
   updateNotChecked: "Not checked yet",
   updateCheckBtn: "Check Now",
+  updateCheckTooltip:
+    "Queries GitHub Releases once to check if a newer BetterPWDTT version is available.",
   openGitHubBtn: "Open GitHub Page",
   openReleaseBtn: "Open Release",
   checkingLabel: "Checking...",
@@ -669,21 +743,26 @@ const ru: Record<keyof typeof en, string> = {
   recoveryBannerPrefix: "Проверка настроек:",
 
   pingLatency: "Пинг",
+  pingActiveTooltip:
+    "Измеряет реальную задержку отклика до выбранного сервера без запуска VPN.",
   pingFailed: "Пинг не прошёл",
   updateSubsBtn: "Обновить подписки",
   updatingSubsBtn: "Обновление...",
   updateSubsTooltip:
-    "Загрузить актуальные серверы, лимиты и сроки действия изо всех сохранённых подписок",
+    "Загрузить актуальные серверы, лимиты и сроки действия изо всех сохранённых подписок.",
   noSubscriptionsToast:
     "Сохранённых подписок пока нет. Сначала добавьте ссылку подписки во вкладке «Профили».",
   subsUpdatedPrefix: "Подписки обновлены:",
   activeProfile: "Активный профиль",
   noProfileSelected: "Профиль не выбран",
-  checkQuotaTooltip: "Лимиты и привязка устройства на сервере",
+  checkQuotaTooltip:
+    "Проверить, сколько слотов устройств занято по вашему паролю на этом сервере, срок действия и при необходимости открепить этот ПК.",
   profileOverrideBadge: "Задано профилем",
   profileOverrideHint:
     "Параметры режима/обфускации/No-DTLS ниже заданы инструкцией выбранного профиля или сервера, чтобы он работал корректно; число потоков и звонков можно менять перед подключением.",
   editHashesBtn: "VK Хеши",
+  editHashesTooltip:
+    "Редактировать ссылки/хеши звонков VK для этого профиля (нужно только для режимов «Аккаунт» и «Ссылки VK»).",
   editHashesTitle: "Редактирование VK хешей",
   editHashesHint:
     "Введите по одной ссылке или хешу звонка VK в строке (или через запятую). Нужно для режимов Ссылки и Аккаунт.",
@@ -728,6 +807,8 @@ const ru: Record<keyof typeof en, string> = {
   directNoDtlsHint:
     "Работает внутри туннеля между VK TURN и вашим VPS (действует и при UDP, и при TCP TURN-транспорте). ВЫКЛ: DTLS-рукопожатие + двойное шифрование на DTLS-порт (по умолчанию 56000). ВКЛ: RTP-AEAD напрямую на Direct-порт сервера (по умолчанию 56002, нужен -listen-direct) для быстрого старта и меньшей задержки; в Raw-IP всегда ВКЛ (по умолчанию порт 56003, нужен -listen-raw).",
   editPortsBtn: "Порты",
+  editPortsTooltip:
+    "Посмотреть или изменить порты DTLS, Direct No-DTLS и Raw-IP для выбранного сервера.",
   editPortsTitle: "Порты сервера",
   editPortsHint:
     "Порты из подписки или профиля имеют приоритет над глобальными. Укажите 0 для Direct или Raw-IP, чтобы автоматически брать порт по умолчанию из Настроек (стандартные порты qWDTT: DTLS 56000, Direct 56002 UDP, Raw-IP 56003 UDP).",
@@ -757,6 +838,8 @@ const ru: Record<keyof typeof en, string> = {
     "Российские сервисы (банки, Госуслуги, Яндекс, Ozon, WB, VK) идут напрямую без VPN, а YouTube, Facebook, X, Bluesky и зарубежные сайты открываются через VPN.",
   connectDnsGuardBadge: "Защита DNS",
   connectConfigureRoutingBtn: "Настроить",
+  connectConfigureRoutingTooltip:
+    "Открыть вкладку «Маршрутизация» для смены пресета и редактирования списков обхода/Белого списка.",
   profileRemovedDuringPickToast:
     "Этот сервер был удалён при обновлении подписки. Выбран:",
   profileRemovedDuringPickEmptyToast:
@@ -783,11 +866,19 @@ const ru: Record<keyof typeof en, string> = {
 
   profilesSubtitle: "Профили, группы, подписки qwdtt://, wdtt://, Base64 и .conf JSON",
   defaultGroupName: "Основные",
-  groupBtn: "Группа",
+  groupBtn: "Новая группа",
+  groupBtnTooltip:
+    "Создать папку для удобной группировки и сортировки профилей серверов.",
+  importLinkTooltip:
+    "Импортировать ссылку подписки, URI qwdtt:// или wdtt://, Base64 или JSON-файл (.conf).",
   pingAllBtn: "Пинг всех",
+  pingAllTooltip:
+    "Измеряет реальную задержку отклика до каждого сервера, чтобы выбрать самый быстрый. Работает только при отключённом VPN.",
   pingingLabel: "Пинг...",
   pingAllDone: "Замер задержек завершён",
   newProfileBtn: "Новый профиль",
+  newProfileTooltip:
+    "Создать один профиль сервера вручную, указав IP, порт и пароль.",
   allGroupFilter: "Все",
   searchProfileAria: "Поиск профиля",
   searchProfilePlaceholder: "Поиск по названию или IP...",
@@ -799,11 +890,13 @@ const ru: Record<keyof typeof en, string> = {
   subOfLabel: "из",
   subUpdatedPrefix: "Обновлено:",
   subProfilesSuffix: "профилей",
-  devicesCountLabel: "Устройства:",
+  devicesCountLabel: "Слоты:",
   devicesOfLabel: "из",
   devicesThisPcBound: "Этот ПК привязан",
   unbindDeviceTooltip: "Открепить этот ПК от слота на сервере",
-  refreshDevicesBtn: "Устройства",
+  refreshDevicesBtn: "Слоты на серверах",
+  refreshDevicesTooltip:
+    "Запрашивает у каждого VPN-сервера, сколько слотов устройств занято по вашему паролю (например, 3 из 10). Не сканирует ваш ПК и домашнюю сеть.",
   profilesEmpty:
     "Профили не найдены. Нажмите Импорт ссылки / JSON или создайте профиль вручную.",
   colProfile: "Профиль",
@@ -856,6 +949,8 @@ const ru: Record<keyof typeof en, string> = {
     "SSH/SFTP установка qWDTT wdtt-server на VPS и защищённая TLS-pinned админ-панель",
   deploySelectedBtn: "Деплой на выбранные",
   addVpsBtn: "Добавить VPS",
+  addVpsTooltip:
+    "Добавить Linux VPS с SSH-доступом для установки и управления собственным сервером qWDTT.",
   deployTitlePrefix: "Деплой",
   deployProgressAria: "Прогресс деплоя",
   deployPrepStep: "Подготовка деплоя...",
@@ -874,7 +969,11 @@ const ru: Record<keyof typeof en, string> = {
   pinNotConfigured: "Не настроен",
   statusUnchecked: "не проверен",
   deployBtn: "Деплой",
+  deployBtnTooltip:
+    "Подключается к вашему Linux VPS по SSH и автоматически устанавливает или обновляет wdtt-server.",
   adminPanelBtn: "Админ-панель",
+  adminPanelTooltip:
+    "Открывает HTTPS админ-панель сервера для создания, просмотра, отключения и сброса устройств по паролям доступа.",
   checkSshTooltip: "Проверить по SSH",
   uninstallTooltip: "Удалить WDTT с VPS",
   deleteFromListTooltip: "Удалить из списка",
@@ -886,6 +985,8 @@ const ru: Record<keyof typeof en, string> = {
   vpsDomainWarn:
     "Указано доменное имя. Российские провайдеры часто перехватывают обычный UDP/53 DNS и возвращают NXDOMAIN для зарубежных доменов. Гораздо надёжнее указать публичный IPv4-адрес VPS напрямую.",
   vpsCheckHostBtn: "Проверить хост",
+  vpsCheckHostTooltip:
+    "Проверяет системный DNS против зашифрованного DoH и доступность SSH-порта перед деплоем.",
   vpsCheckingHostLabel: "Проверка...",
   vpsUseIpBtn: "Использовать IP",
   vpsSwitchIpRetryBtn: "Заменить на IP и повторить",
@@ -960,6 +1061,8 @@ const ru: Record<keyof typeof en, string> = {
   dnsProbe: "Проверка DNS / DoH",
   diagProfileLabel: "Целевой профиль",
   diagStartBtn: "Запустить NetDiag",
+  diagStartTooltip:
+    "Запускает безопасную пошаговую проверку DNS, VK TURN, портов сервера и пароля без включения VPN.",
   diagPickProfileToast: "Выберите профиль для диагностики",
   diagEmptyHint:
     "Нажмите «Запустить NetDiag» для проверки DNS, VK TURN, DTLS/Direct/Raw портов и аутентификации сервера.",
@@ -979,11 +1082,15 @@ const ru: Record<keyof typeof en, string> = {
   hashesInputLabel: "VK ссылки или хеши (по одному в строке или через запятую)",
   checkingHashesLabel: "Проверка...",
   hashesBtn: "Проверить хеши",
+  hashesVerifyTooltip:
+    "Проверяет, действительна ли каждая указанная ссылка или хеш звонка VK.",
   colHash: "Хеш",
   colMessage: "Сообщение",
   dnsPresetLabel: "DNS / DoH пресет или URL (тест резолва login.vk.ru)",
   probingDnsLabel: "Проверка...",
   probeDnsBtn: "Тест DNS",
+  probeDnsTooltip:
+    "Проверяет, отвечает ли выбранный DNS/DoH-сервер на запрос login.vk.ru и его задержку.",
   noDnsRecords: "Нет DNS записей",
 
   bypassSubtitle:
@@ -1008,7 +1115,9 @@ const ru: Record<keyof typeof en, string> = {
   bypassRuGeoIpHint:
     "Автоматически направляет все российские подсети мимо VPN через нативные маршруты Windows. Работает офлайн и полностью очищается при отключении.",
   bypassLoadBlockedPresetBtn: "Загрузить стартовый список (YouTube, Facebook, X, Bluesky, Discord)",
-  bypassBlockedPresetLoadedToast: "Стартовый список загружен (нажмите Сохранить или Проверить)",
+  bypassLoadBlockedTooltip:
+    "Заполняет ТОЛЬКО поле Белого списка готовыми доменами (YouTube, Facebook, Instagram, X, Bluesky, Discord). Не затрагивает Режим РФ и список исключений.",
+  bypassBlockedPresetLoadedToast: "Стартовый список загружен в Белый список (нажмите Сохранить или Проверить)",
   bypassWhitelistCdnNote:
     "Совет: крупные площадки (YouTube, Instagram, X) постоянно меняют IP своих CDN. Если часть медиа не загружается в Белом списке, включите Режим РФ выше: тогда все зарубежные CDN гарантированно пойдут через VPN.",
   bypassGuideSummary: "Как работает маршрутизация и защита DNS (понятная инструкция)",
@@ -1018,36 +1127,65 @@ const ru: Record<keyof typeof en, string> = {
   bypassGuideStep2Title: "2. Зачем нужна защита DNS в РФ (перехват 8.8.8.8 / 1.1.1.1)",
   bypassGuideStep2Body:
     "Многие провайдеры в РФ перехватывают обычные UDP/53 DNS-запросы к 8.8.8.8 и 1.1.1.1 и подменяют ответ на NXDOMAIN (домен не существует) для YouTube и WhatsApp. BetterPWDTT автоматически использует зашифрованный DoH при резолве доменов Белого списка, а в Настройках можно включить «Защиту от утечек DNS Windows», чтобы заблокировать утечки через роутер и IPv6 мимо туннеля.",
-  bypassGuideStep3Title: "3. Свои исключения и проверка",
+  bypassGuideStep3Title: "3. Отдельные списки для обхода и Белого списка",
   bypassGuideStep3Body:
-    "При желании добавьте свои IP (1.2.3.4), подсети (77.88.0.0/18), маски (192.168.*.*) или домены (example.com, *.example.org) в поле ниже. Нажмите «Проверить и резолвить», чтобы убедиться, что все адреса успешно определяются.",
+    "Списки для обхода (Режим РФ / Исключения) и Белого списка хранятся отдельно, поэтому переключение между режимами никогда их не смешает. Поддерживается до 10 000 правил (IP, подсети CIDR, маски или домены). Нажмите «Проверить и резолвить», чтобы безопасно увидеть итоговые IP до подключения.",
   bypassModeLegend: "Режим маршрутизации трафика",
   bypassModeAll: "Весь трафик через VPN",
+  bypassModeAllDesc:
+    "Программа полностью игнорирует всё, что написано в списке ниже, и отправляет 100% трафика через VPN.",
   bypassModeExclude: "Обходить указанные адреса и GeoIP РФ (Bypass / Напрямую)",
-  bypassModeWhitelist: "Пускать через VPN только указанные (Whitelist)",
+  bypassModeExcludeDesc:
+    "Всё, что вы укажете в списке ниже, пойдёт напрямую через провайдера мимо VPN. Весь остальной трафик пойдёт через VPN.",
+  bypassModeWhitelist: "Пускать через VPN ТОЛЬКО указанные (Белый список)",
+  bypassModeWhitelistDesc:
+    "Через VPN пойдут ТОЛЬКО сайты и IP из списка ниже. Всё остальное будет работать напрямую через провайдера без VPN.",
+  bypassAllIgnoredBanner:
+    "Активен режим «Весь трафик через VPN»: программа полностью игнорирует пользовательские правила. Ваши отдельные списки обхода и Белого списка надёжно сохранены, если вы переключите режим позже.",
   bypassRulesLabel:
-    "Свои правила (по одному на строке; # для комментариев; макс. 300 правил / 1200 IPv4 маршрутов)",
+    "Свои правила обхода (по одному на строке; # для комментариев; макс. 10 000 правил / 25 000 IPv4 маршрутов) - напрямую мимо VPN",
+  bypassWhitelistRulesLabel:
+    "Свои правила Белого списка (по одному на строке; # для комментариев; макс. 10 000 правил / 25 000 IPv4 маршрутов) - ТОЛЬКО они через VPN",
   bypassRulesPlaceholder:
-    "# Дополнительные прямые или туннелируемые адреса\n192.168.*.*\n77.88.0.0/18\nexample.com\n*.example.org",
+    "# Сайты или IP, которые должны идти напрямую мимо VPN\n192.168.*.*\n77.88.0.0/18\nmy-bank.ru\n*.local-service.ru",
+  bypassWhitelistPlaceholder:
+    "# ТОЛЬКО сайты или IP из этого списка пойдут через VPN (остальное напрямую)\nyoutube.com\n*.googlevideo.com\nx.com\ndiscord.com",
+  bypassSeparateListsNote:
+    "Списки обхода и Белого списка хранятся отдельно, поэтому переключение между режимами никогда их не смешает.",
   bypassRefreshHint:
     "Домены резолвятся с резервным зашифрованным DoH при старте туннеля и обновляются каждые 20 минут.",
   bypassTestBtn: "Проверить и резолвить",
+  bypassTestTooltip:
+    "Безопасная проверка без подключения: проверяет синтаксис и показывает, в какие IPv4-адреса сейчас определяются ваши домены и IP. Не включает VPN и не меняет маршруты Windows.",
+  bypassTestInlineHint:
+    "«Проверить и резолвить» только безопасно показывает итоговые IPv4-адреса без включения VPN и изменения маршрутов Windows.",
   bypassTestingLabel: "Резолв...",
   bypassSaveBtn: "Сохранить правила",
+  bypassSaveTooltip:
+    "Сохраняет выбранный режим маршрутизации и списки правил. Применится при следующем подключении.",
   bypassSavedToast: "Правила маршрутизации сохранены",
   bypassPreviewTitle: "Предпросмотр маршрутов",
   bypassPreviewRuIncluded: "Офлайн GeoIP РФ активен:",
-  bypassTruncatedBadge: "Ограничено 1200 CIDR",
+  bypassTruncatedBadge: "Ограничено 25 000 CIDR",
+  bypassPreviewShowAllBtn: "Показать все",
+  bypassPreviewMoreSuffix: "скрыто для скорости",
   bypassUnresolvedPrefix: "Не удалось резолвить:",
   bypassNoActiveRules: "Нет активных пользовательских правил",
 
   logsSubtitleCount: "записей",
   logsSubtitlePrefix: "Журнал ядра и туннеля",
   copyLogsDone: "Логи скопированы",
+  copyLogsTooltip: "Скопировать все отображаемые строки логов в буфер обмена.",
   clipboardUnavailable: "Буфер обмена недоступен",
   bugReportSaved: "Отчёт сохранён:",
   bugReportBtn: "Баг-репорт (без секретов)",
+  bugReportTooltip:
+    "Сохраняет текстовый отчёт с последними логами и настройками для диагностики. Пароли, токены и хеши автоматически скрываются.",
   openLogsFolderBtn: "Открыть папку логов",
+  openLogsFolderTooltip:
+    "Открыть папку, куда режим Debug сохраняет файлы логов с датой и временем при выходе.",
+  clearLogsTooltip:
+    "Очищает текущее окно логов в памяти (не удаляет ранее сохранённые файлы на диске).",
   autoScrollLabel: "Автопрокрутка",
   verboseLogsShortLabel: "Debug",
   logsFilterAria: "Фильтр логов",
@@ -1061,6 +1199,8 @@ const ru: Record<keyof typeof en, string> = {
   settingsAutoSavingBadge: "Сохранение...",
   settingsInvalidBadge: "Есть ошибки в полях",
   settingsResetBtn: "Сброс по умолчанию",
+  settingsResetTooltip:
+    "Сбрасывает настройки на безопасные значения по умолчанию. Не удаляет профили, подписки и Device ID.",
   settingsResetDoneToast: "Настройки сброшены на безопасные значения по умолчанию",
   fixValidationBanner: "Исправьте выделенные поля перед сохранением.",
 
@@ -1113,7 +1253,7 @@ const ru: Record<keyof typeof en, string> = {
   obfsUnifiedOpt: "Unified",
   turnTransportLabel: "Транспорт TURN-релея",
   turnTransportHint:
-    "UDP даёт минимальный пинг и максимальную скорость. Переключите на TCP только если ваш провайдер или корпоративный фаервол полностью блокирует UDP.",
+    "TCP используется по умолчанию и работает стабильнее, когда провайдеры режут или блокируют UDP. Переключите на UDP для меньшего пинга, если ваша сеть не ограничивает UDP.",
   goDnsLabel: "DNS для VK (провайдер / DoH)",
   goDnsHint:
     "Резолв login.vk.ru и api.vk.me при подключении. Если выбранный DNS не отвечает, используется DNS вашей сети / резервный.",
@@ -1122,6 +1262,8 @@ const ru: Record<keyof typeof en, string> = {
   dnsCustomUdpLabel: "Свой UDP DNS (IP или host:port)",
   dnsCustomDohLabel: "Свой DoH URL (https://...)",
   dnsCheckBtn: "Проверить DNS",
+  dnsCheckTooltip:
+    "Прямо сейчас проверяет, может ли этот DNS/DoH-провайдер резолвить login.vk.ru.",
   dnsReachablePrefix: "Доступен:",
   dnsFallbackLabel: "Резервные DNS (через запятую)",
   dnsFallbackHint:
@@ -1196,9 +1338,13 @@ const ru: Record<keyof typeof en, string> = {
   autoScrollSettingHint:
     "Автоматически прокручивает экран логов к новым записям и сохраняет состояние между перезапусками.",
   registerUriBtn: "Зарегистрировать qwdtt:// и wdtt://",
+  registerUriTooltip:
+    "Регистрирует обработчики ссылок в Windows, чтобы ссылки qwdtt:// и wdtt:// открывались прямо в BetterPWDTT.",
   uriActiveSuffix: "(активно)",
   uriRegisteredToast: "Обработчики qwdtt:// и wdtt:// зарегистрированы в Windows",
   openConfigFolderBtn: "Открыть папку конфигов (%APPDATA%\\BetterPWDTT)",
+  openConfigFolderTooltip:
+    "Открывает %APPDATA%\\BetterPWDTT в Проводнике, где хранятся настройки, профили и device_id.",
 
   secSubAutoUpdateTitle: "Автообновление подписок",
   subAutoUpdateIntervalLegend: "Интервал фонового обновления",
@@ -1228,6 +1374,8 @@ const ru: Record<keyof typeof en, string> = {
   latestVersionLabel: "Последняя версия на GitHub:",
   updateNotChecked: "Ещё не проверялось",
   updateCheckBtn: "Проверить",
+  updateCheckTooltip:
+    "Выполняет разовый запрос к GitHub Releases для проверки выхода новой версии BetterPWDTT.",
   openGitHubBtn: "Открыть страницу GitHub",
   openReleaseBtn: "Открыть релиз",
   checkingLabel: "Проверка...",

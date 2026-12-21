@@ -27,10 +27,10 @@ const (
 )
 
 func normalizeTurnTransport(s string) string {
-	if strings.EqualFold(strings.TrimSpace(s), turnTransportTCP) {
-		return turnTransportTCP
+	if strings.EqualFold(strings.TrimSpace(s), turnTransportUDP) {
+		return turnTransportUDP
 	}
-	return turnTransportUDP
+	return turnTransportTCP
 }
 
 // turnURLsToAddresses приводит turn_server.urls из ответа VK к виду host:port.

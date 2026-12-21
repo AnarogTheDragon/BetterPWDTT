@@ -347,10 +347,11 @@ func (s *TunnelService) connectInternal(profileID string, isRecovery bool) error
 
 	dnsFallback := effectiveDNSFallback(st.DNSFallback)
 
-	bypassCtx, bypassCancel := context.WithTimeout(context.Background(), 10*time.Second)
+	bypassCtx, bypassCancel := context.WithTimeout(context.Background(), 20*time.Second)
 	var bypassCIDRs []string
-	if st.BypassMode != "all" && strings.TrimSpace(st.BypassRules) != "" {
-		bRes := BuildBypassCIDRsWithOptions(bypassCtx, st.BypassRules, st.GoDNS, dnsFallback, st.BypassMode == "whitelist")
+	activeRules := st.ActiveRoutingRules()
+	if st.BypassMode != "all" && strings.TrimSpace(activeRules) != "" {
+		bRes := BuildBypassCIDRsWithOptions(bypassCtx, activeRules, st.GoDNS, dnsFallback, st.BypassMode == "whitelist")
 		bypassCIDRs = bRes.CIDRs
 		s.AppendLog("INFO", appTrf("[TUNNEL] Bypass (%s): %d CIDR(s) resolved", "[TUNNEL] Обход (%s): резолвлено %d CIDR", st.BypassMode, len(bypassCIDRs)))
 		if len(bRes.Unresolved) > 0 {

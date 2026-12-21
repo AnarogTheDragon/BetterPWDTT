@@ -30,6 +30,7 @@ import {
 import { IPV4_RE } from "../lib/dnsPresets";
 import { formatBytes, formatTimestamp } from "../lib/format";
 import { Lang, useT } from "../lib/i18n";
+import { ActionTip } from "../components/ActionTip";
 import { ModalDialog } from "../components/ModalDialog";
 import { QrPreviewModal } from "../components/QrPreviewModal";
 import { ServerFlag } from "../components/ServerFlag";
@@ -306,9 +307,11 @@ export function ServersPage({ lang, servers, onRefresh, onToast }: ServersPagePr
               <IconCloudUpload size={16} /> {t("deploySelectedBtn")} ({selectedIds.length})
             </button>
           )}
-          <button type="button" className="btn btn-primary" onClick={() => openServerModal()}>
-            <IconPlus size={16} /> {t("addVpsBtn")}
-          </button>
+          <ActionTip tip={t("addVpsTooltip")} align="end">
+            <button type="button" className="btn btn-primary" onClick={() => openServerModal()}>
+              <IconPlus size={16} /> {t("addVpsBtn")}
+            </button>
+          </ActionTip>
         </div>
       </div>
 
@@ -467,21 +470,25 @@ export function ServersPage({ lang, servers, onRefresh, onToast }: ServersPagePr
                     </td>
                     <td data-label={t("colActions")}>
                       <div className="row-actions">
-                        <button
-                          type="button"
-                          className="btn btn-primary"
-                          disabled={deployState?.status === "running"}
-                          onClick={() => handleDeployOne(srv)}
-                        >
-                          <IconCloudUpload size={15} /> {t("deployBtn")}
-                        </button>
-                        <button
-                          type="button"
-                          className="btn"
-                          onClick={() => openAdminModal(srv)}
-                        >
-                          <IconKey size={15} /> {t("adminPanelBtn")}
-                        </button>
+                        <ActionTip tip={t("deployBtnTooltip")} align="center" placement="top">
+                          <button
+                            type="button"
+                            className="btn btn-primary"
+                            disabled={deployState?.status === "running"}
+                            onClick={() => handleDeployOne(srv)}
+                          >
+                            <IconCloudUpload size={15} /> {t("deployBtn")}
+                          </button>
+                        </ActionTip>
+                        <ActionTip tip={t("adminPanelTooltip")} align="center" placement="top">
+                          <button
+                            type="button"
+                            className="btn"
+                            onClick={() => openAdminModal(srv)}
+                          >
+                            <IconKey size={15} /> {t("adminPanelBtn")}
+                          </button>
+                        </ActionTip>
                         <button
                           type="button"
                           className="btn btn-icon"
@@ -562,15 +569,17 @@ export function ServersPage({ lang, servers, onRefresh, onToast }: ServersPagePr
                     setPreflight(null);
                   }}
                 />
-                <button
-                  type="button"
-                  className="btn"
-                  disabled={!draft.ip.trim() || checkingHost}
-                  onClick={() => void handlePreflightHost()}
-                >
-                  <IconWorldSearch size={15} aria-hidden="true" />
-                  {checkingHost ? t("vpsCheckingHostLabel") : t("vpsCheckHostBtn")}
-                </button>
+                <ActionTip tip={t("vpsCheckHostTooltip")} align="end">
+                  <button
+                    type="button"
+                    className="btn"
+                    disabled={!draft.ip.trim() || checkingHost}
+                    onClick={() => void handlePreflightHost()}
+                  >
+                    <IconWorldSearch size={15} aria-hidden="true" />
+                    {checkingHost ? t("vpsCheckingHostLabel") : t("vpsCheckHostBtn")}
+                  </button>
+                </ActionTip>
               </div>
               <span className="field-hint">{t("vpsIpHint")}</span>
             </div>

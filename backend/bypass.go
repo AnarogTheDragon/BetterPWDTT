@@ -15,8 +15,8 @@ import (
 )
 
 const (
-	MaxBypassRules            = 300
-	maxResolvedBypassPrefixes = 1200
+	MaxBypassRules            = 10000
+	maxResolvedBypassPrefixes = 25000
 	bypassResolveTTL          = 5 * time.Minute
 )
 
@@ -183,7 +183,7 @@ func BuildBypassCIDRsWithOptions(ctx context.Context, rawRules string, goDNS str
 
 	var wg sync.WaitGroup
 	var mu sync.Mutex
-	sem := make(chan struct{}, 10)
+	sem := make(chan struct{}, 24)
 
 	for _, rule := range domainRules {
 		hosts := domainLookupHosts(rule)

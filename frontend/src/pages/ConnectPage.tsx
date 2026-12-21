@@ -33,6 +33,7 @@ import {
   resolveEffectiveEndpoint,
 } from "../lib/ports";
 import { Lang, useT } from "../lib/i18n";
+import { ActionTip } from "../components/ActionTip";
 import { ModalDialog } from "../components/ModalDialog";
 import { PowerOrb } from "../components/PowerOrb";
 import { ServerFlag } from "../components/ServerFlag";
@@ -132,7 +133,7 @@ export function ConnectPage({
         : settings.noDtls || effectiveMode === "rawtun";
   const hasAnyOverride =
     modeLocked || obfsLocked || Boolean(activeProfile?.noDtlsOverride);
-  const effectiveTurnTransport = settings.turnTransport === "tcp" ? "tcp" : "udp";
+  const effectiveTurnTransport = settings.turnTransport === "udp" ? "udp" : "tcp";
   const resolvedEndpoint = resolveEffectiveEndpoint(
     activeProfile,
     settings,
@@ -360,30 +361,35 @@ export function ConnectPage({
           <p className="page-subtitle">{t("pasteHint")}</p>
         </div>
         <div className="row-actions">
-          <button type="button" className="btn" onClick={onOpenImport}>
-            <IconClipboardPlus size={16} />
-            {t("importLink")}
-          </button>
-          <button
-            type="button"
-            className="btn"
-            title={t("updateSubsTooltip")}
-            disabled={refreshingSubs}
-            onClick={handleRefreshAllSubs}
-          >
-            <IconRefresh size={16} className={refreshingSubs ? "spin" : undefined} />
-            {refreshingSubs ? t("updatingSubsBtn") : t("updateSubsBtn")}
-          </button>
-          {activeProfile && (
+          <ActionTip tip={t("importLinkTooltip")} align="center">
+            <button type="button" className="btn" onClick={onOpenImport}>
+              <IconClipboardPlus size={16} />
+              {t("importLink")}
+            </button>
+          </ActionTip>
+          <ActionTip tip={t("updateSubsTooltip")} align="end">
             <button
               type="button"
               className="btn"
-              disabled={pinging || isBusy}
-              onClick={handlePingActive}
+              disabled={refreshingSubs}
+              onClick={handleRefreshAllSubs}
             >
-              <IconActivity size={16} />
-              {pinging ? t("checkingLabel") : t("pingLatency")}
+              <IconRefresh size={16} className={refreshingSubs ? "spin" : undefined} />
+              {refreshingSubs ? t("updatingSubsBtn") : t("updateSubsBtn")}
             </button>
+          </ActionTip>
+          {activeProfile && (
+            <ActionTip tip={t("pingActiveTooltip")} align="end">
+              <button
+                type="button"
+                className="btn"
+                disabled={pinging || isBusy}
+                onClick={handlePingActive}
+              >
+                <IconActivity size={16} />
+                {pinging ? t("checkingLabel") : t("pingLatency")}
+              </button>
+            </ActionTip>
           )}
         </div>
       </div>
@@ -482,14 +488,16 @@ export function ConnectPage({
                   )}
                 </select>
                 {activeProfile && (
-                  <button
-                    type="button"
-                    className="btn"
-                    title={t("checkQuotaTooltip")}
-                    onClick={handleLoadQuota}
-                  >
-                    <IconDevices size={16} />
-                  </button>
+                  <ActionTip tip={t("checkQuotaTooltip")} align="end">
+                    <button
+                      type="button"
+                      className="btn"
+                      aria-label={t("checkQuotaTooltip")}
+                      onClick={handleLoadQuota}
+                    >
+                      <IconDevices size={16} />
+                    </button>
+                  </ActionTip>
                 )}
               </div>
             </div>
@@ -514,25 +522,29 @@ export function ConnectPage({
                       <IconLock size={12} /> {t("profileOverrideBadge")}
                     </span>
                   )}
-                  <button
-                    type="button"
-                    className="btn btn-sm"
-                    disabled={isBusy}
-                    onClick={handleOpenPortsModal}
-                  >
-                    <IconEdit size={14} />
-                    {t("editPortsBtn")}
-                  </button>
-                  {needsHashes && (
+                  <ActionTip tip={t("editPortsTooltip")} align="end">
                     <button
                       type="button"
-                      className={`btn btn-sm ${missingHashes ? "btn-primary" : ""}`}
+                      className="btn btn-sm"
                       disabled={isBusy}
-                      onClick={handleOpenHashesModal}
+                      onClick={handleOpenPortsModal}
                     >
-                      <IconHash size={14} />
-                      {t("editHashesBtn")} ({profileHashesCount})
+                      <IconEdit size={14} />
+                      {t("editPortsBtn")}
                     </button>
+                  </ActionTip>
+                  {needsHashes && (
+                    <ActionTip tip={t("editHashesTooltip")} align="end">
+                      <button
+                        type="button"
+                        className={`btn btn-sm ${missingHashes ? "btn-primary" : ""}`}
+                        disabled={isBusy}
+                        onClick={handleOpenHashesModal}
+                      >
+                        <IconHash size={14} />
+                        {t("editHashesBtn")} ({profileHashesCount})
+                      </button>
+                    </ActionTip>
                   )}
                 </div>
               </div>
@@ -799,8 +811,8 @@ export function ConnectPage({
                 <fieldset className="radio-group" disabled={isBusy}>
                   <legend>{t("turnTransportLabel")}</legend>
                   {[
-                    { val: "udp", label: "UDP" },
                     { val: "tcp", label: "TCP" },
+                    { val: "udp", label: "UDP" },
                   ].map((tr) => (
                     <label key={tr.val} className="radio-chip">
                       <input
@@ -940,9 +952,11 @@ export function ConnectPage({
                 <span>{t("connectRuQuickToggle")}</span>
               </label>
               {onOpenBypass && (
-                <button type="button" className="btn btn-sm" onClick={onOpenBypass}>
-                  {t("connectConfigureRoutingBtn")}
-                </button>
+                <ActionTip tip={t("connectConfigureRoutingTooltip")} align="end" placement="top">
+                  <button type="button" className="btn btn-sm" onClick={onOpenBypass}>
+                    {t("connectConfigureRoutingBtn")}
+                  </button>
+                </ActionTip>
               )}
             </div>
           </div>
