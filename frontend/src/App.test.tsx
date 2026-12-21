@@ -9,6 +9,7 @@ import { DiagnosticsPage } from "./pages/DiagnosticsPage";
 import { BypassPage } from "./pages/BypassPage";
 import { LogsPage } from "./pages/LogsPage";
 import { ProfilesPage } from "./pages/ProfilesPage";
+import { ServersPage } from "./pages/ServersPage";
 import { SettingsPage } from "./pages/SettingsPage";
 import { api } from "./lib/api";
 
@@ -1400,5 +1401,68 @@ describe("App English default, explanations & settings validation", () => {
     await waitFor(() => {
       expect(saveFn).toHaveBeenCalledWith(expect.objectContaining({ connectTimeoutEnabled: false }));
     });
+  });
+
+  it("renders VPS IP/DNS guidance and shows deploy failure output on ServersPage", async () => {
+    const deploySpy = vi.spyOn(api.servers, "DeployServer").mockImplementation(
+      () =>
+        Object.assign(Promise.reject(new Error("Process exited with status 2 — [✗] Unsupported distro")), {
+          cancel: () => {},
+          cancelOn: () => {},
+        }) as unknown as ReturnType<typeof api.servers.DeployServer>,
+    );
+    const toastFn = vi.fn();
+
+    render(
+      <ServersPage
+        lang="en"
+        servers={[
+          {
+            id: "srv-1",
+            name: "Test VPS",
+            ip: "203.0.113.10",
+            sshPort: "22",
+            sshLogin: "root",
+            sshUseKey: false,
+            sshPassword: "pw",
+            sshPrivateKey: "",
+            sshKeyPassphrase: "",
+            knownHostKeyFp: "",
+            adminPassword: "",
+            adminApiToken: "",
+            adminCertPin: "",
+            adminPort: 56002,
+            adminId: "",
+            botToken: "",
+            manualPortsEnabled: false,
+            dtlsPort: 56000,
+            wgPort: 56001,
+            directPort: 56002,
+            rawPort: 56003,
+            dns1: "1.1.1.1",
+            dns2: "1.0.0.1",
+            workers: 4,
+            hashList: "",
+            lastDeployStatus: "error: Process exited with status 2 — Unsupported distro",
+            lastDeployAt: 1000,
+            updatedAt: 1000,
+          },
+        ]}
+        onRefresh={async () => {}}
+        onToast={toastFn}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: /Add VPS/i }));
+    expect(screen.getByText(/enter your server's public IPv4 address directly/i)).toBeInTheDocument();
+    expect(screen.getByText(/Comma-separated IPv4 resolvers/i)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /Cancel/i }));
+
+    fireEvent.click(screen.getByRole("button", { name: /^Deploy$/i }));
+    await waitFor(() => {
+      expect(deploySpy).toHaveBeenCalledWith("srv-1");
+      expect(toastFn).toHaveBeenCalledWith(expect.stringMatching(/Unsupported distro/));
+    });
+    deploySpy.mockRestore();
   });
 });

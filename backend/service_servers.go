@@ -369,6 +369,44 @@ func (s *ServersService) updateKnownHostKeyFP(serverID, fp string) {
 	s.mu.Unlock()
 }
 
+func (m ManagedServer) effectiveSudoPass() string {
+	if m.SSHPassword != "" {
+		return m.SSHPassword
+	}
+	return m.SSHKeyPassphrase
+}
+
+func formatSSHDialError(host string, err error) error {
+	if err == nil {
+		return nil
+	}
+	trimmed := strings.TrimSpace(host)
+	low := strings.ToLower(err.Error())
+	isDNSLookup := net.ParseIP(trimmed) == nil &&
+		(strings.Contains(low, "lookup ") || strings.Contains(low, "no such host") || strings.Contains(low, "i/o timeout"))
+	if isDNSLookup {
+		return errors.New(appTrf(
+			"SSH connection failed — DNS lookup failed for %q (%v). Verify the domain name exists or enter your VPS public IPv4 address directly.",
+			"Ошибка SSH: не удалось определить IP для домена %q (%v). Проверьте доменное имя или укажите публичный IPv4-адрес VPS напрямую.",
+			trimmed, err,
+		))
+	}
+	return err
+}
+
+func sanitizeDeployDNS(dns1, dns2 string) string {
+	combined := strings.NewReplacer(",", " ", ";", " ").Replace(dns1 + " " + dns2)
+	fields := strings.Fields(combined)
+	if len(fields) == 0 {
+		return "1.1.1.1,1.0.0.1"
+	}
+	return strings.Join(fields, ",")
+}
+
+func normalizeUnixLF(data []byte) []byte {
+	return bytes.ReplaceAll(data, []byte("\r\n"), []byte("\n"))
+}
+
 func (s *ServersService) dialSSH(srv ManagedServer) (*ssh.Client, error) {
 	port := strings.TrimSpace(srv.SSHPort)
 	if port == "" {
@@ -429,15 +467,26 @@ func (s *ServersService) dialSSH(srv ManagedServer) (*ssh.Client, error) {
 		HostKeyCallback: hostKeyCallback,
 		Timeout:         15 * time.Second,
 	}
-	return ssh.Dial("tcp", net.JoinHostPort(srv.IP, port), cfg)
+	client, err := ssh.Dial("tcp", net.JoinHostPort(srv.IP, port), cfg)
+	if err != nil {
+		return nil, formatSSHDialError(srv.IP, err)
+	}
+	return client, nil
 }
 
 func sshRootCommand(login, script string) string {
 	quoted := shellQuote(script)
-	if strings.TrimSpace(login) == "" || strings.TrimSpace(login) == "root" {
+	if trimmed := strings.TrimSpace(login); trimmed == "" || trimmed == "root" {
 		return "bash -c " + quoted
 	}
 	return "sudo -S -p '' bash -c " + quoted
+}
+
+func sshRootScriptFileCommand(login, remoteScriptPath string) string {
+	if trimmed := strings.TrimSpace(login); trimmed == "" || trimmed == "root" {
+		return "bash " + remoteScriptPath
+	}
+	return "sudo -S -p '' bash " + remoteScriptPath
 }
 
 func shellQuote(s string) string {
@@ -445,6 +494,14 @@ func shellQuote(s string) string {
 }
 
 func sshRunCapture(ctx context.Context, client *ssh.Client, login, sudoPass, cmd string, onLine func(string)) (string, error) {
+	return sshRunCaptureRaw(ctx, client, login, sudoPass, sshRootCommand(login, cmd), onLine)
+}
+
+func sshRunScriptFile(ctx context.Context, client *ssh.Client, login, sudoPass, remoteScriptPath string, onLine func(string)) (string, error) {
+	return sshRunCaptureRaw(ctx, client, login, sudoPass, sshRootScriptFileCommand(login, remoteScriptPath), onLine)
+}
+
+func sshRunCaptureRaw(ctx context.Context, client *ssh.Client, login, sudoPass, fullCmd string, onLine func(string)) (string, error) {
 	sess, err := client.NewSession()
 	if err != nil {
 		return "", err
@@ -458,11 +515,11 @@ func sshRunCapture(ctx context.Context, client *ssh.Client, login, sudoPass, cmd
 	sess.Stdout = pw
 	sess.Stderr = pw
 
-	if login != "root" && login != "" && sudoPass != "" {
+	trimmedLogin := strings.TrimSpace(login)
+	if trimmedLogin != "root" && trimmedLogin != "" && sudoPass != "" {
 		sess.Stdin = strings.NewReader(sudoPass + "\n")
 	}
 
-	fullCmd := sshRootCommand(login, cmd)
 	if err := sess.Start(fullCmd); err != nil {
 		_ = pw.Close()
 		return "", err
@@ -504,25 +561,134 @@ func sshRunCapture(ctx context.Context, client *ssh.Client, login, sudoPass, cmd
 	}
 }
 
-func sftpUploadBytes(client *ssh.Client, remotePath string, data []byte, mode os.FileMode) error {
+type deployStageFile struct {
+	name string
+	data []byte
+	mode os.FileMode
+}
+
+func sftpUploadStage(client *ssh.Client, stageDir string, files []deployStageFile) error {
 	sc, err := sftp.NewClient(client)
 	if err != nil {
 		return err
 	}
 	defer sc.Close()
 
-	f, err := sc.Create(remotePath)
-	if err != nil {
-		return err
+	if err := sc.MkdirAll(stageDir); err != nil {
+		return fmt.Errorf("create staging dir %s: %w", stageDir, err)
 	}
-	if _, err := io.Copy(f, bytes.NewReader(data)); err != nil {
-		_ = f.Close()
-		return err
+	_ = sc.Chmod(stageDir, 0o700)
+
+	for _, item := range files {
+		remotePath := stageDir + "/" + item.name
+		f, err := sc.Create(remotePath)
+		if err != nil {
+			return fmt.Errorf("%s: %w", item.name, err)
+		}
+		if _, err := io.Copy(f, bytes.NewReader(item.data)); err != nil {
+			_ = f.Close()
+			return fmt.Errorf("%s: %w", item.name, err)
+		}
+		if err := f.Close(); err != nil {
+			return fmt.Errorf("%s: %w", item.name, err)
+		}
+		if err := sc.Chmod(remotePath, item.mode); err != nil {
+			return fmt.Errorf("chmod %s: %w", item.name, err)
+		}
 	}
-	if err := f.Close(); err != nil {
-		return err
+	return nil
+}
+
+func buildDeployRunnerScript(stageDir, action string, hasBinary bool, envVars [][2]string) []byte {
+	var b strings.Builder
+	b.WriteString("#!/usr/bin/env bash\n")
+	b.WriteString("STAGE=" + shellQuote(stageDir) + "\n")
+	b.WriteString("trap 'rm -rf \"$STAGE\"' EXIT\n")
+	b.WriteString("export PATH=\"/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:$PATH\"\n")
+	if hasBinary {
+		b.WriteString("rm -f /tmp/deploy.sh /tmp/wdtt-server /tmp/wdtt-admin.token /tmp/wdtt-main.password /tmp/wdtt-bot.token 2>/dev/null || true\n")
+		b.WriteString("mv -f \"$STAGE/deploy.sh\" /tmp/deploy.sh || exit 1\n")
+		b.WriteString("mv -f \"$STAGE/wdtt-server\" /tmp/wdtt-server || exit 1\n")
+		b.WriteString("mv -f \"$STAGE/wdtt-admin.token\" /tmp/wdtt-admin.token || exit 1\n")
+		b.WriteString("mv -f \"$STAGE/wdtt-main.password\" /tmp/wdtt-main.password || exit 1\n")
+		b.WriteString("mv -f \"$STAGE/wdtt-bot.token\" /tmp/wdtt-bot.token || exit 1\n")
+		b.WriteString("chmod 700 /tmp/deploy.sh || exit 1\n")
+		b.WriteString("chmod 755 /tmp/wdtt-server || exit 1\n")
+		b.WriteString("chmod 600 /tmp/wdtt-admin.token /tmp/wdtt-main.password /tmp/wdtt-bot.token || exit 1\n")
+	} else {
+		b.WriteString("rm -f /tmp/deploy.sh 2>/dev/null || true\n")
+		b.WriteString("mv -f \"$STAGE/deploy.sh\" /tmp/deploy.sh || exit 1\n")
+		b.WriteString("chmod 700 /tmp/deploy.sh || exit 1\n")
 	}
-	return sc.Chmod(remotePath, mode)
+	for _, kv := range envVars {
+		if kv[0] == "" {
+			continue
+		}
+		b.WriteString("export " + kv[0] + "=" + shellQuote(kv[1]) + "\n")
+	}
+	if action == "" {
+		b.WriteString("bash /tmp/deploy.sh\n")
+	} else {
+		b.WriteString("bash /tmp/deploy.sh " + shellQuote(action) + "\n")
+	}
+	return normalizeUnixLF([]byte(b.String()))
+}
+
+func deployOutputTail(output string, maxLines int) string {
+	lines := strings.Split(output, "\n")
+	var filtered []string
+	for _, raw := range lines {
+		line := strings.TrimSpace(raw)
+		if line == "" || strings.HasPrefix(line, "WDTT_PROGRESS|") || strings.HasPrefix(line, "WDTT_ADMIN_PIN|") {
+			continue
+		}
+		filtered = append(filtered, line)
+	}
+	if len(filtered) == 0 {
+		return ""
+	}
+	if len(filtered) > maxLines {
+		filtered = filtered[len(filtered)-maxLines:]
+	}
+	return strings.Join(filtered, " | ")
+}
+
+func summarizeDeployFailure(output string, execErr error) string {
+	low := strings.ToLower(output)
+	tail := deployOutputTail(output, 3)
+
+	switch {
+	case strings.Contains(low, "operation not permitted"):
+		return appTr(
+			"VPS cannot create TUN interface (enable TUN/TAP in your VPS control panel)",
+			"VPS не может создать TUN-интерфейс (включите TUN/TAP в панели управления VPS)",
+		)
+	case strings.Contains(low, "sudo:") || strings.Contains(low, "incorrect password attempts") || strings.Contains(low, "a password is required"):
+		if tail != "" {
+			return appTrf("sudo authentication failed on VPS: %s", "Ошибка прав sudo на VPS: %s", tail)
+		}
+		return appTr("sudo authentication failed on VPS (check SSH/sudo password or root login)", "Ошибка прав sudo на VPS (проверьте пароль или используйте root)")
+	case strings.Contains(low, "unsupported distribution") || strings.Contains(low, "неподдерживаемый дистрибутив") || strings.Contains(low, "os-release not found"):
+		if tail != "" {
+			return tail
+		}
+	case strings.Contains(low, "bash: command not found") || strings.Contains(low, "bash: not found"):
+		return appTr(
+			"bash is missing on the target VPS (install bash or use Debian/Ubuntu/CentOS/AlmaLinux/Fedora/Arch)",
+			"На целевом VPS не установлен bash (установите bash или используйте Debian/Ubuntu/CentOS/AlmaLinux/Fedora/Arch)",
+		)
+	}
+
+	if execErr != nil {
+		if tail != "" {
+			return fmt.Sprintf("%s — %s", execErr.Error(), tail)
+		}
+		return appTrf("%s (no console output received; check SSH user permissions/shell and /var/log/wdtt-install.log on the VPS)", "%s (сервер не вернул вывод; проверьте права/shell SSH-пользователя и /var/log/wdtt-install.log на VPS)", execErr.Error())
+	}
+	if tail != "" {
+		return tail
+	}
+	return appTr("WDTT service did not confirm active status", "Сервис WDTT не подтвердил запуск (WDTT_DEPLOY_OK не получен)")
 }
 
 var (
@@ -545,6 +711,7 @@ func (s *ServersService) emitDeployLog(serverID, line string) {
 		"serverId": serverID,
 		"line":     line,
 	})
+	AppLog("INFO", appTrf("[SERVERS] [DEPLOY:%s] %s", "[SERVERS] [ДЕПЛОЙ:%s] %s", serverID, line))
 }
 
 // CancelDeploy aborts any active SSH deployment/uninstallation.
@@ -668,15 +835,18 @@ func (s *ServersService) deploySingleInternal(ctx context.Context, srv ManagedSe
 		s.deployMu.Unlock()
 	}()
 
+	sudoPass := srv.effectiveSudoPass()
 	s.emitDeployProgress(srv.ID, 0.04, appTr("Detecting VPS CPU architecture...", "Определение архитектуры VPS..."), "running", "")
-	archOut, err := sshRunCapture(ctx, client, srv.SSHLogin, srv.SSHPassword, "uname -m", nil)
+	archOut, err := sshRunCapture(ctx, client, srv.SSHLogin, sudoPass, "uname -m", nil)
 	if err != nil && strings.TrimSpace(archOut) == "" {
 		err = fmt.Errorf("detect VPS arch: %w", err)
+		AppLog("ERROR", appTrf("[SERVERS] Architecture detection failed on %q (%s): %v", "[SERVERS] Не удалось определить архитектуру на %q (%s): %v", srv.Name, srv.IP, err))
 		s.emitDeployProgress(srv.ID, 0, appTr("Failed to detect architecture", "Ошибка определения архитектуры"), "error", err.Error())
 		return err
 	}
 	archName, serverBin, err := deployassets.ServerBinaryForArch(strings.TrimSpace(archOut))
 	if err != nil {
+		AppLog("ERROR", appTrf("[SERVERS] Unsupported VPS architecture on %q (%s): %v", "[SERVERS] Неподдерживаемая архитектура VPS %q (%s): %v", srv.Name, srv.IP, err))
 		s.emitDeployProgress(srv.ID, 0, appTr("Unsupported VPS architecture", "Неподдерживаемая архитектура VPS"), "error", err.Error())
 		return err
 	}
@@ -692,26 +862,8 @@ func (s *ServersService) deploySingleInternal(ctx context.Context, srv ManagedSe
 	}
 
 	scriptName := "deploy_" + deployLang + ".sh"
-	scriptBytes := deployassets.DeployScriptForLanguage(deployLang)
+	scriptBytes := normalizeUnixLF(deployassets.DeployScriptForLanguage(deployLang))
 	AppLog("INFO", appTrf("[SERVERS] Selected %s deployment script (lang=%s) for %q (%s)", "[SERVERS] Выбран скрипт деплоя %s (lang=%s) для %q (%s)", scriptName, deployLang, srv.Name, srv.IP))
-	s.emitDeployProgress(srv.ID, 0.06, appTrf("Uploading wdtt-server and %s...", "Загрузка wdtt-server и %s...", scriptName), "running", "")
-	if err := sftpUploadBytes(client, "/tmp/deploy.sh", scriptBytes, 0o700); err != nil {
-		s.emitDeployProgress(srv.ID, 0, appTr("SFTP upload error (deploy.sh)", "Ошибка SFTP (deploy.sh)"), "error", err.Error())
-		return err
-	}
-	if err := sftpUploadBytes(client, "/tmp/wdtt-server", serverBin, 0o755); err != nil {
-		s.emitDeployProgress(srv.ID, 0, appTr("SFTP upload error (wdtt-server)", "Ошибка SFTP (wdtt-server)"), "error", err.Error())
-		return err
-	}
-	if err := sftpUploadBytes(client, "/tmp/wdtt-admin.token", []byte(adminToken), 0o600); err != nil {
-		return err
-	}
-	if err := sftpUploadBytes(client, "/tmp/wdtt-main.password", []byte(mainPass), 0o600); err != nil {
-		return err
-	}
-	if err := sftpUploadBytes(client, "/tmp/wdtt-bot.token", []byte(strings.TrimSpace(srv.BotToken)), 0o600); err != nil {
-		return err
-	}
 
 	dtlsPort := srv.DTLSPort
 	if dtlsPort <= 0 {
@@ -742,35 +894,45 @@ func (s *ServersService) deploySingleInternal(ctx context.Context, srv ManagedSe
 	if sshPortNum <= 0 {
 		sshPortNum = 22
 	}
-	dnsServers := srv.DNS1
-	if strings.TrimSpace(dnsServers) == "" {
-		dnsServers = "1.1.1.1"
-	}
-	if strings.TrimSpace(srv.DNS2) != "" {
-		dnsServers += "," + strings.TrimSpace(srv.DNS2)
-	}
+	dnsServers := sanitizeDeployDNS(srv.DNS1, srv.DNS2)
 
-	var envParts []string
-	envParts = append(envParts,
-		"WDTT_ADMIN_ID="+shellQuote(strings.TrimSpace(srv.AdminID)),
-		"WDTT_DNS_SERVERS="+shellQuote(dnsServers),
-		fmt.Sprintf("WDTT_DTLS_PORT=%d", dtlsPort),
-		fmt.Sprintf("WDTT_WG_PORT=%d", wgPort),
-		fmt.Sprintf("WDTT_ADMIN_PORT=%d", adminPort),
-		fmt.Sprintf("WDTT_SSH_PORT=%d", sshPortNum),
-	)
+	envVars := [][2]string{
+		{"WDTT_DNS_SERVERS", dnsServers},
+		{"WDTT_DTLS_PORT", strconv.Itoa(dtlsPort)},
+		{"WDTT_WG_PORT", strconv.Itoa(wgPort)},
+		{"WDTT_ADMIN_PORT", strconv.Itoa(adminPort)},
+		{"WDTT_SSH_PORT", strconv.Itoa(sshPortNum)},
+	}
+	if adminID := strings.TrimSpace(srv.AdminID); adminID != "" {
+		envVars = append(envVars, [2]string{"WDTT_ADMIN_ID", adminID})
+	}
 	if directPort > 0 {
-		envParts = append(envParts, fmt.Sprintf("WDTT_DIRECT_PORT=%d", directPort))
+		envVars = append(envVars, [2]string{"WDTT_DIRECT_PORT", strconv.Itoa(directPort)})
 	}
 	if rawPort > 0 {
-		envParts = append(envParts, fmt.Sprintf("WDTT_RAW_PORT=%d", rawPort))
+		envVars = append(envVars, [2]string{"WDTT_RAW_PORT", strconv.Itoa(rawPort)})
 	}
 
-	runCmd := "chmod 600 /tmp/wdtt-admin.token /tmp/wdtt-main.password /tmp/wdtt-bot.token && env " +
-		strings.Join(envParts, " ") + " bash /tmp/deploy.sh"
+	stageDir := "/tmp/wdtt-stage-" + generateRandomToken(6)
+	runnerBytes := buildDeployRunnerScript(stageDir, "", true, envVars)
+
+	s.emitDeployProgress(srv.ID, 0.06, appTrf("Uploading wdtt-server and %s...", "Загрузка wdtt-server и %s...", scriptName), "running", "")
+	err = sftpUploadStage(client, stageDir, []deployStageFile{
+		{name: "deploy.sh", data: scriptBytes, mode: 0o700},
+		{name: "wdtt-server", data: serverBin, mode: 0o755},
+		{name: "wdtt-admin.token", data: []byte(adminToken), mode: 0o600},
+		{name: "wdtt-main.password", data: []byte(mainPass), mode: 0o600},
+		{name: "wdtt-bot.token", data: []byte(strings.TrimSpace(srv.BotToken)), mode: 0o600},
+		{name: "run.sh", data: runnerBytes, mode: 0o700},
+	})
+	if err != nil {
+		AppLog("ERROR", appTrf("[SERVERS] SFTP staging upload failed on %q (%s): %v", "[SERVERS] Ошибка SFTP загрузки на %q (%s): %v", srv.Name, srv.IP, err))
+		s.emitDeployProgress(srv.ID, 0, appTr("SFTP upload error", "Ошибка SFTP"), "error", err.Error())
+		return err
+	}
 
 	s.emitDeployProgress(srv.ID, 0.10, appTrf("Executing %s...", "Выполнение %s...", scriptName), "running", "")
-	output, execErr := sshRunCapture(ctx, client, srv.SSHLogin, srv.SSHPassword, runCmd, func(line string) {
+	output, execErr := sshRunScriptFile(ctx, client, srv.SSHLogin, sudoPass, stageDir+"/run.sh", func(line string) {
 		if m := progressLineRe.FindStringSubmatch(line); len(m) == 3 {
 			if val, err := strconv.ParseFloat(m[1], 64); err == nil {
 				s.emitDeployProgress(srv.ID, val, m[2], "running", "")
@@ -792,14 +954,11 @@ func (s *ServersService) deploySingleInternal(ctx context.Context, srv ManagedSe
 	}
 
 	if !strings.Contains(output, "WDTT_DEPLOY_OK") || certPin == "" {
-		msg := "WDTT service did not confirm active status"
-		if execErr != nil {
-			msg = execErr.Error()
-		} else if strings.Contains(output, "operation not permitted") {
-			msg = "VPS cannot create TUN interface (enable TUN/TAP in VPS control panel)"
-		} else if certPin == "" {
-			msg = "Admin TLS pin was not emitted by installer"
+		msg := summarizeDeployFailure(output, execErr)
+		if execErr == nil && !strings.Contains(strings.ToLower(output), "operation not permitted") && certPin == "" && strings.Contains(output, "WDTT_DEPLOY_OK") {
+			msg = appTr("Admin TLS pin was not emitted by installer", "Установщик не вернул TLS-пин админ-панели")
 		}
+		AppLog("ERROR", appTrf("[SERVERS] Deploy failed on %q (%s): %s", "[SERVERS] Деплой завершился с ошибкой на %q (%s): %s", srv.Name, srv.IP, msg))
 		srv.LastDeployStatus = "error: " + msg
 		srv.LastDeployAt = time.Now().Unix()
 		_, _ = s.SaveServer(srv)
@@ -856,10 +1015,22 @@ func (s *ServersService) UninstallServer(serverID string) error {
 	}
 
 	s.emitDeployProgress(srv.ID, 0.25, appTr("Running uninstall via deploy script...", "Запуск uninstall через deploy.sh..."), "running", "")
-	_ = sftpUploadBytes(client, "/tmp/deploy.sh", deployassets.DeployScriptForLanguage(deployLang), 0o700)
-	cmd := fmt.Sprintf("env WDTT_DTLS_PORT=%d WDTT_WG_PORT=%d WDTT_ADMIN_PORT=%d WDTT_SSH_PORT=%d bash /tmp/deploy.sh uninstall || true",
-		dtlsPort, wgPort, srv.AdminPort, sshPort)
-	_, err = sshRunCapture(ctx, client, srv.SSHLogin, srv.SSHPassword, cmd, func(line string) {
+	uninstallStage := "/tmp/wdtt-stage-" + generateRandomToken(6)
+	uninstallScript := normalizeUnixLF(deployassets.DeployScriptForLanguage(deployLang))
+	uninstallRunner := buildDeployRunnerScript(uninstallStage, "uninstall", false, [][2]string{
+		{"WDTT_DTLS_PORT", strconv.Itoa(dtlsPort)},
+		{"WDTT_WG_PORT", strconv.Itoa(wgPort)},
+		{"WDTT_ADMIN_PORT", strconv.Itoa(srv.AdminPort)},
+		{"WDTT_SSH_PORT", strconv.Itoa(sshPort)},
+	})
+	if err := sftpUploadStage(client, uninstallStage, []deployStageFile{
+		{name: "deploy.sh", data: uninstallScript, mode: 0o700},
+		{name: "run.sh", data: uninstallRunner, mode: 0o700},
+	}); err != nil {
+		s.emitDeployProgress(srv.ID, 0, appTr("SFTP upload error", "Ошибка SFTP"), "error", err.Error())
+		return err
+	}
+	_, err = sshRunScriptFile(ctx, client, srv.SSHLogin, srv.effectiveSudoPass(), uninstallStage+"/run.sh", func(line string) {
 		s.emitDeployLog(srv.ID, line)
 	})
 	if err != nil {
@@ -903,7 +1074,7 @@ if [ -s /etc/wdtt/admin.token ]; then
 fi
 echo "PORTS:$(ss -tulnp 2>/dev/null | grep wdtt-server | awk '{print $1":"$5}' | paste -sd ',' -)"
 `
-	out, err := sshRunCapture(ctx, client, srv.SSHLogin, srv.SSHPassword, script, nil)
+	out, err := sshRunCapture(ctx, client, srv.SSHLogin, srv.effectiveSudoPass(), script, nil)
 	if err != nil && out == "" {
 		return ServerSSHStatus{Reachable: false, Error: err.Error()}, err
 	}

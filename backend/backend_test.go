@@ -1408,3 +1408,76 @@ func (a *atomicInt32) Store(v int32) {
 	defer a.mu.Unlock()
 	a.val = v
 }
+
+func TestSSHDeploySanitizationRunnerScriptAndErrorSummary(t *testing.T) {
+	if got := sanitizeDeployDNS("1.1.1.1, 8.8.8.8", "9.9.9.9"); got != "1.1.1.1,8.8.8.8,9.9.9.9" {
+		t.Fatalf("unexpected sanitized DNS: %q", got)
+	}
+	if got := sanitizeDeployDNS("", " "); got != "1.1.1.1,1.0.0.1" {
+		t.Fatalf("expected default DNS fallback, got %q", got)
+	}
+	if got := string(normalizeUnixLF([]byte("a\r\nb\r\n"))); got != "a\nb\n" {
+		t.Fatalf("expected CRLF stripped to LF, got %q", got)
+	}
+
+	if got := sshRootScriptFileCommand("root", "/tmp/wdtt-stage-abc/run.sh"); got != "bash /tmp/wdtt-stage-abc/run.sh" {
+		t.Fatalf("root script cmd should have zero nested quotes, got %q", got)
+	}
+	if got := sshRootScriptFileCommand(" ubuntu ", "/tmp/wdtt-stage-abc/run.sh"); got != "sudo -S -p '' bash /tmp/wdtt-stage-abc/run.sh" {
+		t.Fatalf("non-root script cmd mismatch: %q", got)
+	}
+
+	mKey := ManagedServer{SSHUseKey: true, SSHKeyPassphrase: "sudo-secret"}
+	if mKey.effectiveSudoPass() != "sudo-secret" {
+		t.Fatalf("expected key passphrase fallback for sudo, got %q", mKey.effectiveSudoPass())
+	}
+
+	runner := string(buildDeployRunnerScript("/tmp/wdtt-stage-test", "", true, [][2]string{
+		{"WDTT_DNS_SERVERS", "1.1.1.1,8.8.8.8"},
+		{"WDTT_DTLS_PORT", "56000"},
+	}))
+	if strings.Contains(runner, "\r") {
+		t.Fatal("runner script must not contain CR bytes")
+	}
+	for _, want := range []string{
+		`#!/usr/bin/env bash`,
+		`export PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:$PATH"`,
+		`mv -f "$STAGE/deploy.sh" /tmp/deploy.sh`,
+		`export WDTT_DNS_SERVERS='1.1.1.1,8.8.8.8'`,
+		`bash /tmp/deploy.sh`,
+	} {
+		if !strings.Contains(runner, want) {
+			t.Fatalf("runner script missing %q:\n%s", want, runner)
+		}
+	}
+
+	core.SetLogLanguage("en")
+	dnsErr := formatSSHDialError("ex3.alexhost31.ru", fmt.Errorf("dial tcp: lookup ex3.alexhost31.ru: i/o timeout"))
+	if !strings.Contains(dnsErr.Error(), "DNS lookup failed") || !strings.Contains(dnsErr.Error(), "IPv4") {
+		t.Fatalf("expected friendly DNS dial hint for hostname, got %q", dnsErr.Error())
+	}
+	ipErr := formatSSHDialError("203.0.113.10", fmt.Errorf("dial tcp 203.0.113.10:22: connectex: timeout"))
+	if !strings.Contains(ipErr.Error(), "connectex") {
+		t.Fatalf("expected raw IP dial error preserved, got %q", ipErr.Error())
+	}
+
+	tunErrMsg := summarizeDeployFailure("iptables ok\noperation not permitted", nil)
+	if !strings.Contains(tunErrMsg, "TUN/TAP") {
+		t.Fatalf("expected TUN/TAP diagnostic hint, got %q", tunErrMsg)
+	}
+	status2Msg := summarizeDeployFailure("[►] Checking...\n[✗] Unsupported distribution: alpine", fmt.Errorf("Process exited with status 2"))
+	if !strings.Contains(status2Msg, "Unsupported distribution: alpine") {
+		t.Fatalf("expected error detail preserved alongside exit status, got %q", status2Msg)
+	}
+
+	var logged []string
+	SetAppLogSink(func(level, msg string) {
+		logged = append(logged, level+":"+msg)
+	})
+	defer SetAppLogSink(nil)
+	srvSvc := NewServersService(nil, nil)
+	srvSvc.emitDeployLog("srv-1", "OS: Ubuntu 24.04")
+	if len(logged) != 1 || !strings.Contains(logged[0], "[SERVERS] [DEPLOY:srv-1] OS: Ubuntu 24.04") {
+		t.Fatalf("expected deploy line mirrored into AppLog, got %v", logged)
+	}
+}

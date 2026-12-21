@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import {
   IconCheck,
   IconCloudUpload,
+  IconCopy,
   IconEdit,
   IconEye,
   IconEyeOff,
@@ -152,7 +153,13 @@ export function ServersPage({ lang, servers, onRefresh, onToast }: ServersPagePr
       await api.servers.DeployServer(srv.id);
       onToast(`${t("deployOneDone")}: ${srv.name}`);
     } catch (err) {
-      onToast(err instanceof Error ? err.message : String(err));
+      const msg = err instanceof Error ? err.message : String(err);
+      setDeployState((prev) =>
+        prev && prev.serverId === srv.id && prev.status === "running"
+          ? { ...prev, progress: 0, status: "error", step: "Error", error: msg }
+          : prev,
+      );
+      onToast(msg);
     }
   };
 
@@ -290,6 +297,22 @@ export function ServersPage({ lang, servers, onRefresh, onToast }: ServersPagePr
               >
                 {deployState.step}
               </span>
+              {deployLogs.length > 0 && (
+                <button
+                  type="button"
+                  className="btn"
+                  onClick={async () => {
+                    try {
+                      await navigator.clipboard.writeText(deployLogs.join("\n"));
+                      onToast(t("copyLogsDone"));
+                    } catch {
+                      onToast(deployLogs.join("\n"));
+                    }
+                  }}
+                >
+                  <IconCopy size={15} /> {t("copyBtn")}
+                </button>
+              )}
               {deployState.status === "running" && (
                 <button
                   type="button"
@@ -479,6 +502,7 @@ export function ServersPage({ lang, servers, onRefresh, onToast }: ServersPagePr
                 value={draft.ip}
                 onChange={(e) => setDraft({ ...draft, ip: e.target.value })}
               />
+              <span className="field-hint">{t("vpsIpHint")}</span>
             </div>
           </div>
 
@@ -672,6 +696,7 @@ export function ServersPage({ lang, servers, onRefresh, onToast }: ServersPagePr
                 value={draft.dns1}
                 onChange={(e) => setDraft({ ...draft, dns1: e.target.value })}
               />
+              <span className="field-hint">{t("vpsDnsHint")}</span>
             </div>
           </div>
 
