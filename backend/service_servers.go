@@ -940,7 +940,7 @@ func summarizeDeployFailure(output string, execErr error) string {
 
 	if execErr != nil {
 		if tail != "" {
-			return fmt.Sprintf("%s — %s", execErr.Error(), tail)
+			return fmt.Sprintf("%s: %s", execErr.Error(), tail)
 		}
 		return appTrf("%s (no console output received; check SSH user permissions/shell and /var/log/wdtt-install.log on the VPS)", "%s (сервер не вернул вывод; проверьте права/shell SSH-пользователя и /var/log/wdtt-install.log на VPS)", execErr.Error())
 	}

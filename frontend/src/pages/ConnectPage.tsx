@@ -36,6 +36,7 @@ import { Lang, useT } from "../lib/i18n";
 import { ActionTip } from "../components/ActionTip";
 import { ModalDialog } from "../components/ModalDialog";
 import { PowerOrb } from "../components/PowerOrb";
+import { ServerCheckModal } from "../components/ServerCheckModal";
 import { ServerFlag } from "../components/ServerFlag";
 
 interface ConnectPageProps {
@@ -81,7 +82,7 @@ export function ConnectPage({
 }: ConnectPageProps) {
   const t = useT(lang);
   const [nowSec, setNowSec] = useState(() => Math.floor(Date.now() / 1000));
-  const [pinging, setPinging] = useState(false);
+  const [checkModalOpen, setCheckModalOpen] = useState(false);
   const [refreshingSubs, setRefreshingSubs] = useState(false);
   const [busyToggle, setBusyToggle] = useState(false);
   const [frozenProfiles, setFrozenProfiles] = useState<Profile[] | null>(null);
@@ -94,6 +95,8 @@ export function ConnectPage({
   const [hashesOpen, setHashesOpen] = useState(false);
   const [hashesText, setHashesText] = useState("");
   const [savingHashes, setSavingHashes] = useState(false);
+  const [generatingHash, setGeneratingHash] = useState(false);
+  const [verifyingVk, setVerifyingVk] = useState(false);
 
   const [portsOpen, setPortsOpen] = useState(false);
   const [dtlsPortDraft, setDtlsPortDraft] = useState(56000);
@@ -228,21 +231,9 @@ export function ConnectPage({
     }
   };
 
-  const handlePingActive = async () => {
-    if (!activeProfile || pinging) return;
-    setPinging(true);
-    try {
-      const res = await api.diagnostics.PingProfile(activeProfile.id);
-      if (res.latencyMs >= 0) {
-        onToast(`${activeProfile.name}: ${res.latencyMs} ms`);
-      } else {
-        onToast(res.error || t("pingFailed"));
-      }
-    } catch (err) {
-      onToast(err instanceof Error ? err.message : String(err));
-    } finally {
-      setPinging(false);
-    }
+  const handlePingActive = () => {
+    if (!activeProfile || isBusy) return;
+    setCheckModalOpen(true);
   };
 
   const handleLoadQuota = async () => {
@@ -279,6 +270,47 @@ export function ConnectPage({
     if (!activeProfile) return;
     setHashesText((activeProfile.hashes ?? []).join("\n"));
     setHashesOpen(true);
+  };
+
+  const handleVerifyVKSession = async () => {
+    if (verifyingVk) return;
+    setVerifyingVk(true);
+    try {
+      const state = await api.auth.VerifyVKSession();
+      if (state?.loggedIn) {
+        const who = state.accountName || (state.accountId ? `ID ${state.accountId}` : t("vkSignedIn"));
+        onToast(`${t("vkVerifyOkToast")} ${who}`);
+      } else {
+        onToast(t("vkVerifyFailToast"));
+      }
+    } catch {
+      onToast(t("vkVerifyFailToast"));
+    } finally {
+      setVerifyingVk(false);
+    }
+  };
+
+  const handleGenerateVKHash = async () => {
+    if (generatingHash) return;
+    setGeneratingHash(true);
+    try {
+      const fresh = await api.auth.GenerateVKCallHash();
+      if (fresh) {
+        setHashesText((prev) => {
+          const existing = prev
+            .split(/[\r\n,;\s]+/)
+            .map((s) => s.trim())
+            .filter(Boolean);
+          if (existing.includes(fresh)) return prev;
+          return [...existing, fresh].join("\n");
+        });
+        onToast(t("vkHashGeneratedToast"));
+      }
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : String(err));
+    } finally {
+      setGeneratingHash(false);
+    }
   };
 
   const handleSaveHashes = async (e: React.FormEvent) => {
@@ -384,11 +416,11 @@ export function ConnectPage({
               <button
                 type="button"
                 className="btn"
-                disabled={pinging || isBusy}
+                disabled={isBusy}
                 onClick={handlePingActive}
               >
                 <IconActivity size={16} />
-                {pinging ? t("checkingLabel") : t("pingLatency")}
+                {t("pingLatency")}
               </button>
             </ActionTip>
           )}
@@ -710,9 +742,12 @@ export function ConnectPage({
                       name="quick-vkauth"
                       value={a.val}
                       checked={settings.vkAuthMode === a.val}
-                      onChange={() =>
-                        onUpdateSettings({ ...settings, vkAuthMode: a.val })
-                      }
+                      onChange={() => {
+                        void onUpdateSettings({ ...settings, vkAuthMode: a.val });
+                        if (a.val === "account" && !vkAuth.loggedIn) {
+                          void api.auth.VerifyVKSession().catch(() => {});
+                        }
+                      }}
                     />
                     {a.label}
                   </label>
@@ -749,7 +784,11 @@ export function ConnectPage({
                   >
                     <div className="row-actions">
                       <span className={`badge ${vkAuth.loggedIn ? "ok" : "warn"}`}>
-                        {vkAuth.loggedIn ? t("vkSignedIn") : t("vkNotSignedIn")}
+                        {vkAuth.loggedIn
+                          ? vkAuth.accountName
+                            ? `${t("vkSignedIn")}: ${vkAuth.accountName}`
+                            : t("vkSignedIn")
+                          : t("vkNotSignedIn")}
                       </span>
                       <span className="field-hint">
                         {vkAuth.loggedIn && vkAuth.lastLoginAt > 0
@@ -765,7 +804,16 @@ export function ConnectPage({
                         className={`btn btn-sm ${vkAuth.loggedIn ? "" : "btn-primary"}`}
                         onClick={() => api.auth.OpenVKLogin()}
                       >
-                        <IconLogin size={14} /> {t("vkSignIn")}
+                        <IconLogin size={14} /> {vkAuth.loggedIn ? t("vkSignInSwitch") : t("vkSignIn")}
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn-sm"
+                        disabled={verifyingVk}
+                        onClick={handleVerifyVKSession}
+                      >
+                        <IconRefresh size={14} className={verifyingVk ? "spin" : undefined} />
+                        {verifyingVk ? t("vkVerifyingBtn") : t("vkVerifyBtn")}
                       </button>
                       {vkAuth.loggedIn && (
                         <button
@@ -1026,21 +1074,38 @@ export function ConnectPage({
             />
             <span className="field-hint">{t("editHashesHint")}</span>
           </div>
-          <div className="row-actions" style={{ justifyContent: "flex-end" }}>
-            <button
-              type="button"
-              className="btn"
-              onClick={() => setHashesOpen(false)}
-            >
-              {t("cancelBtn")}
-            </button>
-            <button
-              type="submit"
-              className="btn btn-primary"
-              disabled={savingHashes}
-            >
-              <IconCheck size={15} /> {savingHashes ? t("savingLabel") : t("saveBtn")}
-            </button>
+          <div className="row-actions" style={{ justifyContent: "space-between", alignItems: "center" }}>
+            <div>
+              {vkAuth.loggedIn && (
+                <ActionTip tip={t("vkGenerateHashTooltip")} align="start">
+                  <button
+                    type="button"
+                    className="btn"
+                    disabled={generatingHash}
+                    onClick={handleGenerateVKHash}
+                  >
+                    <IconHash size={15} />
+                    {generatingHash ? t("vkGeneratingHashBtn") : t("vkGenerateHashBtn")}
+                  </button>
+                </ActionTip>
+              )}
+            </div>
+            <div className="row-actions">
+              <button
+                type="button"
+                className="btn"
+                onClick={() => setHashesOpen(false)}
+              >
+                {t("cancelBtn")}
+              </button>
+              <button
+                type="submit"
+                className="btn btn-primary"
+                disabled={savingHashes}
+              >
+                <IconCheck size={15} /> {savingHashes ? t("savingLabel") : t("saveBtn")}
+              </button>
+            </div>
           </div>
         </form>
       </ModalDialog>
@@ -1115,6 +1180,18 @@ export function ConnectPage({
           </div>
         </form>
       </ModalDialog>
+      <ServerCheckModal
+        open={checkModalOpen}
+        profile={activeProfile}
+        lang={lang}
+        settings={settings}
+        onClose={() => {
+          setCheckModalOpen(false);
+          void onRefreshProfiles?.();
+        }}
+        onUpdateSettings={onUpdateSettings}
+        onToast={onToast}
+      />
     </div>
   );
 }

@@ -33,7 +33,7 @@ Desktop **BetterPWDTT** and Android **qWDTT** clients are fully protocol-compati
 - **Immutable Active Session & Unlocked Settings:** The running tunnel operates on a frozen snapshot of its profile and settings. Non-tunnel preferences (theme, language, logs, tray, auto-start, subscription schedule) apply **immediately** while connected; tunnel, DNS, routing, and server changes save **instantly** without interrupting your connection and show a one-click **Reconnect Now** banner when ready to apply.
 - **Adaptive Power / Threads Stepped Slider:**
   - **VK Teams / VK Links:** `9-54` threads (step `9`, default `18`) with live call / worker-group calculation (**Recommended:** `18-36` threads).
-  - **VK Account:** `1-9` threads per call (**max `9`**, **recommended `8`** with a safety margin under VK's slot limit), live VK account sign-in status, inline **Sign in to VK** / **Clear VK Session** controls, and burner-account freeze warning.
+  - **VK Account:** `1-9` threads per call (**max `9`**, **recommended `8`** with a safety margin under VK's slot limit), verified VK account name display, automatic startup session check, inline **Sign in to VK** / **Check Session** / **Generate VK Call Link** / **Clear VK Session** controls, and burner-account freeze warning.
 - **Connect Watchdog (15s Timeout):** Enabled by default (`ConnectTimeoutEnabled`), automatically disconnecting and reporting an error if a server stalls in `Connecting...` for more than 15 seconds (e.g., selecting `WireGuard + No-DTLS` against a server that does not expose a Direct No-DTLS listener).
 - **Dead-Tunnel Auto-Recovery:** Enabled by default (`AutoRecoverDeadTunnel`). If an established tunnel drops to `0` active workers for 45 seconds (or `NetDiag` confirms a dead server/port/password; OS sleep/hibernate clock jumps are ignored), BetterPWDTT closes the dead tunnel first to unlock normal internet, refreshes its subscription, and reconnects to the updated server or fails over to the next server in the same subscription (hard cap of 2 attempts).
 - **Profile Overrides & Inline Controls:** Edit server ports (`Ports`) and VK call hashes (`VK Hashes`) directly on Connect; profile-specific overrides (`modeOverride`, `obfsOverride`, `noDtlsOverride`) are highlighted with a `Server override` badge so server instructions stay intact.
@@ -51,13 +51,13 @@ Desktop **BetterPWDTT** and Android **qWDTT** clients are fully protocol-compati
 
 ### VK Authentication & Captcha Pipeline
 - **VK Teams** (autonomous default: requires neither call links nor VK login).
-- **VK Account (`account`)** via persistent WebView2 session storage (`%APPDATA%\BetterPWDTT\webview2`) and origin-validated `RawMessageHandler`.
+- **VK Account (`account`)** with full qWDTT compatibility: persistent WebView2 sign-in (`%APPDATA%\BetterPWDTT\webview2`), automatic background session verification on startup and mode switch, verified VK account name/ID display (`users.get`), DPAPI-encrypted token cache (`vk_account_session.json`) with silent background token refresh, 3-step VK/OK call token exchange, built-in **Generate VK Call Link (`calls.start`)**, automatic connect-timeout pause during active VK challenges, and full WebView2 cookie sign-out.
 - **VK Links (`anonymous`)** preserved as a fallback option (`vkcalls` / `legacy` + Go v2 PoW/slider solver + native WebView2 challenge fallback, with a UI notice if VK blocks anonymous calls).
 
 ### Profiles, Subscriptions & Diagnostics
 - **Import, Sync & Server Slots:** Import `qwdtt://`, `wdtt://`, Base64, `.conf` JSON, and subscription URLs (`Profile-Title`, `Subscription-Userinfo`, `Profile-Update-Interval`, `trafficUsedMb`/`trafficLimitMb`, `hashes`/`vkHashes`), showing expiration dates, data usage bars, **`Server Slots`** (`Slots: X of Y`), and one-click **Self-Unbind**. Subscription refreshes automatically prune removed servers and update rotated passwords/ports.
 - **Race-Safe Subscription Auto-Update (Works Offline & While Connected):** Configurable interval (**Every 3 hours** default, `6h`, `12h`, or `Off`) plus **Update on startup** (enabled by default), deduplicated so launch + elapsed interval never double-fetch. Runs seamlessly both offline and **while VPN is connected** (pausing only briefly during `connecting`), automatically retries subscriptions that were blocked without VPN once connected, and freezes the **Active Profile** dropdown while open so background updates never jump options under your cursor.
-- **Diagnostics & Protocol-Aware Latency Checks:** Multi-step **NetDiag** analyzer, **VK Hash Checker** (handles account-only hashes), **Go DNS / DoH Probe**, and **Ping / Ping All** (`DTLS`, `Direct No-DTLS`, and `Raw-IP` probes with multi-relay rotation and clean teardown).
+- **qWDTT-Style Step-by-Step Server Check & Silent Background Ping All:** Checking a single server (via **Connect -> Check / Ping**, a profile's Check icon / Ping badge, or **Diagnostics**) opens a live step-by-step analyzer (`VK TURN server`, `Server reply via VK`, `Password and device`, `Large packets`, `Other server ports`, `Standard connection`, `VK internet egress`, `Alternate VK TURN server`) with a verdict card, summary facts, one-click quick-fix actions, and **Copy Report**. Clicking **Ping All** runs the same multi-path probe silently in the background and shows latency (`ms`) or an `error` badge with a hover explanation per server. Also includes **VK Hash Checker** (handles account-only hashes) and **Go DNS / DoH Probe**.
 - **Bilingual UI, Accessible Tooltips & RAM-First Logging (`EN` / `RU`):** Full English (default) and Russian translations with hover/keyboard-accessible tooltips across action buttons. Logs remain strictly in RAM unless **Debug** mode is toggled ON (flushing a timestamped `.log` file to disk cleanly on exit to protect SSDs).
 
 ---
@@ -161,14 +161,15 @@ BetterPWDTT embeds prebuilt Linux `wdtt-server` binaries (`linux/amd64`, `linux/
 | `main_windows.go`, `main_windows_test.go` | Wails v3.1.0 GUI entrypoint, tray menu (`Open BetterPWDTT` / `Exit`), deep-link (`qwdtt://`/`wdtt://`) & single-instance handler |
 | `cmd/betterpwdtt-cmd/` | Minimal entrypoint for standalone headless SOCKS5 CLI binary (`cmd_betterpwdtt.exe`) |
 | `core/` | qWDTT Go client engine (`Core`, workers, DTLS/Direct/Raw/SOCKS5, VK auth, Go DNS/DoH + `IP_UNICAST_IF` dialer, bilingual `log_i18n.go`, Ping/NetDiag) |
-| `backend/` | Windows Wintun manager, native IP Helper routes (`windows_routes.go`), dynamic WFP DNS leak guard (`windows_wfp.go`), offline RU GeoIP (`geoip_ru.go`), split routing (`bypass.go`), race-safe subscription auto-update (`service_profiles_autoupdate.go`), dead-tunnel recovery (`tunnel_recovery.go`), DPAPI secrets, SSH deploy + preflight, Admin/Profile APIs, Settings integrity/recovery, Wails services, headless CLI |
+| `backend/` | Windows Wintun manager, native IP Helper routes (`windows_routes.go`), dynamic WFP DNS leak guard (`windows_wfp.go`), offline RU GeoIP (`geoip_ru.go`), split routing (`bypass.go`), VK Account API & WebView2 auth (`service_auth.go`, `vk_api_account.go`), race-safe subscription auto-update (`service_profiles_autoupdate.go`), dead-tunnel recovery (`tunnel_recovery.go`), DPAPI secrets, SSH deploy + preflight, Admin/Profile APIs, Settings integrity/recovery, Wails services, headless CLI |
 | `backend/deployassets/` | Embedded `deploy_en.sh`, `deploy_ru.sh`, and prebuilt compressed `wdtt-server-linux-amd64.gz` / `arm64.gz` |
 | `backend/geoipassets/` | Embedded offline RIPE NCC Russian IPv4 CIDR dataset (`ru_ipv4.txt.gz`, 8,707 prefixes) |
 | `server/` | Standalone `wdtt-server` Go module (`qWDTT`-compatible VPS daemon, Admin HTTPS API, Profile status API, Telegram bot) |
 | `deploy/` | Bilingual server deployment bash scripts (`deploy_en.sh`, `deploy_ru.sh`) |
 | `scripts/` | Build, verification, and release automation (`verify.ps1`, `release.ps1`, `build-server-assets.ps1`) |
-| `frontend/` | React 19 + TypeScript + Vite UI, Vitest tests (`App.test.tsx`), accessible `ActionTip` tooltips, and auto-generated Wails v3 TypeScript bindings (`frontend/bindings/`) |
+| `frontend/` | React 19 + TypeScript + Vite UI, interactive `ServerCheckModal`, Vitest tests (`App.test.tsx`), accessible `ActionTip` tooltips, and auto-generated Wails v3 TypeScript bindings (`frontend/bindings/`) |
 | `build/` | Wails v3 `config.yml`, `Taskfile.yml`, icons, Windows version metadata, and `BetterPWDTT.exe.manifest` |
+| `LICENSE`, `THIRD_PARTY_NOTICES.md` | GNU GPLv3 license and full attribution/license notices for upstream projects, embedded binaries, fonts, and dependencies |
 | `old_plan.md` | **Outdated archive** - initial pre-`v2.0.0` design plan preserved only for historical reference |
 
 ### Building & Testing Commands
@@ -214,12 +215,15 @@ go build -o bin\cmd_betterpwdtt.exe .\cmd\betterpwdtt-cmd
 - **Local Storage & Security (`%APPDATA%\BetterPWDTT`):**
   - `device_id`: Generated once and never altered or deleted across settings resets or corrupted-settings recovery so server device slots remain tied to the same PC.
   - `settings.json` / `settings.json.bak` / `settings.json.sha256`: Instant auto-save settings are schema-validated before saving and verified via SHA-256 + backup recovery on load, guarded against crash loops when `Auto-connect` is enabled.
-  - **Secrets:** Sensitive fields (`socksPass`, SSH credentials, admin API tokens) are encrypted using Windows DPAPI.
+  - **Secrets:** Sensitive fields (`socksPass`, SSH credentials, admin API tokens, and cached VK account tokens in `vk_account_session.json`) are encrypted using Windows DPAPI.
   - **Disk-Friendly Logging:** Runtime logs are buffered strictly in RAM (`maxUILogEntries` ring + RAM debug buffer). Log files (`logs\betterpwdtt-*.log`) are only flushed to disk on exit when **Debug** mode is toggled ON.
   - **GitHub Update Checker:** Startup checks are **disabled by default** (`updateCheckEnabled: false`). The repository slug (`AnarogTheDragon/BetterPWDTT`) is hardcoded against accidental or external tampering; manual **Check Now** queries GitHub Releases for newer versions.
 - **Historical Plan Archive:** See [`old_plan.md`](old_plan.md) for the outdated initial v2.0.0 architecture notes (not maintained for current releases).
 
-### Acknowledgements
-- Desktop UI concept, Power Orb aesthetic, and Windows Wails inspiration: [**luminescq/PWDTT**](https://github.com/luminescq/PWDTT)
-- Core protocol engine, TURN/DTLS/Direct/Raw transports, VK auth & captcha solvers, diagnostics, deploy pipeline, and `wdtt-server`: [**SpaceNeuroX/proxy-turn-vk-android (qWDTT)**](https://github.com/SpaceNeuroX/proxy-turn-vk-android)
-- Networking & UI stack: **Wails v3**, **WireGuard-Go**, **Wintun**, **gVisor netstack**, **pion/dtls & pion/turn**, **React 19**.
+### License & Third-Party Attribution
+- **License:** BetterPWDTT is free and open-source software licensed under the **GNU General Public License v3.0 (`GPL-3.0`)** - see [`LICENSE`](LICENSE). Anyone is free to copy, edit, modify, and redistribute BetterPWDTT under the terms of the GPL-3.0, provided derivative works keep the same license and preserve attribution notices.
+- **Third-Party Ownership & Notices:** All upstream projects, third-party libraries, embedded binaries (`wintun.dll`), fonts, and datasets used by BetterPWDTT remain the property of their respective copyright holders and are governed by their own licenses. See [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md) for the full attribution and license list.
+- **Upstream Projects:**
+  - Desktop UI concept, Power Orb aesthetic, and Windows Wails inspiration: [**luminescq/PWDTT**](https://github.com/luminescq/PWDTT) (`GPL-3.0`)
+  - Core protocol engine, TURN/DTLS/Direct/Raw transports, VK auth & captcha solvers, diagnostics, deploy pipeline, and `wdtt-server`: [**SpaceNeuroX/proxy-turn-vk-android (qWDTT)**](https://github.com/SpaceNeuroX/proxy-turn-vk-android) (`GPL-3.0`)
+  - Networking & UI stack: **Wails v3**, **WireGuard-Go**, **Wintun**, **gVisor netstack**, **pion/dtls & pion/turn**, **React 19**.

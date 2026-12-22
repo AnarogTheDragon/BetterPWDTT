@@ -399,6 +399,16 @@ var (
 	dnsLastChain      *dnsChain
 )
 
+// EnsureVKResolver configures the package's global Go DNS/DoH chain so standalone VK API calls
+// (such as account verification, call liveness checks, and 3-step API join) resolve through the
+// user's selected DNS provider instead of potentially tampered ISP UDP/53 DNS.
+func EnsureVKResolver(goDNS string, networkDNS []string) {
+	if strings.TrimSpace(goDNS) == "" {
+		goDNS = "yandex"
+	}
+	setupGlobalResolver(goDNS, networkDNS)
+}
+
 func setupGlobalResolver(arg string, networkDNS []string) {
 	normNet := parseDNSFallback(strings.Join(networkDNS, ","))
 	netCSV := strings.Join(normNet, ",")

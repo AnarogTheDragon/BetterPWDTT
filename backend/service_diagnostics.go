@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -58,6 +59,35 @@ func (s *DiagnosticsService) PingProfile(profileID string) (PingResult, error) {
 	return s.pingProfileWithStream(profileID, 999)
 }
 
+func pingResultFromDiagVerdict(profileID, profileName string, verdict core.DiagEvent) (PingResult, error) {
+	res := PingResult{ProfileID: profileID, Name: profileName, LatencyMs: -1}
+	if rttRaw := strings.TrimSpace(verdict.Facts["rtt_ms"]); rttRaw != "" {
+		if rtt, err := strconv.ParseInt(rttRaw, 10, 64); err == nil && rtt >= 0 {
+			if verdict.Code == "path_ok" || verdict.Code == "server_old" || verdict.Sev == "ok" {
+				if rtt == 0 {
+					rtt = 1
+				}
+				res.LatencyMs = rtt
+				return res, nil
+			}
+		}
+	}
+	msg := strings.TrimSpace(verdict.Title)
+	if verdict.Code == "port_closed" {
+		if alivePort := strings.TrimSpace(verdict.Facts["alive_port"]); alivePort != "" {
+			msg = fmt.Sprintf("%s (%s)", msg, alivePort)
+		}
+	}
+	if msg == "" {
+		msg = strings.TrimSpace(verdict.Text)
+	}
+	if msg == "" {
+		msg = "ping failed"
+	}
+	res.Error = msg
+	return res, errors.New(msg)
+}
+
 func (s *DiagnosticsService) pingProfileWithStream(profileID string, streamID int) (PingResult, error) {
 	if s.tunnelActive() {
 		AppLog("WARNING", appTr("[DIAG] Blocked PingProfile while tunnel is active", "[DIAG] Проверка задержки недоступна при активном туннеле"))
@@ -76,48 +106,50 @@ func (s *DiagnosticsService) pingProfileWithStream(profileID string, streamID in
 		core.SetLogLanguage(st.Language)
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 35*time.Second)
 	defer cancel()
 
 	mode, obfs, noDTLS, _ := resolveEffectiveProfileConfig(st, p)
 	ep := resolveTargetEndpoints(st, p, mode, noDTLS)
 
 	AppLog("INFO", appTrf(
-		"[DIAG] Pinging %q (%s, listener=%s, obfs=%s, vkAuth=%s)...",
-		"[DIAG] Проверка %q (%s, listener=%s, obfs=%s, vkAuth=%s)...",
+		"[DIAG] Checking %q (%s, listener=%s, obfs=%s, vkAuth=%s) in background...",
+		"[DIAG] Фоновая проверка %q (%s, listener=%s, obfs=%s, vkAuth=%s)...",
 		p.Name, ep.PeerAddr, ep.Listener, obfs, st.VkAuthMode,
 	))
 
-	rtt, err := core.Ping(ctx, core.PingConfig{
+	verdict := core.RunDiagnostics(ctx, core.DiagRunConfig{
 		PeerAddr:       ep.PeerAddr,
 		Password:       p.Password,
+		DeviceID:       GetOrCreateDeviceID(),
 		Hashes:         p.Hashes,
+		Mode:           mode,
+		NoDTLS:         noDTLS || mode == "rawtun",
+		ObfsMode:       obfs,
 		TurnTransport:  st.TurnTransport,
 		TurnHosts:      core.ParseTurnHosts(st.TurnHosts),
 		TurnPort:       st.TurnPort,
-		ObfsMode:       obfs,
-		NoDTLS:         noDTLS || mode == "rawtun",
-		RawMode:        mode == "rawtun",
-		DeviceID:       GetOrCreateDeviceID(),
-		StreamID:       streamID,
 		VkAuthMode:     st.VkAuthMode,
 		VkAnonPath:     st.VkAnonPath,
 		GoDNS:          st.GoDNS,
 		DNSFallback:    effectiveDNSFallback(st.DNSFallback),
 		TeamsCachePath: filepath.Join(ConfigDir(), "teams_creds.json"),
 		ProfileDir:     ConfigDir(),
-	})
-	res := PingResult{ProfileID: p.ID, Name: p.Name}
+		DiagKey:        p.DiagKey,
+		DiagPorts:      ep.diagPortsMap(),
+		StreamID:       streamID,
+		LegacyTimeout:  10 * time.Second,
+		Quiet:          true,
+	}, nil)
+
+	res, err := pingResultFromDiagVerdict(p.ID, p.Name, verdict)
 	if err != nil {
-		res.LatencyMs = -1
-		res.Error = err.Error()
 		s.profiles.UpdateLatency(p.ID, -1)
 		AppLog("WARNING", appTrf("[DIAG] Ping %q (%s) failed: %v", "[DIAG] Пинг %q (%s) завершился ошибкой: %v", p.Name, ep.PeerAddr, err))
 		return res, err
 	}
-	res.LatencyMs = rtt
-	s.profiles.UpdateLatency(p.ID, rtt)
-	AppLog("INFO", appTrf("[DIAG] Ping %q (%s): %dms", "[DIAG] Пинг %q (%s): %d мс", p.Name, ep.PeerAddr, rtt))
+	s.profiles.UpdateLatency(p.ID, res.LatencyMs)
+	AppLog("INFO", appTrf("[DIAG] Ping %q (%s): %dms", "[DIAG] Пинг %q (%s): %d мс", p.Name, ep.PeerAddr, res.LatencyMs))
 	return res, nil
 }
 
@@ -173,9 +205,9 @@ func localizeHashCheckResult(r core.HashCheckResult, authMode, lang string) core
 		}
 	case "auth":
 		if ru {
-			r.Message = "VK отключил анонимный вход — чтобы проверить/использовать этот хеш, войдите в аккаунт VK (или используйте VK Teams без хешей)"
+			r.Message = "VK отключил анонимный вход: чтобы проверить или использовать этот хеш, войдите в аккаунт VK (или используйте VK Teams без хешей)"
 		} else {
-			r.Message = "Anonymous calls are disabled by VK — sign in via VK Account to check/use this hash (or use VK Teams without hashes)"
+			r.Message = "Anonymous calls are disabled by VK: sign in via VK Account to check or use this hash (or use VK Teams without hashes)"
 		}
 	case "dead":
 		if ru {
@@ -318,6 +350,7 @@ func (s *DiagnosticsService) StartDiagnostics(profileID string) error {
 	st := DefaultSettings()
 	if s.settings != nil {
 		st = s.settings.GetSettings()
+		core.SetLogLanguage(st.Language)
 	}
 	mode, obfs, noDTLS, _ := resolveEffectiveProfileConfig(st, p)
 	ep := resolveTargetEndpoints(st, p, mode, noDTLS)
@@ -342,13 +375,13 @@ func (s *DiagnosticsService) StartDiagnostics(profileID string) error {
 			s.diagCancel = nil
 			s.diagMu.Unlock()
 		}()
-		core.RunDiagnostics(ctx, core.DiagRunConfig{
+		verdict := core.RunDiagnostics(ctx, core.DiagRunConfig{
 			PeerAddr:       ep.PeerAddr,
 			Password:       p.Password,
 			DeviceID:       GetOrCreateDeviceID(),
 			Hashes:         p.Hashes,
 			Mode:           mode,
-			NoDTLS:         noDTLS,
+			NoDTLS:         noDTLS || mode == "rawtun",
 			ObfsMode:       obfs,
 			TurnTransport:  st.TurnTransport,
 			TurnHosts:      core.ParseTurnHosts(st.TurnHosts),
@@ -357,13 +390,22 @@ func (s *DiagnosticsService) StartDiagnostics(profileID string) error {
 			VkAnonPath:     st.VkAnonPath,
 			GoDNS:          st.GoDNS,
 			DNSFallback:    effectiveDNSFallback(st.DNSFallback),
-			TeamsCachePath: ConfigDir() + `\teams_creds.json`,
+			TeamsCachePath: filepath.Join(ConfigDir(), "teams_creds.json"),
 			ProfileDir:     ConfigDir(),
 			DiagKey:        p.DiagKey,
 			DiagPorts:      diagPorts,
 		}, func(ev core.DiagEvent) {
 			emitEvent("diag:event", ev)
 		})
+		if verdict.Code != "" && verdict.Code != "cancelled" {
+			res, err := pingResultFromDiagVerdict(p.ID, p.Name, verdict)
+			if err == nil {
+				s.profiles.UpdateLatency(p.ID, res.LatencyMs)
+			} else if verdict.Sev == "error" {
+				s.profiles.UpdateLatency(p.ID, -1)
+			}
+			emitEvent("ping:progress", res)
+		}
 	}()
 	return nil
 }

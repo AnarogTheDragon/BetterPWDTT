@@ -907,7 +907,7 @@ export function ServersPage({ lang, servers, onRefresh, onToast }: ServersPagePr
               <div className="stat-tile">
                 <div className="stat-label">{t("healthArchTunLabel")}</div>
                 <div className="stat-value">
-                  {healthData.arch || "—"} ·{" "}
+                  {healthData.arch || "-"} ·{" "}
                   {healthData.tunInterfaceUp ? "wdtt0 UP" : "wdtt0 DOWN"}
                 </div>
               </div>

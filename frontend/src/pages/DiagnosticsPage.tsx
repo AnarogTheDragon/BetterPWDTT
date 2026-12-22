@@ -26,6 +26,7 @@ import {
 } from "../lib/dnsPresets";
 import { Lang, useT } from "../lib/i18n";
 import { ActionTip } from "../components/ActionTip";
+import { ServerCheckView } from "../components/ServerCheckModal";
 
 interface DiagnosticsPageProps {
   lang: Lang;
@@ -33,6 +34,7 @@ interface DiagnosticsPageProps {
   profiles: Profile[];
   tunnel: TunnelStatus;
   vkAuth: VKAuthState;
+  onUpdateSettings?: (next: Settings) => Promise<void>;
   onToast: (msg: string) => void;
 }
 
@@ -44,6 +46,7 @@ export function DiagnosticsPage({
   profiles,
   tunnel,
   vkAuth,
+  onUpdateSettings,
   onToast,
 }: DiagnosticsPageProps) {
   const t = useT(lang);
@@ -55,8 +58,9 @@ export function DiagnosticsPage({
     () => settings.activeProfileId || profiles[0]?.id || "",
   );
   const [diagRunning, setDiagRunning] = useState(false);
-  const [steps, setSteps] = useState<Record<string, DiagEvent>>({});
+  const [steps, setSteps] = useState<DiagEvent[]>([]);
   const [verdict, setVerdict] = useState<DiagEvent | null>(null);
+  const [diagCheckedAt, setDiagCheckedAt] = useState<Date | null>(null);
 
   // Tab 2: Hash Checker (never runs in "teams" mode; uses VK Account if signed in, or Anonymous check)
   const [hashesInput, setHashesInput] = useState(() => {
@@ -84,13 +88,25 @@ export function DiagnosticsPage({
     const offDiag = onEvent<DiagEvent>("diag:event", (ev) => {
       if (!ev) return;
       if (ev.ev === "step" && ev.step) {
-        setSteps((prev) => ({ ...prev, [ev.step!]: ev }));
+        setSteps((prev) => {
+          const idx = prev.findIndex((x) => x.step === ev.step);
+          if (idx >= 0) {
+            const next = [...prev];
+            next[idx] = ev;
+            return next;
+          }
+          return [...prev, ev];
+        });
       } else if (ev.ev === "verdict") {
         setVerdict(ev);
+        setDiagCheckedAt(new Date());
         setDiagRunning(false);
-      } else if (ev.ev === "run_start") {
-        setSteps({});
+      } else if (ev.ev === "start" || ev.ev === "run_start") {
+        setSteps([]);
         setVerdict(null);
+        setDiagRunning(true);
+      } else if (ev.ev === "end") {
+        setDiagRunning(false);
       }
     });
     const offHash = onEvent<HashCheckResult>("hashcheck:progress", (res) => {
@@ -115,8 +131,9 @@ export function DiagnosticsPage({
       onToast(t("diagPickProfileToast"));
       return;
     }
-    setSteps({});
+    setSteps([]);
     setVerdict(null);
+    setDiagCheckedAt(null);
     setDiagRunning(true);
     try {
       await api.diagnostics.StartDiagnostics(pid);
@@ -124,6 +141,23 @@ export function DiagnosticsPage({
       setDiagRunning(false);
       onToast(err instanceof Error ? err.message : String(err));
     }
+  };
+
+  const handleApplyDiagAction = async (act: string) => {
+    if (!onUpdateSettings) return;
+    let next: Settings | null = null;
+    if (act === "switch_tcp") next = { ...settings, turnTransport: "tcp" };
+    else if (act === "switch_udp") next = { ...settings, turnTransport: "udp" };
+    else if (act === "switch_raw") next = { ...settings, mode: "rawtun", noDtls: true };
+    else if (act === "switch_wg") next = { ...settings, mode: "vpn", noDtls: false };
+    else if (act.startsWith("use_turn:")) {
+      const host = act.slice("use_turn:".length).trim();
+      if (host) next = { ...settings, turnHosts: host };
+    }
+    if (!next) return;
+    await onUpdateSettings(next);
+    onToast(t("diagActionAppliedToast"));
+    void handleRunDiag();
   };
 
   const handleCheckHashes = async (e: React.FormEvent) => {
@@ -160,7 +194,11 @@ export function DiagnosticsPage({
     }
   };
 
-  const stepList = Object.values(steps);
+  const selectedDiagProfile =
+    profiles.find((p) => p.id === diagProfileId) ??
+    profiles.find((p) => p.id === settings.activeProfileId) ??
+    profiles[0] ??
+    null;
   const hasAnonAuthError = hashResults.some((r) => r.status === "auth");
 
   return (
@@ -267,62 +305,25 @@ export function DiagnosticsPage({
           </div>
         </div>
 
-        {verdict && (
-          <div
-            className={`alert ${
-              verdict.sev === "error" ? "err" : verdict.sev === "warn" ? "warn" : "ok"
-            }`}
-          >
-            <div>
-              <strong>{verdict.title}</strong>
-              {verdict.text && <div style={{ marginTop: 4 }}>{verdict.text}</div>}
-              {verdict.actions && verdict.actions.length > 0 && (
-                <ul style={{ margin: "6px 0 0", paddingLeft: 18 }}>
-                  {verdict.actions.map((a, idx) => (
-                    <li key={idx}>{a}</li>
-                  ))}
-                </ul>
-              )}
-            </div>
-          </div>
-        )}
-
         <div className="card">
-          {stepList.length === 0 ? (
+          {steps.length === 0 && !verdict && !diagRunning ? (
             <p style={{ margin: 0, color: "var(--text-muted)" }}>{t("diagEmptyHint")}</p>
           ) : (
-            <div className="table-wrapper">
-              <table className="data-table">
-                <thead>
-                  <tr>
-                    <th>{t("colStep")}</th>
-                    <th>{t("colStatus")}</th>
-                    <th>{t("colDetails")}</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {stepList.map((st) => (
-                    <tr key={st.step}>
-                      <th>{st.title || st.step}</th>
-                      <td data-label={t("colStatus")}>
-                        <span
-                          className={`badge ${
-                            st.state === "ok"
-                              ? "ok"
-                              : st.state === "fail" || st.state === "error"
-                                ? "err"
-                                : "warn"
-                          }`}
-                        >
-                          {st.state}
-                        </span>
-                      </td>
-                      <td data-label={t("colDetails")}>{st.text}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
+            <ServerCheckView
+              lang={lang}
+              profile={selectedDiagProfile}
+              settings={settings}
+              running={diagRunning}
+              steps={steps}
+              verdict={verdict}
+              checkedAt={diagCheckedAt}
+              onRunAgain={() => void handleRunDiag()}
+              onStop={() => {
+                void api.diagnostics.StopDiagnostics();
+                setDiagRunning(false);
+              }}
+              onApplyAction={onUpdateSettings ? handleApplyDiagAction : undefined}
+            />
           )}
         </div>
       </div>

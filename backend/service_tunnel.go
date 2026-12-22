@@ -881,6 +881,21 @@ func (s *TunnelService) markConnected() {
 }
 
 func (s *TunnelService) handleConnectTimeout(attemptID uint64, timeout time.Duration) {
+	if s.auth != nil && s.auth.HasActiveChallenge() {
+		s.mu.Lock()
+		if s.connectAttemptID == attemptID && s.status.State == "connecting" {
+			s.connectTimer = time.AfterFunc(timeout, func() {
+				s.handleConnectTimeout(attemptID, timeout)
+			})
+		}
+		s.mu.Unlock()
+		s.AppendLog("INFO", appTr(
+			"[TUNNEL] Connect timeout paused while waiting for VK authentication / verification",
+			"[TUNNEL] Таймаут подключения приостановлен на время авторизации / проверки VK",
+		))
+		return
+	}
+
 	s.mu.Lock()
 	if s.connectAttemptID != attemptID || s.status.State != "connecting" {
 		s.mu.Unlock()

@@ -26,6 +26,7 @@ type turnCredsPayload struct {
 	User string   `json:"u"`
 	Pass string   `json:"p"`
 	URLs []string `json:"urls"`
+	Err  string   `json:"err,omitempty"`
 }
 
 type vkCredsFile struct {
@@ -105,8 +106,24 @@ func InjectAccountTurnCreds(link, user, pass string, urls []string) {
 }
 
 func CancelAccountTurnCreds() {
+	FailAccountTurnCreds("VK account auth cancelled")
+}
+
+// FailAccountTurnCreds unblocks any pending account TURN credential request with a specific reason.
+func FailAccountTurnCreds(reason string) {
+	reason = strings.TrimSpace(reason)
+	if reason == "" {
+		reason = "VK account auth cancelled"
+	}
 	drainTurnCredsResult()
-	TurnCredsResultChan <- turnCredsPayload{}
+	TurnCredsResultChan <- turnCredsPayload{Err: reason}
+}
+
+// InvalidateAllAccountTurnCreds clears all cached in-memory account TURN credentials (e.g. on logout).
+func InvalidateAllAccountTurnCreds() {
+	injectedCredsMu.Lock()
+	clear(injectedCredsByLink)
+	injectedCredsMu.Unlock()
 }
 
 func injectTurnCreds(link, user, pass string, urls []string) {
@@ -241,6 +258,9 @@ func requestAccountTurnCreds(ctx context.Context, link string, streamID int) (st
 
 	select {
 	case payload := <-TurnCredsResultChan:
+		if payload.Err != "" {
+			return "", "", nil, fmt.Errorf("%s", payload.Err)
+		}
 		if payload.User == "" {
 			return "", "", nil, fmt.Errorf("VK account auth cancelled")
 		}

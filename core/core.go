@@ -838,9 +838,19 @@ func classifyHashCheckError(err error) (string, string) {
 	case strings.Contains(text, "captcha_required") || strings.Contains(text, "captcha_wait_required"):
 		return "captcha", "VK просит капчу"
 	case strings.Contains(text, "call not found") ||
+		strings.Contains(text, "call ended") ||
+		strings.Contains(text, "not found") ||
+		strings.Contains(text, "finished") ||
+		strings.Contains(text, "ended") ||
 		strings.Contains(text, "joinconversationbylink") ||
 		strings.Contains(text, "missing turn_server") ||
+		strings.Contains(text, "951") ||
+		strings.Contains(text, "954") ||
 		strings.Contains(text, "9000") ||
+		strings.Contains(text, "9001") ||
+		strings.Contains(text, "9002") ||
+		strings.Contains(text, "9003") ||
+		strings.Contains(text, "9004") ||
 		strings.Contains(text, "callunavailable"):
 		return "dead", "Звонок не найден или закрыт"
 	case strings.Contains(text, "flood") || strings.Contains(text, "rate limit") || strings.Contains(text, "error_code:29"):
@@ -883,10 +893,14 @@ type DiagRunConfig struct {
 	ProfileDir     string
 	DiagKey        string
 	DiagPorts      map[string]int
+	StreamID       int
+	LegacyTimeout  time.Duration
+	Quiet          bool
 }
 
 // RunDiagnostics runs the full qWDTT path probe and streams DiagEvent updates.
 func RunDiagnostics(ctx context.Context, cfg DiagRunConfig, onEvent func(DiagEvent)) DiagEvent {
+	pingSetupMu.Lock()
 	if cfg.ProfileDir != "" {
 		SetCaptchaProfileDir(cfg.ProfileDir)
 	}
@@ -899,23 +913,17 @@ func RunDiagnostics(ctx context.Context, cfg DiagRunConfig, onEvent func(DiagEve
 	if authMode == vkAuthModeTeams && cfg.TeamsCachePath != "" {
 		setTeamsCacheFile(cfg.TeamsCachePath)
 	}
+	pingSetupMu.Unlock()
 
 	var lastVerdict DiagEvent
-	prevHooks := getRuntimeHooks()
-	SetRuntimeHooks(RuntimeHooks{
-		OnCaptchaSolve:   prevHooks.OnCaptchaSolve,
-		OnVkAuthRequired: prevHooks.OnVkAuthRequired,
-		OnVkAnonDisabled: prevHooks.OnVkAnonDisabled,
-		OnDiagEvent: func(ev DiagEvent) {
-			if ev.Ev == "verdict" {
-				lastVerdict = ev
-			}
-			if onEvent != nil {
-				onEvent(ev)
-			}
-		},
-	})
-	defer SetRuntimeHooks(prevHooks)
+	eventSink := func(ev DiagEvent) {
+		if ev.Ev == "verdict" {
+			lastVerdict = ev
+		}
+		if onEvent != nil {
+			onEvent(ev)
+		}
+	}
 
 	peer, err := net.ResolveUDPAddr("udp", cfg.PeerAddr)
 	if err != nil {
@@ -976,17 +984,29 @@ func RunDiagnostics(ctx context.Context, cfg DiagRunConfig, onEvent func(DiagEve
 		Transport: normalizeTurnTransport(cfg.TurnTransport),
 	}
 
+	baseStream := cfg.StreamID
+	if baseStream <= 0 {
+		baseStream = 100
+	}
+	freshStream := 990
+	if cfg.StreamID > 0 {
+		freshStream = cfg.StreamID + 50
+	}
+
 	dcfg := &diagConfig{
-		TP:       tp,
-		Peer:     peer,
-		Listener: diagTargetListener(tp),
-		Ports:    cfg.DiagPorts,
-		Password: cfg.Password,
-		DeviceID: cfg.DeviceID,
+		TP:            tp,
+		Peer:          peer,
+		Listener:      diagTargetListener(tp),
+		Ports:         cfg.DiagPorts,
+		Password:      cfg.Password,
+		DeviceID:      cfg.DeviceID,
+		OnEvent:       eventSink,
+		LegacyTimeout: cfg.LegacyTimeout,
+		Quiet:         cfg.Quiet,
 		Creds: func(ctx context.Context, fresh bool) (*Credentials, error) {
-			stream := 100
+			stream := baseStream
 			if fresh {
-				stream = 990
+				stream = freshStream
 				getStreamCache(stream).invalidate(stream)
 			}
 			u, p, urls, err := GetCreds(ctx, hashes[0], stream)

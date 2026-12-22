@@ -93,6 +93,7 @@ export function SettingsPage({
   const [checkingUpdate, setCheckingUpdate] = useState(false);
   const [dnsProbeResult, setDnsProbeResult] = useState<DNSProbeResult | null>(null);
   const [probingDns, setProbingDns] = useState(false);
+  const [verifyingVk, setVerifyingVk] = useState(false);
 
   const debounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const pendingSaveRef = useRef<{ candidate: Settings; refreshAppInfo: boolean } | null>(null);
@@ -328,6 +329,24 @@ export function SettingsPage({
     }
   };
 
+  const handleVerifyVK = async () => {
+    if (verifyingVk) return;
+    setVerifyingVk(true);
+    try {
+      const st = await api.auth.VerifyVKSession();
+      if (st?.loggedIn) {
+        const who = st.accountName || (st.accountId ? `ID ${st.accountId}` : t("vkSignedIn"));
+        onToast(`${t("vkVerifyOkToast")} ${who}`);
+      } else {
+        onToast(t("vkVerifyFailToast"));
+      }
+    } catch {
+      onToast(t("vkVerifyFailToast"));
+    } finally {
+      setVerifyingVk(false);
+    }
+  };
+
   const handleCheckDns = async () => {
     if (!isValidGoDnsStr(draft.goDns)) {
       flushOnBlur("goDns");
@@ -467,7 +486,11 @@ export function SettingsPage({
         <div className="card-title">
           <span>{t("secVkAuthTitle")}</span>
           <span className={`badge ${vkAuth.loggedIn ? "ok" : ""}`}>
-            {vkAuth.loggedIn ? t("vkSignedIn") : t("vkNotSignedIn")}
+            {vkAuth.loggedIn
+              ? vkAuth.accountName
+                ? `${t("vkSignedIn")}: ${vkAuth.accountName}`
+                : t("vkSignedIn")
+              : t("vkNotSignedIn")}
           </span>
         </div>
 
@@ -480,9 +503,13 @@ export function SettingsPage({
               id="set-vk-auth"
               className="select"
               value={draft.vkAuthMode}
-              onChange={(e) =>
-                applyImmediate({ ...draft, vkAuthMode: e.target.value })
-              }
+              onChange={(e) => {
+                const nextMode = e.target.value;
+                applyImmediate({ ...draft, vkAuthMode: nextMode });
+                if (nextMode === "account" && !vkAuth.loggedIn) {
+                  void api.auth.VerifyVKSession().catch(() => {});
+                }
+              }}
             >
               <option value="teams">{t("vkAuthTeamsOpt")}</option>
               <option value="account">{t("vkAuthAccountOpt")}</option>
@@ -570,7 +597,16 @@ export function SettingsPage({
             className="btn"
             onClick={() => api.auth.OpenVKLogin()}
           >
-            <IconLogin size={16} /> {t("vkSignIn")}
+            <IconLogin size={16} /> {vkAuth.loggedIn ? t("vkSignInSwitch") : t("vkSignIn")}
+          </button>
+          <button
+            type="button"
+            className="btn"
+            disabled={verifyingVk}
+            onClick={handleVerifyVK}
+          >
+            <IconRefresh size={16} className={verifyingVk ? "spin" : undefined} />
+            {verifyingVk ? t("vkVerifyingBtn") : t("vkVerifyBtn")}
           </button>
           <button
             type="button"
@@ -1470,7 +1506,7 @@ export function SettingsPage({
               <div>
                 <span>{t("currentVersionLabel")} </span>
                 <strong className="mono">
-                  {currentVersion ? `v${currentVersion}` : "—"}
+                  {currentVersion ? `v${currentVersion}` : "-"}
                 </strong>
               </div>
               <div>

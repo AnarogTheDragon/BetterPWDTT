@@ -876,7 +876,7 @@ func (s *SettingsService) ensureLoadedLocked() {
 	// Startup crash-loop guard: if previous startup crashed repeatedly before completing, disable AutoConnect safely.
 	if s.checkAndIncrementBootGuardLocked() && s.settings.AutoConnect {
 		s.settings.AutoConnect = false
-		msg := "Detected repeated unfinished startups — disabled Auto-Connect to prevent a crash loop."
+		msg := "Detected repeated unfinished startups - disabled Auto-Connect to prevent a crash loop."
 		if s.recoveryWarning != "" {
 			s.recoveryWarning += " " + msg
 		} else {

@@ -4,10 +4,10 @@ info:
   companyName: "BetterPWDTT"
   productName: "BetterPWDTT"
   productIdentifier: "com.betterpwdtt.app"
-  description: "BetterPWDTT — Windows Desktop qWDTT VPN & Proxy Client"
+  description: "BetterPWDTT - Windows Desktop qWDTT VPN & Proxy Client"
   copyright: "BetterPWDTT Contributors"
   comments: "Compatible with qWDTT VPS server"
-  version: "2.3.0"
+  version: "2.4.0"
 
 dev_mode:
   root_path: .

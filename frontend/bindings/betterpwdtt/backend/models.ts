@@ -499,11 +499,13 @@ export interface UpdateCheckResult {
 }
 
 /**
- * VKAuthState describes VK account login & active challenge state shown in the UI.
+ * VKAuthState describes VK account login and active challenge state shown in the UI.
  */
 export interface VKAuthState {
     "loggedIn": boolean;
     "lastLoginAt": number;
+    "accountId": number;
+    "accountName": string;
     "captchaPending": boolean;
     "captchaMode": string;
     "accountJoinPending": boolean;

@@ -134,7 +134,7 @@ func main() {
 
 	app = application.New(application.Options{
 		Name:        "BetterPWDTT",
-		Description: "BetterPWDTT — Windows Desktop qWDTT VPN & Proxy Client",
+		Description: "BetterPWDTT - Windows Desktop qWDTT VPN & Proxy Client",
 		Icon:        appIconPNG,
 		Services: []application.Service{
 			application.NewService(settingsSvc),
@@ -344,11 +344,11 @@ func trayText(lang, key string) string {
 		case "exit":
 			return "Выход"
 		case "tt_off":
-			return "BetterPWDTT — Отключено"
+			return "BetterPWDTT - Отключено"
 		case "tt_on":
-			return "BetterPWDTT — Подключено"
+			return "BetterPWDTT - Подключено"
 		case "tt_conn":
-			return "BetterPWDTT — Подключение"
+			return "BetterPWDTT - Подключение"
 		}
 	}
 	switch key {
@@ -357,11 +357,11 @@ func trayText(lang, key string) string {
 	case "exit":
 		return "Exit"
 	case "tt_off":
-		return "BetterPWDTT — Disconnected"
+		return "BetterPWDTT - Disconnected"
 	case "tt_on":
-		return "BetterPWDTT — Connected"
+		return "BetterPWDTT - Connected"
 	case "tt_conn":
-		return "BetterPWDTT — Connecting"
+		return "BetterPWDTT - Connecting"
 	}
 	return ""
 }

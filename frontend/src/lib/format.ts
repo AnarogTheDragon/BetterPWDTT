@@ -30,20 +30,20 @@ export function formatDuration(sinceUnixSec: number, nowSec: number): string {
 }
 
 export function formatTimestamp(unixSec: number, lang: Lang = "en"): string {
-  if (!unixSec || unixSec <= 0) return "—";
+  if (!unixSec || unixSec <= 0) return "-";
   try {
     return new Date(unixSec * 1000).toLocaleString(lang === "ru" ? "ru-RU" : "en-US");
   } catch {
-    return "—";
+    return "-";
   }
 }
 
 export function formatDateOnly(unixSec: number, lang: Lang = "en"): string {
-  if (!unixSec || unixSec <= 0) return "—";
+  if (!unixSec || unixSec <= 0) return "-";
   try {
     return new Date(unixSec * 1000).toLocaleDateString(lang === "ru" ? "ru-RU" : "en-US");
   } catch {
-    return "—";
+    return "-";
   }
 }
 

@@ -20,6 +20,8 @@ import {
 } from "@tabler/icons-react";
 import {
   api,
+  onEvent,
+  PingResult,
   Profile,
   ProfileGroup,
   ProfileSelfStatus,
@@ -34,6 +36,7 @@ import { Lang, useT } from "../lib/i18n";
 import { ActionTip } from "../components/ActionTip";
 import { ModalDialog } from "../components/ModalDialog";
 import { QrPreviewModal } from "../components/QrPreviewModal";
+import { ServerCheckModal } from "../components/ServerCheckModal";
 import { ServerFlag } from "../components/ServerFlag";
 
 interface ProfilesPageProps {
@@ -44,6 +47,7 @@ interface ProfilesPageProps {
   subscriptions: Subscription[];
   tunnel: TunnelStatus;
   onRefresh: () => Promise<void>;
+  onUpdateSettings?: (next: Settings) => Promise<void>;
   onToast: (msg: string) => void;
   importOpen: boolean;
   setImportOpen: (v: boolean) => void;
@@ -81,6 +85,7 @@ export function ProfilesPage({
   subscriptions,
   tunnel,
   onRefresh,
+  onUpdateSettings,
   onToast,
   importOpen,
   setImportOpen,
@@ -90,6 +95,8 @@ export function ProfilesPage({
   const [query, setQuery] = useState("");
   const [selectedGroup, setSelectedGroup] = useState("all");
   const [pingingAll, setPingingAll] = useState(false);
+  const [pingResults, setPingResults] = useState<Record<string, PingResult>>({});
+  const [checkProfile, setCheckProfile] = useState<Profile | null>(null);
 
   // Add/Edit Profile Modal
   const [editOpen, setEditOpen] = useState(false);
@@ -141,6 +148,14 @@ export function ProfilesPage({
     const ids = profileIdsKey ? profileIdsKey.split("|") : [];
     void refreshDeviceStatuses(ids);
   }, [profileIdsKey, refreshDeviceStatuses]);
+
+  useEffect(() => {
+    const off = onEvent<PingResult>("ping:progress", (res) => {
+      if (!res?.profileId) return;
+      setPingResults((prev) => ({ ...prev, [res.profileId]: res }));
+    });
+    return () => off();
+  }, []);
 
   const handleUnbindProfile = async (profileId: string) => {
     setUnbindingId(profileId);
@@ -225,8 +240,16 @@ export function ProfilesPage({
   const handlePingAll = async () => {
     if (pingingAll) return;
     setPingingAll(true);
+    setPingResults({});
     try {
-      await api.diagnostics.PingAllProfiles();
+      const results = await api.diagnostics.PingAllProfiles();
+      if (Array.isArray(results)) {
+        const next: Record<string, PingResult> = {};
+        for (const r of results) {
+          if (r?.profileId) next[r.profileId] = r;
+        }
+        setPingResults(next);
+      }
       await onRefresh();
       onToast(t("pingAllDone"));
     } catch (err) {
@@ -628,13 +651,37 @@ export function ProfilesPage({
                         {p.rawPort > 0 && <span className="badge">Raw:{p.rawPort}</span>}
                       </td>
                       <td data-label={t("colPing")}>
-                        {p.lastLatencyMs > 0 ? (
-                          <span className="badge ok">{p.lastLatencyMs} ms</span>
-                        ) : p.lastLatencyMs < 0 ? (
-                          <span className="badge err">{t("pingErrBadge")}</span>
-                        ) : (
-                          <span className="badge">—</span>
-                        )}
+                        {(() => {
+                          const live = pingResults[p.id];
+                          const ms = live ? live.latencyMs : p.lastLatencyMs;
+                          const errTip = live?.error || "";
+                          const badge =
+                            ms > 0 ? (
+                              <span className="badge ok">{ms} ms</span>
+                            ) : ms < 0 ? (
+                              <span className="badge err">{t("pingErrBadge")}</span>
+                            ) : (
+                              <span className="badge">-</span>
+                            );
+                          const btn = (
+                            <button
+                              type="button"
+                              className="ping-badge-btn"
+                              disabled={isBusy}
+                              aria-label={`${t("diagSingleCheckTooltip")} ${p.name}`}
+                              onClick={() => setCheckProfile(p)}
+                            >
+                              {badge}
+                            </button>
+                          );
+                          return errTip ? (
+                            <ActionTip tip={errTip} align="center">
+                              {btn}
+                            </ActionTip>
+                          ) : (
+                            btn
+                          );
+                        })()}
                       </td>
                       <td data-label={t("colActions")}>
                         <div className="row-actions">
@@ -656,6 +703,17 @@ export function ProfilesPage({
                               ? t("quickSwitchBtn")
                               : t("quickConnectBtn")}
                           </button>
+                          <ActionTip tip={t("diagSingleCheckTooltip")} align="end">
+                            <button
+                              type="button"
+                              className="btn btn-icon"
+                              disabled={isBusy}
+                              aria-label={`${t("diagSingleCheckTooltip")} (${p.name})`}
+                              onClick={() => setCheckProfile(p)}
+                            >
+                              <IconActivity size={15} />
+                            </button>
+                          </ActionTip>
                           <button
                             type="button"
                             className="btn btn-icon"
@@ -985,6 +1043,19 @@ export function ProfilesPage({
         title={shareTitle}
         links={shareLinks}
         lang={lang}
+      />
+
+      <ServerCheckModal
+        open={Boolean(checkProfile)}
+        profile={checkProfile}
+        lang={lang}
+        settings={settings}
+        onClose={() => {
+          setCheckProfile(null);
+          void onRefresh();
+        }}
+        onUpdateSettings={onUpdateSettings}
+        onToast={onToast}
       />
     </div>
   );

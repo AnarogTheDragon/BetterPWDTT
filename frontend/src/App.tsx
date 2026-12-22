@@ -109,6 +109,8 @@ const fallbackTunnel: TunnelStatus = {
 const fallbackVkAuth: VKAuthState = {
   loggedIn: false,
   lastLoginAt: 0,
+  accountId: 0,
+  accountName: "",
   captchaPending: false,
   captchaMode: "",
   accountJoinPending: false,
@@ -458,6 +460,7 @@ export function App() {
             subscriptions={subscriptions}
             tunnel={tunnel}
             onRefresh={loadProfilesAndSubs}
+            onUpdateSettings={handleUpdateSettings}
             onToast={pushToast}
             importOpen={importOpen}
             setImportOpen={setImportOpen}
@@ -481,6 +484,7 @@ export function App() {
             profiles={profiles}
             tunnel={tunnel}
             vkAuth={vkAuth}
+            onUpdateSettings={handleUpdateSettings}
             onToast={pushToast}
           />
         )}

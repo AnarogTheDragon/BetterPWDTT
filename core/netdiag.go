@@ -283,16 +283,42 @@ func diagStepTitle(id string) string {
 }
 
 type diagReporter struct {
-	run int64
+	run     int64
+	onEvent func(DiagEvent)
+	quiet   bool
+}
+
+func (r *diagReporter) emit(e diagEvent) {
+	if r != nil && r.onEvent != nil {
+		r.onEvent(DiagEvent{
+			Ev:      e.Ev,
+			Run:     e.Run,
+			Trigger: e.Trigger,
+			Mode:    e.Mode,
+			Step:    e.Step,
+			Title:   e.Title,
+			State:   string(e.State),
+			Text:    e.Text,
+			Code:    e.Code,
+			Sev:     e.Sev,
+			Actions: append([]string(nil), e.Actions...),
+			Facts:   cloneFactMap(e.Facts),
+		})
+		return
+	}
+	if r != nil && r.quiet {
+		return
+	}
+	emitDiag(e)
 }
 
 func (r *diagReporter) step(id string, st diagStepState, text string) {
 	title := diagStepTitle(id)
-	emitDiag(diagEvent{Ev: "step", Run: r.run, Step: id, Title: title, State: st, Text: text})
-	if st == diagRun {
+	r.emit(diagEvent{Ev: "step", Run: r.run, Step: id, Title: title, State: st, Text: text})
+	if st == diagRun || (r != nil && r.quiet) {
 		return
 	}
-	mark := map[diagStepState]string{diagOK: "✓", diagFail: "✗", diagWarn: "!", diagSkip: "–"}[st]
+	mark := map[diagStepState]string{diagOK: "✓", diagFail: "✗", diagWarn: "!", diagSkip: "-"}[st]
 	log.Printf(tr("[DIAG] %s %s: %s", "[ДИАГ] %s %s: %s"), mark, title, text)
 }
 
@@ -350,6 +376,12 @@ type diagConfig struct {
 	// TunnelReceiving — приходили ли по туннелю данные от сервера за
 	// последние секунды (nil — неизвестно, например в режиме -diag).
 	TunnelReceiving func() bool
+	// OnEvent receives per-run diagnostic events directly without touching global runtimeHooks.
+	OnEvent func(DiagEvent)
+	// LegacyTimeout overrides diagLegacyTimeout when > 0 (e.g. faster background Ping All).
+	LegacyTimeout time.Duration
+	// Quiet suppresses global emitDiag and console step logs when running background batch pings.
+	Quiet bool
 }
 
 func diagTargetListener(tp *TurnParams) string {
@@ -588,7 +620,7 @@ const diagSameDstGap = 220 * time.Millisecond
 
 // diagOldServerTitle — итог для сервера, который не умеет отвечать на пробы.
 func diagOldServerTitle() string {
-	return tr("Old server version — diagnostics unavailable", "Старая версия сервера — диагностика недоступна")
+	return tr("Old server version: diagnostics unavailable", "Старая версия сервера: диагностика недоступна")
 }
 
 // legacyCheckAddr — куда пробовать обычное подключение: порт WG сервера
@@ -715,8 +747,8 @@ var diagRunSeq atomic.Int64
 // у проб свои TURN-аллокации.
 func runDiagnostics(ctx context.Context, cfg *diagConfig, trigger string) diagVerdict {
 	run := time.Now().UnixMilli()*10 + diagRunSeq.Add(1)%10
-	rep := &diagReporter{run: run}
-	emitDiag(diagEvent{Ev: "start", Run: run, Trigger: trigger, Mode: cfg.Listener})
+	rep := &diagReporter{run: run, onEvent: cfg.OnEvent, quiet: cfg.Quiet}
+	rep.emit(diagEvent{Ev: "start", Run: run, Trigger: trigger, Mode: cfg.Listener})
 	triggerLabel := trigger
 	switch trigger {
 	case "auto":
@@ -724,7 +756,9 @@ func runDiagnostics(ctx context.Context, cfg *diagConfig, trigger string) diagVe
 	case "manual":
 		triggerLabel = tr("manual", "по запросу")
 	}
-	log.Printf(tr("[DIAG] ═══ Connection diagnostics (%s) ═══", "[ДИАГ] ═══ Проверка соединения (%s) ═══"), triggerLabel)
+	if !cfg.Quiet {
+		log.Printf(tr("[DIAG] === Connection diagnostics (%s) ===", "[ДИАГ] === Проверка соединения (%s) ==="), triggerLabel)
+	}
 
 	v := cfg.diagnose(ctx, rep)
 	if trigger == "auto" && v.Code == "path_ok" {
@@ -733,16 +767,18 @@ func runDiagnostics(ctx context.Context, cfg *diagConfig, trigger string) diagVe
 		v.Sev = "warn"
 		v.Title = tr("Server reachable, tunnel did not come up", "Сервер доступен, туннель не поднялся")
 		v.Text = tr(
-			"VK passes traffic, the server responds, and the password is valid. This is likely a temporary glitch — try reconnecting. If it persists, try Raw mode.",
-			"VK пропускает трафик, сервер отвечает, пароль действует. Скорее всего, сбой временный — переподключитесь. Если повторяется, попробуйте режим Raw.",
+			"VK passes traffic, the server responds, and the password is valid. This is likely a temporary glitch: try reconnecting. If it persists, try Raw mode.",
+			"VK пропускает трафик, сервер отвечает, пароль действует. Скорее всего, сбой временный: переподключитесь. Если повторяется, попробуйте режим Raw.",
 		)
 	}
 	if v.Facts == nil {
 		v.Facts = map[string]string{}
 	}
-	emitDiag(diagEvent{Ev: "verdict", Run: run, Code: v.Code, Sev: v.Sev, Title: v.Title, Text: v.Text, Actions: v.Actions, Facts: v.Facts})
-	log.Printf(tr("[DIAG] Verdict: %s. %s", "[ДИАГ] Итог: %s. %s"), v.Title, v.Text)
-	emitDiag(diagEvent{Ev: "end", Run: run})
+	rep.emit(diagEvent{Ev: "verdict", Run: run, Code: v.Code, Sev: v.Sev, Title: v.Title, Text: v.Text, Actions: v.Actions, Facts: v.Facts})
+	if !cfg.Quiet {
+		log.Printf(tr("[DIAG] Verdict: %s. %s", "[ДИАГ] Итог: %s. %s"), v.Title, v.Text)
+	}
+	rep.emit(diagEvent{Ev: "end", Run: run})
 	return v
 }
 
@@ -1076,16 +1112,20 @@ func (cfg *diagConfig) diagnose(ctx context.Context, rep *diagReporter) diagVerd
 	// как «пинг» профиля, в любом режиме: удалось — сервер рабочий, просто
 	// старый; пароль при этом верный (иначе сервер не принял бы пакеты).
 	if legacyAddr := cfg.legacyCheckAddr(); len(alive) == 0 && legacyAddr != nil {
-		rep.step("legacy", diagRun, trf("Trying standard connection (WG, port %d)…", "Пробуем обычное подключение (WG, порт %d)…", legacyAddr.Port))
-		lctx, lcancel := context.WithTimeout(ctx, diagLegacyTimeout)
+		rep.step("legacy", diagRun, trf("Trying standard connection (WG, port %d)...", "Пробуем обычное подключение (WG, порт %d)...", legacyAddr.Port))
+		legacyTimeout := cfg.LegacyTimeout
+		if legacyTimeout <= 0 {
+			legacyTimeout = diagLegacyTimeout
+		}
+		lctx, lcancel := context.WithTimeout(ctx, legacyTimeout)
 		ltp := *cfg.TP
 		ltp.NoDTLS, ltp.RawMode = false, false
-		rtt, lerr := RunPing(lctx, &ltp, legacyAddr, creds)
+		rtt, lerr := RunPingWithDevice(lctx, &ltp, legacyAddr, creds, cfg.DeviceID, cfg.Password)
 		lcancel()
 		if lerr == nil {
-			rep.step("server", diagSkip, tr("no reply to probes — old server version", "на пробы не отвечает — старая версия сервера"))
+			rep.step("server", diagSkip, tr("no reply to probes (old server version)", "на пробы не отвечает (старая версия сервера)"))
 			if len(others) > 0 {
-				rep.step("ports", diagSkip, tr("old server — cannot verify", "старый сервер — проверить нельзя"))
+				rep.step("ports", diagSkip, tr("old server: cannot verify", "старый сервер: проверить нельзя"))
 			}
 			rep.step("legacy", diagOK, trf("WG connection works, %d ms", "подключение по WG работает, %d мс", rtt))
 			text := trf(
@@ -1093,7 +1133,7 @@ func (cfg *diagConfig) diagnose(ctx context.Context, rep *diagReporter) diagVerd
 					"However, it runs an older wdtt-server that ignores diagnostic probes, so detailed checks are unavailable. "+
 					"Update the server so diagnostics can pinpoint failures.",
 				"Сервер работает: подключение по WG проходит за %d мс, пароль верный. "+
-					"Но на нём старая версия wdtt-server — она не отвечает на диагностические пробы, поэтому подробная проверка недоступна. "+
+					"Но на нём старая версия wdtt-server: она не отвечает на диагностические пробы, поэтому подробная проверка недоступна. "+
 					"Обновите сервер, чтобы проверка могла называть причины сбоев.",
 				rtt,
 			)
@@ -1183,7 +1223,7 @@ func (cfg *diagConfig) diagnose(ctx context.Context, rep *diagReporter) diagVerd
 					Code:    "bad_relay",
 					Sev:     "warn",
 					Title:   tr("Specific VK TURN server is failing", "Сбоит отдельный TURN-сервер VK"),
-					Text:    trf("The server does not respond via %s, but responds via %s. Usually temporary — try reconnecting. If it persists, pin the working TURN host.", "Через %s сервер не отвечает, а через %s отвечает. Обычно это временно: переподключитесь. Если повторяется — закрепите рабочий TURN-адрес.", badHost, altHost),
+					Text:    trf("The server does not respond via %s, but responds via %s. Usually temporary: try reconnecting. If it persists, pin the working TURN host.", "Через %s сервер не отвечает, а через %s отвечает. Обычно это временно: переподключитесь. Если повторяется, закрепите рабочий TURN-адрес.", badHost, altHost),
 					Actions: []string{"reconnect", "use_turn:" + altHost},
 					Facts:   withFact(facts, "good_turn", altHost),
 				}
@@ -1210,7 +1250,7 @@ func (cfg *diagConfig) diagnose(ctx context.Context, rep *diagReporter) diagVerd
 			Code:  "server_unreachable",
 			Sev:   "error",
 			Title: tr("Server is not responding", "Сервер не отвечает"),
-			Text:  trf("VK passes traffic, but server %s is silent on all ports. The server may be down, the port blocked by a firewall, or VK may be blocking traffic to this IP. The password is not the issue — with a server diag key it would reply even to a wrong password.", "VK пропускает трафик, но сервер %s молчит на всех портах. Сервер выключен, порт закрыт файрволом или VK не пропускает трафик к этому IP. Пароль тут ни при чём — с ключом сервера он ответил бы и на неверный.", cfg.Peer.IP),
+			Text:  trf("VK passes traffic, but server %s is silent on all ports. The server may be down, the port blocked by a firewall, or VK may be blocking traffic to this IP. The password is not the issue: with a server diag key it would reply even to a wrong password.", "VK пропускает трафик, но сервер %s молчит на всех портах. Сервер выключен, порт закрыт файрволом или VK не пропускает трафик к этому IP. Пароль тут ни при чём: с ключом сервера он ответил бы и на неверный.", cfg.Peer.IP),
 			Facts: facts,
 		}
 	}
@@ -1218,7 +1258,7 @@ func (cfg *diagConfig) diagnose(ctx context.Context, rep *diagReporter) diagVerd
 		Code:  "no_reply",
 		Sev:   "error",
 		Title: tr("Server is not responding", "Сервер не отвечает"),
-		Text:  trf("VK passes traffic, but server %s did not respond. Possible causes: wrong password, server down or outdated, port closed, or VK blocking this IP. Ask your administrator for a new link to identify the exact cause.", "VK пропускает трафик, но сервер %s не ответил. Возможные причины: неверный пароль, сервер выключен или устарел, порт закрыт, VK блокирует этот IP. Попросите у администратора новую ссылку — с ней причину можно назвать точно.", cfg.Peer.IP),
+		Text:  trf("VK passes traffic, but server %s did not respond. Possible causes: wrong password, server down or outdated, port closed, or VK blocking this IP. Ask your administrator for a new link to identify the exact cause.", "VK пропускает трафик, но сервер %s не ответил. Возможные причины: неверный пароль, сервер выключен или устарел, порт закрыт, VK блокирует этот IP. Попросите у администратора новую ссылку, чтобы точно определить причину.", cfg.Peer.IP),
 		Facts: facts,
 	}
 }

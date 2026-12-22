@@ -537,6 +537,8 @@ describe("App English default, explanations & settings validation", () => {
         vkAuth={{
           loggedIn: false,
           lastLoginAt: 0,
+          accountId: 0,
+          accountName: "",
           captchaPending: false,
           captchaMode: "",
           accountJoinPending: false,
@@ -627,6 +629,8 @@ describe("App English default, explanations & settings validation", () => {
         vkAuth={{
           loggedIn: false,
           lastLoginAt: 0,
+          accountId: 0,
+          accountName: "",
           captchaPending: false,
           captchaMode: "",
           accountJoinPending: false,
@@ -725,6 +729,8 @@ describe("App English default, explanations & settings validation", () => {
         vkAuth={{
           loggedIn: false,
           lastLoginAt: 0,
+          accountId: 0,
+          accountName: "",
           captchaPending: false,
           captchaMode: "",
           accountJoinPending: false,
@@ -808,6 +814,8 @@ describe("App English default, explanations & settings validation", () => {
     const vkAuth = {
       loggedIn: false,
       lastLoginAt: 0,
+      accountId: 0,
+      accountName: "",
       captchaPending: false,
       captchaMode: "",
       accountJoinPending: false,
@@ -856,7 +864,7 @@ describe("App English default, explanations & settings validation", () => {
     expect(screen.getByRole("checkbox", { name: /Direct No-DTLS/i })).not.toBeDisabled();
     expect(screen.getByLabelText(/Power \(Threads\)/i)).not.toBeDisabled();
     expect(screen.getByRole("button", { name: /Update Subscriptions/i })).not.toBeDisabled();
-    expect(screen.getByRole("button", { name: /^Ping$/i })).toBeDisabled();
+    expect(screen.getByRole("button", { name: /Check \/ Ping/i })).toBeDisabled();
     fireEvent.click(screen.getByRole("radio", { name: "UDP" }));
     expect(connectUpdateSpy).toHaveBeenCalledWith(expect.objectContaining({ turnTransport: "udp" }));
     unmount();
@@ -994,6 +1002,8 @@ describe("App English default, explanations & settings validation", () => {
     const vkLoggedOut = {
       loggedIn: false,
       lastLoginAt: 0,
+      accountId: 0,
+      accountName: "",
       captchaPending: false,
       captchaMode: "",
       accountJoinPending: false,
@@ -1179,6 +1189,8 @@ describe("App English default, explanations & settings validation", () => {
     const vkAuth = {
       loggedIn: false,
       lastLoginAt: 0,
+      accountId: 0,
+      accountName: "",
       captchaPending: false,
       captchaMode: "",
       accountJoinPending: false,
@@ -1334,6 +1346,8 @@ describe("App English default, explanations & settings validation", () => {
     const vkAuth = {
       loggedIn: false,
       lastLoginAt: 0,
+      accountId: 0,
+      accountName: "",
       captchaPending: false,
       captchaMode: "",
       accountJoinPending: false,
@@ -1477,6 +1491,8 @@ describe("App English default, explanations & settings validation", () => {
         vkAuth={{
           loggedIn: false,
           lastLoginAt: 0,
+          accountId: 0,
+          accountName: "",
           captchaPending: false,
           captchaMode: "",
           accountJoinPending: false,
@@ -1730,6 +1746,8 @@ describe("App English default, explanations & settings validation", () => {
         vkAuth={{
           loggedIn: false,
           lastLoginAt: 0,
+          accountId: 0,
+          accountName: "",
           captchaPending: false,
           captchaMode: "",
           accountJoinPending: false,
@@ -1877,6 +1895,8 @@ describe("App English default, explanations & settings validation", () => {
         vkAuth={{
           loggedIn: false,
           lastLoginAt: 0,
+          accountId: 0,
+          accountName: "",
           captchaPending: false,
           captchaMode: "",
           accountJoinPending: false,
@@ -2007,6 +2027,8 @@ describe("App English default, explanations & settings validation", () => {
     const vkAuth = {
       loggedIn: false,
       lastLoginAt: 0,
+      accountId: 0,
+      accountName: "",
       captchaPending: false,
       captchaMode: "",
       accountJoinPending: false,
@@ -2347,6 +2369,8 @@ describe("App English default, explanations & settings validation", () => {
       vi.spyOn(api.auth, "GetVKAuthState").mockResolvedValue({
         loggedIn: false,
         lastLoginAt: 0,
+        accountId: 0,
+        accountName: "",
         captchaPending: false,
         captchaMode: "",
         accountJoinPending: false,
@@ -2377,6 +2401,322 @@ describe("App English default, explanations & settings validation", () => {
     } finally {
       spies.forEach((s) => s.mockRestore());
       reconnectSpy.mockRestore();
+    }
+  });
+
+  it("ConnectPage displays verified VK account name, supports Check Session, and generates VK call hash", async () => {
+    const verifySpy = vi.spyOn(api.auth, "VerifyVKSession").mockResolvedValue({
+      loggedIn: true,
+      lastLoginAt: 1700000000,
+      accountId: 424242,
+      accountName: "Anastasia Rybakova",
+      captchaPending: false,
+      captchaMode: "",
+      accountJoinPending: false,
+      accountJoinLink: "",
+    });
+    const genHashSpy = vi
+      .spyOn(api.auth, "GenerateVKCallHash")
+      .mockResolvedValue("FreshGeneratedHash987654");
+    const toasts: string[] = [];
+
+    try {
+      render(
+        <ConnectPage
+          lang="en"
+          settings={{
+            theme: "dark",
+            language: "en",
+            minimizeToTray: true,
+            startMinimized: false,
+            autoStart: false,
+            autoConnect: false,
+            verboseLogs: false,
+            logsAutoScroll: true,
+            activeProfileId: "p-acc",
+            activeGroupId: "default",
+            mode: "vpn",
+            noDtls: false,
+            obfsMode: "audio",
+            turnTransport: "tcp",
+            turnHosts: "",
+            turnPort: "",
+            vkAuthMode: "account",
+            vkAnonPath: "vkcalls",
+            captchaMode: "auto",
+            workers: 18,
+            accountPerHash: 8,
+            goDns: "yandex",
+            dnsFallback: ["77.88.8.8", "1.1.1.1"],
+            customDns: "",
+            blockOutsideDns: false,
+            socksAddr: "127.0.0.1:1080",
+            socksAuth: false,
+            socksUser: "",
+            socksPass: "",
+            setSystemProxy: false,
+            diagAuto: true,
+            defaultDirectPort: 56002,
+            defaultRawPort: 56003,
+            connectTimeoutEnabled: true,
+            autoRecoverDeadTunnel: true,
+            bypassMode: "all",
+            bypassRules: "",
+            whitelistRules: "",
+            bypassRuGeoIp: false,
+            subAutoUpdateIntervalHours: 3,
+            subAutoUpdateOnStartup: true,
+            updateCheckEnabled: false,
+            updateRepo: "AnarogTheDragon/BetterPWDTT",
+            lastUpdateCheckAt: 0,
+          }}
+          profiles={[
+            {
+              id: "p-acc",
+              name: "Finland",
+              groupId: "default",
+              subscriptionId: "",
+              serverAddr: "rtc-fi1.example.com:56000",
+              directPort: 0,
+              rawPort: 0,
+              password: "secret",
+              hashes: [],
+              workers: 9,
+              diagKey: "",
+              modeOverride: "",
+              obfsOverride: "",
+              noDtlsOverride: "",
+              adminPort: 0,
+              adminPin: "",
+              sortOrder: 0,
+              createdAt: 1,
+              updatedAt: 1,
+              lastLatencyMs: 0,
+            },
+          ]}
+          tunnel={{
+            state: "disconnected",
+            profileId: "",
+            profileName: "",
+            serverAddr: "",
+            mode: "vpn",
+            vkAuthMode: "account",
+            activeWorkers: 0,
+            bytesUp: 0,
+            bytesDown: 0,
+            upBps: 0,
+            downBps: 0,
+            connectedSince: 0,
+            pendingReconnect: false,
+          }}
+          vkAuth={{
+            loggedIn: true,
+            lastLoginAt: 1700000000,
+            accountId: 424242,
+            accountName: "Anastasia Rybakova",
+            captchaPending: false,
+            captchaMode: "",
+            accountJoinPending: false,
+            accountJoinLink: "",
+          }}
+          onUpdateSettings={vi.fn(async () => {})}
+          onOpenImport={vi.fn()}
+          onToast={(m) => toasts.push(m)}
+        />,
+      );
+
+      expect(screen.getByText(/VK account connected: Anastasia Rybakova/i)).toBeInTheDocument();
+
+      fireEvent.click(screen.getByRole("button", { name: /Check Session/i }));
+      await waitFor(() => {
+        expect(verifySpy).toHaveBeenCalledTimes(1);
+      });
+      expect(toasts.some((m) => m.includes("Anastasia Rybakova"))).toBe(true);
+
+      // Open Edit Hashes modal and click Generate VK Call Link
+      fireEvent.click(screen.getAllByRole("button", { name: /VK Hashes/i })[0]);
+      const genBtn = await screen.findByRole("button", { name: /Generate VK Call Link/i });
+      fireEvent.click(genBtn);
+      await waitFor(() => {
+        expect(genHashSpy).toHaveBeenCalledTimes(1);
+      });
+      const textarea = screen.getByLabelText(/VK Hashes/i) as HTMLTextAreaElement;
+      await waitFor(() => {
+        expect(textarea.value).toContain("FreshGeneratedHash987654");
+      });
+    } finally {
+      verifySpy.mockRestore();
+      genHashSpy.mockRestore();
+    }
+  });
+
+  it("ProfilesPage opens step-by-step ServerCheckModal for a single server while Ping All stays silent in background", async () => {
+    const startDiagSpy = vi.spyOn(api.diagnostics, "StartDiagnostics").mockResolvedValue();
+    const stopDiagSpy = vi.spyOn(api.diagnostics, "StopDiagnostics").mockResolvedValue();
+    const pingAllSpy = vi.spyOn(api.diagnostics, "PingAllProfiles").mockResolvedValue([
+      { profileId: "p-fi", name: "Finland", latencyMs: 158, error: "" },
+      { profileId: "p-nl", name: "Netherlands", latencyMs: -1, error: "Server is not responding" },
+    ]);
+    const statusSpy = vi.spyOn(api.profiles, "FetchProfileStatuses").mockResolvedValue({});
+    const onRefresh = vi.fn(async () => {});
+
+    const sampleProfiles = [
+      {
+        id: "p-fi",
+        name: "Finland",
+        groupId: "default",
+        subscriptionId: "",
+        serverAddr: "153.51.191.48:56000",
+        directPort: 56002,
+        rawPort: 56003,
+        password: "secret",
+        hashes: [],
+        workers: 16,
+        diagKey: "somekey",
+        modeOverride: "",
+        obfsOverride: "",
+        noDtlsOverride: "",
+        adminPort: 56002,
+        adminPin: "",
+        sortOrder: 0,
+        createdAt: 1,
+        updatedAt: 1,
+        lastLatencyMs: 0,
+      },
+      {
+        id: "p-nl",
+        name: "Netherlands",
+        groupId: "default",
+        subscriptionId: "",
+        serverAddr: "153.51.180.170:56000",
+        directPort: 56002,
+        rawPort: 56003,
+        password: "secret",
+        hashes: [],
+        workers: 16,
+        diagKey: "somekey",
+        modeOverride: "",
+        obfsOverride: "",
+        noDtlsOverride: "",
+        adminPort: 56002,
+        adminPin: "",
+        sortOrder: 1,
+        createdAt: 1,
+        updatedAt: 1,
+        lastLatencyMs: 0,
+      },
+    ];
+
+    try {
+      render(
+        <ProfilesPage
+          lang="en"
+          settings={{
+            theme: "dark",
+            language: "en",
+            minimizeToTray: true,
+            startMinimized: false,
+            autoStart: false,
+            autoConnect: false,
+            verboseLogs: false,
+            logsAutoScroll: true,
+            activeProfileId: "p-fi",
+            activeGroupId: "default",
+            mode: "vpn",
+            noDtls: false,
+            obfsMode: "audio",
+            turnTransport: "tcp",
+            turnHosts: "",
+            turnPort: "",
+            vkAuthMode: "teams",
+            vkAnonPath: "vkcalls",
+            captchaMode: "auto",
+            workers: 18,
+            accountPerHash: 8,
+            goDns: "yandex",
+            dnsFallback: ["77.88.8.8", "1.1.1.1"],
+            customDns: "",
+            blockOutsideDns: false,
+            socksAddr: "127.0.0.1:1080",
+            socksAuth: false,
+            socksUser: "",
+            socksPass: "",
+            setSystemProxy: false,
+            diagAuto: true,
+            defaultDirectPort: 56002,
+            defaultRawPort: 56003,
+            connectTimeoutEnabled: true,
+            autoRecoverDeadTunnel: true,
+            bypassMode: "all",
+            bypassRules: "",
+            whitelistRules: "",
+            bypassRuGeoIp: false,
+            subAutoUpdateIntervalHours: 3,
+            subAutoUpdateOnStartup: true,
+            updateCheckEnabled: false,
+            updateRepo: "AnarogTheDragon/BetterPWDTT",
+            lastUpdateCheckAt: 0,
+          }}
+          profiles={sampleProfiles}
+          groups={[
+            {
+              id: "default",
+              name: "Default",
+              subscriptionId: "",
+              subscriptionUrl: "",
+              collapsed: false,
+              sortOrder: 0,
+            },
+          ]}
+          subscriptions={[]}
+          tunnel={{
+            state: "disconnected",
+            profileId: "",
+            profileName: "",
+            serverAddr: "",
+            mode: "vpn",
+            vkAuthMode: "teams",
+            activeWorkers: 0,
+            bytesUp: 0,
+            bytesDown: 0,
+            upBps: 0,
+            downBps: 0,
+            connectedSince: 0,
+            pendingReconnect: false,
+          }}
+          onRefresh={onRefresh}
+          onToast={vi.fn()}
+          importOpen={false}
+          setImportOpen={vi.fn()}
+          initialImportText=""
+        />,
+      );
+
+      // 1. Background Ping All must NOT open ServerCheckModal and must display latency & Error badges.
+      fireEvent.click(screen.getByRole("button", { name: /Ping All/i }));
+      await waitFor(() => {
+        expect(pingAllSpy).toHaveBeenCalledTimes(1);
+      });
+      expect(startDiagSpy).not.toHaveBeenCalled();
+      expect(await screen.findByText("158 ms")).toBeInTheDocument();
+      expect(screen.getByText(/^error$/i)).toBeInTheDocument();
+      expect(screen.getByText("Server is not responding")).toBeInTheDocument();
+
+      // 2. Single-server Check button opens the interactive step-by-step ServerCheckModal.
+      fireEvent.click(
+        screen.getByRole("button", {
+          name: /step-by-step connection check.*\(Finland\)/i,
+        }),
+      );
+      await waitFor(() => {
+        expect(startDiagSpy).toHaveBeenCalledWith("p-fi");
+      });
+      expect(await screen.findByText(/Checking connection/i)).toBeInTheDocument();
+    } finally {
+      startDiagSpy.mockRestore();
+      stopDiagSpy.mockRestore();
+      pingAllSpy.mockRestore();
+      statusSpy.mockRestore();
     }
   });
 });

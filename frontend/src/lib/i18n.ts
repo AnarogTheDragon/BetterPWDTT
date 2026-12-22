@@ -38,14 +38,14 @@ const en = {
   importLink: "Import Link / JSON",
   pasteHint: "Ctrl+V to quick-import qwdtt:// or wdtt://",
   vkAnonDisabledMsg:
-    "VK disabled anonymous call join — switch to VK Teams or VK Account auth.",
+    "VK disabled anonymous call join: switch to VK Teams or VK Account auth.",
   recoveryBannerPrefix: "Settings safety check:",
 
   // Connect page
-  pingLatency: "Ping",
+  pingLatency: "Check / Ping",
   pingActiveTooltip:
-    "Measures real handshake response time to the active server without starting the VPN.",
-  pingFailed: "Ping failed",
+    "Runs a live step-by-step check of VK TURN, server ports, password, and packet size for the active server.",
+  pingFailed: "Check failed",
   updateSubsBtn: "Update Subscriptions",
   updatingSubsBtn: "Updating...",
   updateSubsTooltip:
@@ -68,7 +68,7 @@ const en = {
     "Enter one VK call link or hash per line (or comma-separated). Required when using Links or Account mode.",
   hashesSavedToast: "VK hashes saved",
   noHashesWarning:
-    "Active profile has 0 VK hashes — add at least one VK call link/hash before connecting in Links or Account mode.",
+    "Active profile has 0 VK hashes: add at least one VK call link/hash before connecting in Links or Account mode.",
   powerLabel: "Power (Threads)",
   threadsPerCallLabel: "Threads (1 call)",
   teamsCallsHintPrefix: "Calls to be created:",
@@ -78,7 +78,7 @@ const en = {
   accountThreadsHint:
     "Recommended: 8 threads (max 9 for 1 call; keeps a 2-slot safety margin under VK's limit).",
   accountThreadsMaxWarn:
-    "9 threads (1 call) leaves no safety reserve under VK's 10-slot limit — 8 recommended.",
+    "9 threads (1 call) leaves no safety reserve under VK's 10-slot limit - 8 recommended.",
   accountMultiHashNote: "Total across links:",
   obfsAudioShort: "Audio",
   obfsVideoShort: "Video",
@@ -95,6 +95,16 @@ const en = {
     "Uses your own VK call links with a signed-in VK account. Use a separate burner VK account, never your main account: we are not responsible for VK restrictions such as account freezes.",
   vkAuthSincePrefix: "Signed in:",
   vkNeedsAuthDesc: "Sign in via WebView2 before connecting in Account mode.",
+  vkVerifyBtn: "Check Session",
+  vkVerifyingBtn: "Checking...",
+  vkVerifyOkToast: "VK session verified:",
+  vkVerifyFailToast: "VK session not active - please sign in to VK.",
+  vkGenerateHashBtn: "Generate VK Call Link",
+  vkGeneratingHashBtn: "Generating...",
+  vkGenerateHashTooltip:
+    "Create a fresh VK call link directly from your signed-in VK account (calls.start) and append it to the list.",
+  vkHashGeneratedToast: "New VK call link generated and added to the list",
+  vkSignInSwitch: "Re-sign in",
   tunnelModeLegend: "Tunnel Mode",
   tunnelModeVpn: "WireGuard",
   tunnelModeRaw: "Raw-IP",
@@ -153,7 +163,7 @@ const en = {
   profileRemovedDuringPickEmptyToast:
     "That server was just removed by a subscription update.",
   captchaAlertText:
-    "VK captcha verification required — you can open the window manually.",
+    "VK captcha verification required - you can open the window manually.",
   joinAlertText: "Waiting for confirmation inside the VK call window.",
   openChallenge: "Open VK / Captcha window",
   quotaTitlePrefix: "Access Quota",
@@ -382,7 +392,31 @@ const en = {
   colStep: "Step",
   colDetails: "Details",
   diagLockedBanner:
-    "Tunnel is active — disconnect before running diagnostics, hash checks, DNS probes, or pings.",
+    "Tunnel is active: disconnect before running diagnostics, hash checks, DNS probes, or pings.",
+  diagSingleCheckTooltip:
+    "Run a step-by-step connection check for this server (VK TURN, ports, password, and large packets).",
+  diagCheckingTitle: "Checking connection",
+  diagStartingSubtitle: "Preparing VK TURN relay and server probes...",
+  diagInProgressSubtitle: "Checking...",
+  diagOnDemandLabel: "on demand",
+  diagTimelineAria: "Server check steps",
+  diagFactServer: "Server",
+  diagFactMode: "Mode",
+  diagFactTurn: "VK TURN",
+  diagFactLatency: "Latency to server",
+  diagFactServerKey: "Server key in link",
+  diagFactPresent: "present",
+  diagFactAbsent: "absent",
+  diagCopyReportBtn: "Report",
+  diagReportCopied: "Report copied",
+  diagReportCopyFailed: "Copy failed",
+  diagCheckAgainBtn: "Check again",
+  diagActionSwitchTcp: "Switch TURN to TCP",
+  diagActionSwitchUdp: "Switch TURN to UDP",
+  diagActionSwitchRaw: "Switch to Raw-IP",
+  diagActionSwitchWg: "Switch to WG (DTLS)",
+  diagActionPinTurn: "Use TURN",
+  diagActionAppliedToast: "Setting updated, re-checking server...",
   hashCheckModeLegend: "Verification method",
   hashCheckAccountModeOpt: "VK Account (requires sign-in)",
   hashCheckAnonModeOpt: "VK Links (Anonymous)",
@@ -606,7 +640,7 @@ const en = {
     "Blocks plaintext outbound DNS (UDP/TCP port 53 on IPv4 & IPv6) outside the VPN adapter using a dynamic Windows WFP session while connected. Prevents Windows SMHNR router leaks and IPv6 DNS hijacking by Russian ISPs, and removes itself automatically on disconnect or crash without affecting other VPNs.",
   directPortLabel: "Default Direct No-DTLS Port",
   directPortHint:
-    "Default server UDP port for Direct AEAD mode without DTLS when omitted by subscription/profile (1-65535, must differ from Raw port; qWDTT default: 56002 UDP — does not conflict with Admin HTTPS TCP 56002).",
+    "Default server UDP port for Direct AEAD mode without DTLS when omitted by subscription/profile (1-65535, must differ from Raw port; qWDTT default: 56002 UDP, does not conflict with Admin HTTPS TCP 56002).",
   rawPortLabel: "Default Raw-IP Port",
   rawPortHint:
     "Default server UDP port for Raw-IP TUN mode and VPS deploy when omitted by subscription/profile (1-65535; qWDTT default: 56003 UDP).",
@@ -750,13 +784,13 @@ const ru: Record<keyof typeof en, string> = {
   importLink: "Импорт ссылки / JSON",
   pasteHint: "Ctrl+V для быстрого импорта qwdtt:// или wdtt://",
   vkAnonDisabledMsg:
-    "VK отключил анонимный вход — переключитесь на VK Teams или Аккаунт VK.",
+    "VK отключил анонимный вход: переключитесь на VK Teams или Аккаунт VK.",
   recoveryBannerPrefix: "Проверка настроек:",
 
-  pingLatency: "Пинг",
+  pingLatency: "Проверить",
   pingActiveTooltip:
-    "Измеряет реальную задержку отклика до выбранного сервера без запуска VPN.",
-  pingFailed: "Пинг не прошёл",
+    "Запускает пошаговую проверку активного сервера (TURN VK, порты, пароль и крупные пакеты) без включения VPN.",
+  pingFailed: "Ошибка проверки",
   updateSubsBtn: "Обновить подписки",
   updatingSubsBtn: "Обновление...",
   updateSubsTooltip:
@@ -779,7 +813,7 @@ const ru: Record<keyof typeof en, string> = {
     "Введите по одной ссылке или хешу звонка VK в строке (или через запятую). Нужно для режимов Ссылки и Аккаунт.",
   hashesSavedToast: "VK хеши сохранены",
   noHashesWarning:
-    "У активного профиля 0 VK хешей — добавьте хотя бы один хеш звонка для подключения в режиме Ссылки или Аккаунт.",
+    "У активного профиля 0 VK хешей: добавьте хотя бы один хеш звонка для подключения в режиме Ссылки или Аккаунт.",
   powerLabel: "Мощность (потоки)",
   threadsPerCallLabel: "Потоков (1 звонок)",
   teamsCallsHintPrefix: "Звонков будет создано:",
@@ -806,6 +840,16 @@ const ru: Record<keyof typeof en, string> = {
     "Использует ваши ссылки на звонки с входом через аккаунт VK. Лучше отдельный аккаунт, не основной: за ограничения VK, например заморозку, мы не отвечаем.",
   vkAuthSincePrefix: "Вход выполнен:",
   vkNeedsAuthDesc: "Перед подключением в режиме Аккаунт войдите в VK через встроенное окно.",
+  vkVerifyBtn: "Проверить сессию",
+  vkVerifyingBtn: "Проверка...",
+  vkVerifyOkToast: "Сессия VK подтверждена:",
+  vkVerifyFailToast: "Сессия VK не активна - выполните вход в VK.",
+  vkGenerateHashBtn: "Создать ссылку VK",
+  vkGeneratingHashBtn: "Создание...",
+  vkGenerateHashTooltip:
+    "Создать новую ссылку на звонок VK напрямую из вашего аккаунта (calls.start) и добавить её в список.",
+  vkHashGeneratedToast: "Новая ссылка на звонок VK создана и добавлена в список",
+  vkSignInSwitch: "Перевойти",
   tunnelModeLegend: "Режим туннеля",
   tunnelModeVpn: "WireGuard",
   tunnelModeRaw: "Raw-IP",
@@ -864,7 +908,7 @@ const ru: Record<keyof typeof en, string> = {
   profileRemovedDuringPickEmptyToast:
     "Этот сервер был удалён при обновлении подписки.",
   captchaAlertText:
-    "Требуется проверка капчи VK — окно можно открыть вручную.",
+    "Требуется проверка капчи VK - окно можно открыть вручную.",
   joinAlertText: "Ожидание подтверждения входа/звонка в окне VK.",
   openChallenge: "Открыть окно VK / Капчи",
   quotaTitlePrefix: "Статус доступа",
@@ -1089,7 +1133,31 @@ const ru: Record<keyof typeof en, string> = {
   colStep: "Шаг",
   colDetails: "Детали",
   diagLockedBanner:
-    "Туннель активен — отключитесь перед запуском диагностики, проверки хешей, DNS-теста или пинга.",
+    "Туннель активен: отключитесь перед запуском диагностики, проверки хешей, DNS-теста или пинга.",
+  diagSingleCheckTooltip:
+    "Пошаговая проверка этого сервера (TURN VK, порты, пароль и крупные пакеты).",
+  diagCheckingTitle: "Проверяем соединение",
+  diagStartingSubtitle: "Подготовка relay VK TURN и проб сервера...",
+  diagInProgressSubtitle: "Идёт проверка...",
+  diagOnDemandLabel: "по запросу",
+  diagTimelineAria: "Шаги проверки сервера",
+  diagFactServer: "Сервер",
+  diagFactMode: "Режим",
+  diagFactTurn: "TURN VK",
+  diagFactLatency: "Задержка до сервера",
+  diagFactServerKey: "Ключ сервера в ссылке",
+  diagFactPresent: "есть",
+  diagFactAbsent: "нет",
+  diagCopyReportBtn: "Отчёт",
+  diagReportCopied: "Отчёт скопирован",
+  diagReportCopyFailed: "Не удалось скопировать",
+  diagCheckAgainBtn: "Проверить снова",
+  diagActionSwitchTcp: "Переключить TURN на TCP",
+  diagActionSwitchUdp: "Переключить TURN на UDP",
+  diagActionSwitchRaw: "Перейти на Raw-IP",
+  diagActionSwitchWg: "Перейти на WG (DTLS)",
+  diagActionPinTurn: "Выбрать TURN",
+  diagActionAppliedToast: "Настройка применена, повторяю проверку...",
   hashCheckModeLegend: "Способ проверки",
   hashCheckAccountModeOpt: "Аккаунт VK (через вход)",
   hashCheckAnonModeOpt: "Ссылки VK (Анонимный)",
@@ -1310,7 +1378,7 @@ const ru: Record<keyof typeof en, string> = {
     "Блокирует открытые исходящие DNS-запросы (UDP/TCP порт 53 по IPv4 и IPv6) вне VPN-адаптера через динамическую сессию Windows WFP на время подключения. Устраняет утечки Windows SMHNR на роутер и перехват IPv6 DNS провайдером, автоматически снимается при отключении или сбое и не мешает другим VPN.",
   directPortLabel: "Порт Direct No-DTLS по умолчанию",
   directPortHint:
-    "UDP-порт сервера для Direct AEAD без DTLS, если он не задан в подписке/профиле (1-65535, не должен совпадать с Raw; стандарт qWDTT: 56002 UDP — не конфликтует с Admin HTTPS TCP 56002).",
+    "UDP-порт сервера для Direct AEAD без DTLS, если он не задан в подписке/профиле (1-65535, не должен совпадать с Raw; стандарт qWDTT: 56002 UDP, не конфликтует с Admin HTTPS TCP 56002).",
   rawPortLabel: "Порт Raw-IP по умолчанию",
   rawPortHint:
     "UDP-порт сервера для Raw-IP TUN и деплоя, если он не задан в подписке/профиле (1-65535; стандарт qWDTT: 56003 UDP).",
@@ -1319,7 +1387,7 @@ const ru: Record<keyof typeof en, string> = {
     "Автоматически запускает проверку доступности TURN и ключей сервера при отсутствии входящего трафика.",
   noDtlsDefaultLabel: "Direct No-DTLS по умолчанию (без DTLS-рукопожатия до VPS)",
   noDtlsDefaultHint:
-    "Работает на участке между VK TURN и вашим VPS как при UDP, так и при TCP TURN-транспорте. ВЫКЛ — DTLS + двойное шифрование на DTLS-порт (по умолчанию 56000). ВКЛ — RTP-AEAD напрямую на Direct-порт (по умолчанию 56002 UDP, нужен -listen-direct); в Raw-IP DTLS всегда выкл., используется Raw-порт (по умолчанию 56003 UDP, нужен -listen-raw).",
+    "Работает на участке между VK TURN и вашим VPS как при UDP, так и при TCP TURN-транспорте. ВЫКЛ: DTLS + двойное шифрование на DTLS-порт (по умолчанию 56000). ВКЛ: RTP-AEAD напрямую на Direct-порт (по умолчанию 56002 UDP, нужен -listen-direct); в Raw-IP DTLS всегда выкл., используется Raw-порт (по умолчанию 56003 UDP, нужен -listen-raw).",
 
   secSocksTitle: "Настройки локального SOCKS5",
   socksAddrLabel: "Локальный адрес SOCKS5",
@@ -1355,7 +1423,7 @@ const ru: Record<keyof typeof en, string> = {
     "Включено по умолчанию. Если работавший туннель потерял все воркеры на 45 секунд (или диагностика подтвердила, что сервер/порт/пароль перестали отвечать), программа закрывает мёртвый туннель для возврата интернета, обновляет подписку и автоматически переподключается к обновлённому или следующему серверу (макс. 2 попытки).",
   verboseLogsLabel: "Режим Debug (запись логов из ОЗУ на диск при выходе)",
   verboseLogsHint:
-    "По умолчанию выключено. Логи всегда хранятся только в оперативной памяти (ОЗУ). Когда Debug включён, все события сохраняются в файл с датой и временем только при закрытии программы; когда выключен — на диск ничего не пишется (берегите SSD).",
+    "По умолчанию выключено. Логи всегда хранятся только в оперативной памяти (ОЗУ). Когда Debug включён, все события сохраняются в файл с датой и временем только при закрытии программы; когда выключен, на диск ничего не пишется (берегите SSD).",
   autoScrollSettingLabel: "Автопрокрутка в журнале логов",
   autoScrollSettingHint:
     "Автоматически прокручивает экран логов к новым записям и сохраняет состояние между перезапусками.",
