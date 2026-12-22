@@ -7,8 +7,8 @@ BetterPWDTT pairs the desktop ergonomics of [**PWDTT**](https://github.com/lumin
 Desktop **BetterPWDTT** and Android **qWDTT** clients are fully protocol-compatible and can manage and connect to the exact same VPS servers.
 
 > **Download:** Grab the latest Windows builds from [**GitHub Releases**](https://github.com/AnarogTheDragon/BetterPWDTT/releases):
-> - **`BetterPWDTT.exe`** — Main Windows Desktop Client (`requireAdministrator`)
-> - **`cmd_betterpwdtt.exe`** — Optional headless SOCKS5 CLI binary for command-line testing and automation
+> - **`BetterPWDTT.exe`** - Main Windows Desktop Client (`requireAdministrator`)
+> - **`cmd_betterpwdtt.exe`** - Optional headless SOCKS5 CLI binary for command-line testing and automation
 
 ---
 
@@ -24,36 +24,41 @@ Desktop **BetterPWDTT** and Android **qWDTT** clients are fully protocol-compati
 
 ## 1. General Description & Features
 
-### Connect Dashboard & Transports
+### Connect Dashboard, Transports & Reliability
 - **Three Tunnel Modes:**
   - **WireGuard (`vpn`):** System-wide Windows VPN via embedded `wintun.dll` and `wireguard-go` (`0.0.0.0/1` + `128.0.0.0/1` split default).
   - **Raw-IP TUN (`rawtun`):** Low-overhead Raw-IP Wintun packet bridge bypassing WireGuard framing.
   - **SOCKS5 Proxy (`socks`):** Userspace WireGuard `netstack` proxy (`127.0.0.1:1080` default) with optional automatic Windows WinINet system proxy switching (`SetWindowsSystemProxy`).
-- **RTP Obfuscation & Relay Controls:** Choose **`Audio` (OPUS)**, **`Video` (VP8)**, or **`Mixed` (`unified`)** obfuscation, **Direct No-DTLS** AEAD, and **TURN `UDP` / `TCP`** radio switching directly on the **Connect** tab (automatically locked while a tunnel is active so live connections cannot be broken mid-session).
+- **RTP Obfuscation & TURN Relay Controls:** Choose **`Audio` (OPUS)**, **`Video` (VP8)**, or **`Mixed` (`unified`)** obfuscation, **Direct No-DTLS** AEAD, and **TURN `TCP` (default) / `UDP`** radio switching directly on the **Connect** tab.
+- **Immutable Active Session & Unlocked Settings:** The running tunnel operates on a frozen snapshot of its profile and settings. Non-tunnel preferences (theme, language, logs, tray, auto-start, subscription schedule) apply **immediately** while connected; tunnel, DNS, routing, and server changes save **instantly** without interrupting your connection and show a one-click **Reconnect Now** banner when ready to apply.
 - **Adaptive Power / Threads Stepped Slider:**
-  - **VK Teams / VK Links:** `9–54` threads (step `9`, default `18`) with live call / worker-group calculation (**Recommended:** `18–36` threads).
-  - **VK Account:** `1–9` threads per call (**max `9`**, **recommended `8`** with a safety margin under VK's slot limit), live VK account sign-in status, inline **Sign in to VK** / **Clear VK Session** controls, and burner-account freeze warning.
-- **One-Click Subscription Refresh on Connect:** Includes an **Update Subscriptions** button directly in the **Connect** header so server feeds, expiry dates, and data caps update without switching tabs.
+  - **VK Teams / VK Links:** `9-54` threads (step `9`, default `18`) with live call / worker-group calculation (**Recommended:** `18-36` threads).
+  - **VK Account:** `1-9` threads per call (**max `9`**, **recommended `8`** with a safety margin under VK's slot limit), live VK account sign-in status, inline **Sign in to VK** / **Clear VK Session** controls, and burner-account freeze warning.
 - **Connect Watchdog (15s Timeout):** Enabled by default (`ConnectTimeoutEnabled`), automatically disconnecting and reporting an error if a server stalls in `Connecting...` for more than 15 seconds (e.g., selecting `WireGuard + No-DTLS` against a server that does not expose a Direct No-DTLS listener).
-- **Profile Overrides & Inline VK Hashes:** Edit hashes directly via `# VK Hashes`, while profile-specific overrides (`modeOverride`, `obfsOverride`, `noDtlsOverride`) are highlighted with a `Server override` badge so server instructions stay intact.
+- **Dead-Tunnel Auto-Recovery:** Enabled by default (`AutoRecoverDeadTunnel`). If an established tunnel drops to `0` active workers for 45 seconds (or `NetDiag` confirms a dead server/port/password; OS sleep/hibernate clock jumps are ignored), BetterPWDTT closes the dead tunnel first to unlock normal internet, refreshes its subscription, and reconnects to the updated server or fails over to the next server in the same subscription (hard cap of 2 attempts).
+- **Profile Overrides & Inline Controls:** Edit server ports (`Ports`) and VK call hashes (`VK Hashes`) directly on Connect; profile-specific overrides (`modeOverride`, `obfsOverride`, `noDtlsOverride`) are highlighted with a `Server override` badge so server instructions stay intact.
 
-### DNS & Leak Prevention (qWDTT Parity)
+### Split Routing & Russia Mode
+- **One-Click Russia Mode (Offline RU GeoIP):** Keeps Russian services (banks, Gosuslugi, Yandex, VK, Ozon, Wildberries, Avito) on your direct ISP connection while routing YouTube, Facebook, Instagram, X, Bluesky, Discord, and all foreign traffic through VPN. Powered by an embedded offline **RIPE NCC** Russian IPv4 dataset (`8,707` CIDRs, zero external downloads) applied via native Windows IP Helper APIs (`CreateIpForwardEntry2` / `DeleteIpForwardEntry2`).
+- **Separate Bypass & Whitelist Lists (Up to 10,000 Rules):** Direct-bypass rules (`bypassRules`) and VPN-only rules (`whitelistRules`) are stored separately so switching between **All Traffic via VPN**, **Russia Mode / Bypass**, and **Only Blocked Sites via VPN (Whitelist)** never mixes lists up. Supports IPv4, CIDR, wildcard IPv4, and domain rules (up to `10,000` rules / `25,000` resolved IPv4 CIDRs / `512 KB` per list) with instant auto-save (no Save button) and a safe read-only **Test & Resolve Rules** dry-run preview.
+
+### DNS & Leak Prevention (qWDTT Parity + ISP Interception Guard)
 - **Go Internal DNS / DoH Chain** for VK discovery (`login.vk.ru`, `api.vk.me`):
   - **UDP (`:53`):** System / Operator DNS, Yandex DNS, Cloudflare, Google DNS, AdGuard DNS, Quad9, or `custom:IP[:port]`.
   - **DoH (`HTTPS`):** Yandex DoH, Cloudflare DoH, Google DoH, AdGuard DoH, Quad9 DoH, `doh:https://...`, or direct `https://...` URLs.
-- Auto-discovers physical Windows adapter DNS servers (`DiscoverWindowsDNSAndGateway`) into `DNSFallback`.
-- Binds BetterPWDTT's internal GoDNS and bypass-domain sockets directly to the physical IPv4 interface via Windows `IP_UNICAST_IF` (`core.DialDNSContext`) instead of creating system-wide DNS bypass routes—preventing browser/OS tunnel DNS leaks while applying optional **`CustomDNS`** overrides inside Wintun and SOCKS5 `netstack`.
+- **Dynamic Windows WFP DNS Leak Guard (`BlockOutsideDNS`):** Optional Windows Filtering Platform rule active while connected that blocks plaintext IPv4/IPv6 port 53 outside Wintun, neutralizing ISP UDP/53 DNS hijacking (such as NSDI redirection returning fake `NXDOMAIN` answers) and Windows SMHNR leaks, with automatic cleanup on disconnect or crash.
+- Auto-discovers physical Windows adapter DNS servers (`DiscoverWindowsDNSAndGateway`) into `DNSFallback`, binds internal GoDNS sockets via Windows `IP_UNICAST_IF` (`core.DialDNSContext`), and uses encrypted DoH fallback when resolving blocked whitelist domains.
 
 ### VK Authentication & Captcha Pipeline
-- **VK Teams** (autonomous default—requires neither call links nor VK login).
+- **VK Teams** (autonomous default: requires neither call links nor VK login).
 - **VK Account (`account`)** via persistent WebView2 session storage (`%APPDATA%\BetterPWDTT\webview2`) and origin-validated `RawMessageHandler`.
 - **VK Links (`anonymous`)** preserved as a fallback option (`vkcalls` / `legacy` + Go v2 PoW/slider solver + native WebView2 challenge fallback, with a UI notice if VK blocks anonymous calls).
 
 ### Profiles, Subscriptions & Diagnostics
-- **Import & Quotas:** Import `qwdtt://`, `wdtt://`, Base64, `.conf` JSON, and subscription URLs (`Profile-Title`, `Subscription-Userinfo`, `Profile-Update-Interval`, `trafficUsedMb`/`trafficLimitMb`, `hashes`/`vkHashes`), showing expiration timers, data usage bars, **`Devices: X of Y`** server slot status, and one-click **Self-Unbind**.
-- **Diagnostics & Protocol-Aware Latency Checks:** Multi-step **NetDiag** analyzer, **VK Hash Checker** (automatically handles account-only hashes), **Go DNS / DoH Probe**, and **Ping / Ping All** (`DTLS`, `Direct No-DTLS`, and `Raw-IP` probes with multi-relay rotation and clean teardown).
-- **Split Routing (IP/CIDR/Domain Only):** `exclude` (Bypass) and `whitelist` modes supporting IPv4, CIDR, wildcard IPv4, and domain-resolved routes refreshed every 20 minutes (no fragile per-`.exe` hooks).
-- **Bilingual UI & Full Bilingual Logging (`EN` / `RU`):** All core tunnel, `[STATS]` traffic, DNS, worker, auth, server/SSH deploy, settings load/save, and GUI logs follow the active app language (`English` default or `Russian`). Logs remain strictly in RAM unless **Debug** mode is toggled ON (flushing a timestamped `.log` file to disk cleanly on exit—protecting SSDs during normal use).
+- **Import, Sync & Server Slots:** Import `qwdtt://`, `wdtt://`, Base64, `.conf` JSON, and subscription URLs (`Profile-Title`, `Subscription-Userinfo`, `Profile-Update-Interval`, `trafficUsedMb`/`trafficLimitMb`, `hashes`/`vkHashes`), showing expiration dates, data usage bars, **`Server Slots`** (`Slots: X of Y`), and one-click **Self-Unbind**. Subscription refreshes automatically prune removed servers and update rotated passwords/ports.
+- **Race-Safe Subscription Auto-Update (Works Offline & While Connected):** Configurable interval (**Every 3 hours** default, `6h`, `12h`, or `Off`) plus **Update on startup** (enabled by default), deduplicated so launch + elapsed interval never double-fetch. Runs seamlessly both offline and **while VPN is connected** (pausing only briefly during `connecting`), automatically retries subscriptions that were blocked without VPN once connected, and freezes the **Active Profile** dropdown while open so background updates never jump options under your cursor.
+- **Diagnostics & Protocol-Aware Latency Checks:** Multi-step **NetDiag** analyzer, **VK Hash Checker** (handles account-only hashes), **Go DNS / DoH Probe**, and **Ping / Ping All** (`DTLS`, `Direct No-DTLS`, and `Raw-IP` probes with multi-relay rotation and clean teardown).
+- **Bilingual UI, Accessible Tooltips & RAM-First Logging (`EN` / `RU`):** Full English (default) and Russian translations with hover/keyboard-accessible tooltips across action buttons. Logs remain strictly in RAM unless **Debug** mode is toggled ON (flushing a timestamped `.log` file to disk cleanly on exit to protect SSDs).
 
 ---
 
@@ -65,37 +70,40 @@ Desktop **BetterPWDTT** and Android **qWDTT** clients are fully protocol-compati
 | :--- | :--- |
 | **Operating System** | **Windows 10 (64-bit / `x64`, Version 1709+; Version 1809 / LTSC 2019+ or 21H2 / 22H2 recommended)** or **Windows 11 (64-bit / `x64`)**. |
 | **Processor** | 64-bit `x86-64` (`amd64`). |
-| **Memory (RAM)** | **~150–400 MB RAM** while running.<br>Minimum system RAM: **2 GB** (**4 GB+** recommended). |
-| **Disk Space** | **~35 MB** for `BetterPWDTT.exe`, plus **~50–250 MB** under `%APPDATA%\BetterPWDTT` for config, WebView2 profile data, and optional Debug log files. |
-| **Privileges** | **Administrator (`UAC` elevation)** — required for creating the Wintun virtual adapter and managing Windows routes (`requireAdministrator`). |
-| **WebView2 Runtime** | [**Microsoft Edge WebView2 Runtime**](https://developer.microsoft.com/en-us/microsoft-edge/webview2/) — pre-installed on Windows 11 and most updated Windows 10 systems.<br>If missing on stripped, LTSC, or older Windows 10 builds, download and install the **Evergreen Runtime** from Microsoft's WebView2 download page. |
+| **Memory (RAM)** | **~150-400 MB RAM** while running.<br>Minimum system RAM: **2 GB** (**4 GB+** recommended). |
+| **Disk Space** | **~35 MB** for `BetterPWDTT.exe`, plus **~50-250 MB** under `%APPDATA%\BetterPWDTT` for config, WebView2 profile data, and optional Debug log files. |
+| **Privileges** | **Administrator (`UAC` elevation)** - required for creating the Wintun virtual adapter, native IP Helper routes, and optional WFP DNS leak guard (`requireAdministrator`). |
+| **WebView2 Runtime** | [**Microsoft Edge WebView2 Runtime**](https://developer.microsoft.com/en-us/microsoft-edge/webview2/) - pre-installed on Windows 11 and most updated Windows 10 systems.<br>If missing on stripped, LTSC, or older Windows 10 builds, download and install the **Evergreen Runtime** from Microsoft's WebView2 download page. |
 | **Display / Graphics** | Standard Windows display adapter (WebView2 uses Direct3D 11 via Chromium ANGLE with automatic WARP/SwiftShader software fallback in VMs or RDP sessions). |
 
 > **Optional Headless CLI (`cmd_betterpwdtt.exe` or `BetterPWDTT.exe --cmd`):**
-> Console SOCKS5 proxy mode (`127.0.0.1:1080` default) for testing and scripting. Run `cmd_betterpwdtt.exe --cmd-help` to see all options (`--profile`, `--server`, `--listen`, `--no-dtls`, `--debug`, `--duration`, etc.).
+> Console SOCKS5 proxy mode (`127.0.0.1:1080` default) for testing and scripting. Run `cmd_betterpwdtt.exe --cmd-help` to see all options (`--profile`, `--server`, `--listen`, `--turn-transport`, `--no-dtls`, `--debug`, `--duration`, etc.).
 
 ### Quick Start for Users
 1. Download **`BetterPWDTT.exe`** from [**GitHub Releases**](https://github.com/AnarogTheDragon/BetterPWDTT/releases).
-2. Place it in a writable or dedicated folder (it stores all user data cleanly under `%APPDATA%\BetterPWDTT`) and launch it (accept the Administrator UAC prompt, or enable **Settings → Auto-start with Windows** for UAC-free logon startup via Task Scheduler).
+2. Place it in a writable or dedicated folder (all user data is stored cleanly under `%APPDATA%\BetterPWDTT`) and launch it (accept the Administrator UAC prompt, or enable **Settings -> Auto-start with Windows** for UAC-free logon startup via Task Scheduler).
 3. On the **Connect** or **Profiles** tab, click **Import Link / JSON** (or paste `qwdtt://` / `wdtt://` / subscription URLs), or deploy your own VPS on **Servers & Deploy**.
-4. Click the **Power Orb** to connect.
+4. *(Optional for users in Russia)* Open **Split Routing** (or toggle **Russia Mode (RU direct)** at the bottom of **Connect**) so Russian sites connect directly while foreign/blocked sites route through VPN.
+5. Click the **Power Orb** to connect.
 
 ### Troubleshooting (Users)
 
 - **Blank window or "WebView2 Runtime missing" error on Windows 10:**
   Install the official [**Microsoft Edge WebView2 Evergreen Runtime**](https://developer.microsoft.com/en-us/microsoft-edge/webview2/) (Evergreen Bootstrapper or Standalone x64 Installer) and relaunch `BetterPWDTT.exe`.
 - **Stuck on `Connecting...` (for example with `WireGuard + No-DTLS` or `Raw-IP`):**
-  Leave **Settings → Auto-disconnect on connect timeout (15s)** enabled (on by default). If it times out after 15 seconds:
+  Leave **Settings -> Auto-disconnect on connect timeout (15s)** enabled (on by default). If it times out after 15 seconds:
   - Check whether the server has `Direct No-DTLS` (`56002/udp`) or `Raw-IP` (`56003/udp`) enabled on its firewall/service, or switch **Direct No-DTLS** / **Mode** back to standard **DTLS (`56000/udp`)**.
-  - On **Connect**, try switching **TURN Relay Transport** from **`UDP`** to **`TCP`** if your ISP or corporate network blocks external UDP.
-- **Cannot resolve VK / `lookup failed` / `VK auth` errors:**
-  In **Settings**, change **Go Internal DNS / DoH** (try `Cloudflare DoH`, `Yandex DoH`, or `AdGuard DoH`). If your chosen profile uses **Account** or **Links** mode without any hashes configured, add VK call hashes via `# VK Hashes` or switch to **VK Teams** (note: VK periodically disables anonymous call links on their side, in which case **VK Teams** or **VK Account** must be used).
+  - On **Connect**, **TURN Relay Transport** defaults to **`TCP`** for reliability; try **`UDP`** if your network allows unrestricted UDP and you want slightly lower ping.
+- **Subscription URL blocked without VPN (Russia) or server died mid-session:**
+  You can click **Update Subscriptions** while already connected to VPN (and background auto-updates also run while connected and automatically retry offline-failed subscriptions once VPN connects). If a connected server stops responding completely, **Auto-recover dead tunnel** (enabled by default in **Settings**) automatically closes the dead tunnel after 45s to unlock internet, refreshes the subscription, and reconnects.
+- **YouTube / WhatsApp fail to open or return `NXDOMAIN` due to ISP DNS hijacking:**
+  In **Settings**, switch **DNS for VK** to an encrypted DoH provider (**Quad9 DoH** or **Yandex DoH**) and enable **Windows DNS Leak Protection (block outside port 53)** so Windows cannot leak plain port-53 DNS requests to your ISP.
 - **`Device limit reached` or migrating from an old PC:**
-  Click the quota icon on the **Connect** card (or **Check Quota** / **Unbind** in **Profiles**) to free an old device slot, or ask your server admin to unbind/expand the limit. BetterPWDTT persists a stable `%APPDATA%\BetterPWDTT\device_id` on your PC so settings resets never consume extra device slots.
+  Click the quota icon next to **Active Profile** on **Connect** (or **Server Slots** / unbind button in **Profiles**) to inspect and unbind this PC from a server slot. BetterPWDTT persists a stable `%APPDATA%\BetterPWDTT\device_id` so settings resets never consume extra device slots.
 - **Other VPNs lose internet after a power loss or forced `Taskkill`:**
-  Relaunch `BetterPWDTT.exe` once—on startup (and before connecting), `CleanupDirtySession` detects the incomplete previous session via `session_active.json` and automatically removes leftover `BetterPWDTT` Wintun routes/adapters and WinINet proxy flags.
+  Relaunch `BetterPWDTT.exe` once: on startup (and before connecting), `CleanupDirtySession` detects the incomplete previous session via `session_active.json` and automatically removes leftover `BetterPWDTT` Wintun routes/adapters, WFP filters, and WinINet proxy flags.
 - **Saving logs for bug reports:**
-  Logs stay in RAM by default. To export detailed logs on disk: enable **Debug mode** in **Logs** or **Settings** *before* reproducing the issue, then either click **Logs → Save Bug Report (redacted)** immediately or exit BetterPWDTT cleanly to flush the full timestamped log file (`Open Log Folder`).
+  Logs stay in RAM by default. To export detailed logs on disk: enable **Debug** in **Logs** or **Settings** *before* reproducing the issue, then either click **Logs -> Save Bug Report (redacted)** immediately or exit BetterPWDTT cleanly to flush the full timestamped log file (**Open log folder**).
 
 ---
 
@@ -109,12 +117,12 @@ BetterPWDTT embeds prebuilt Linux `wdtt-server` binaries (`linux/amd64`, `linux/
   - CentOS, RHEL, Rocky Linux, AlmaLinux, Oracle Linux, Fedora (`dnf` / `yum`)
   - Arch Linux, Manjaro, EndeavourOS (`pacman`)
 - **CPU / Architecture:** `x86_64` (`amd64`) or `ARM64` (`arm64` / `aarch64`).
-- **RAM / CPU:** Any entry-level VPS (**512 MB–1 GB+ RAM**, **1+ vCPU**) is sufficient for personal and multi-user deployments.
-- **Access:** Root SSH access (or sudo-capable root user) for initial setup.
+- **RAM / CPU:** Any entry-level VPS (**512 MB-1 GB+ RAM**, **1+ vCPU**) is sufficient for personal and multi-user deployments.
+- **Access:** Root SSH access (or sudo-capable user) for initial setup.
 
 ### Method A: One-Click Deploy Inside BetterPWDTT (Recommended)
-1. Open the **Servers & Deploy** tab and add your VPS IP, SSH port (`22`), SSH credentials, owner password, and optional listener/Telegram settings.
-2. Click **Deploy** — BetterPWDTT automatically uploads the embedded `wdtt-server` binary for your VPS architecture and runs **`deploy_en.sh`** or **`deploy_ru.sh`** depending on your app language (falling back to English if undetected).
+1. Open the **Servers & Deploy** tab and click **Add VPS**. Enter your VPS public IPv4 address (recommended over a domain to avoid ISP DNS interception), SSH port (`22`), SSH credentials, owner password, and optional listener/Telegram settings. Click **Check Host** to run a DNS + SSH preflight check (detects DNS interception or blocked IPs with 1-click **Use IP**).
+2. Click **Deploy**: BetterPWDTT automatically uploads the embedded `wdtt-server` binary for your VPS architecture and runs **`deploy_en.sh`** or **`deploy_ru.sh`** depending on your app language (falling back to English if undetected).
 3. Once finished, BetterPWDTT stores the generated **`sha256/...` Admin TLS pin** and **Admin API token**, allowing you to create/edit/revoke client password slots, set device quotas and expiration days, view per-user traffic stats, unbind devices, and generate `qwdtt://` / `wdtt://` / `.conf` / QR links directly from the UI.
 
 ### Ports & Script Configuration (`deploy_en.sh` / `deploy_ru.sh`)
@@ -126,9 +134,9 @@ BetterPWDTT embeds prebuilt Linux `wdtt-server` binaries (`linux/amd64`, `linux/
 | `WDTT_ADMIN_PORT` | `56002` | `TCP` | Self-signed TLS-pinned HTTPS Admin & `/api/profile/status` API |
 | `WDTT_DIRECT_PORT` | *(disabled unless set)* | `UDP` | Direct No-DTLS RTP-obfs AEAD listener (`-listen-direct`, client default `56002`) |
 | `WDTT_RAW_PORT` | *(disabled unless set)* | `UDP` | Raw-IP TUN listener without WireGuard (`-listen-raw`, client default `56003`) |
-| `WDTT_DNS_SERVERS` | `1.1.1.1,1.0.0.1` | — | Upstream DNS pushed to connected VPN clients |
+| `WDTT_DNS_SERVERS` | `1.1.1.1,1.0.0.1` | - | Upstream DNS pushed to connected VPN clients |
 | `WDTT_SSH_PORT` | `22` | `TCP` | Existing SSH port preserved during firewall setup |
-| `WDTT_ADMIN_ID` | *(optional)* | — | Telegram admin user ID (when bot token is supplied) |
+| `WDTT_ADMIN_ID` | *(optional)* | - | Telegram admin user ID (when bot token is supplied) |
 
 > **Manual VPS Setup (if deploying without the GUI):**
 > Build `server/` for Linux (`.\scripts\build-server-assets.ps1` on Windows or `go build` inside `server/`), copy `wdtt-server` to `/tmp/wdtt-server`, prepare secrets (`/tmp/wdtt-admin.token`, `/tmp/wdtt-main.password`, optional `/tmp/wdtt-bot.token`), and execute `bash deploy/deploy_en.sh` as `root` with the desired environment variables above.
@@ -153,14 +161,15 @@ BetterPWDTT embeds prebuilt Linux `wdtt-server` binaries (`linux/amd64`, `linux/
 | `main_windows.go`, `main_windows_test.go` | Wails v3.1.0 GUI entrypoint, tray menu (`Open BetterPWDTT` / `Exit`), deep-link (`qwdtt://`/`wdtt://`) & single-instance handler |
 | `cmd/betterpwdtt-cmd/` | Minimal entrypoint for standalone headless SOCKS5 CLI binary (`cmd_betterpwdtt.exe`) |
 | `core/` | qWDTT Go client engine (`Core`, workers, DTLS/Direct/Raw/SOCKS5, VK auth, Go DNS/DoH + `IP_UNICAST_IF` dialer, bilingual `log_i18n.go`, Ping/NetDiag) |
-| `backend/` | Windows Wintun manager, IP/CIDR/domain split routing, DPAPI secrets, SSH deploy, Admin/Profile APIs, Settings integrity/recovery, Wails services, headless CLI implementation |
+| `backend/` | Windows Wintun manager, native IP Helper routes (`windows_routes.go`), dynamic WFP DNS leak guard (`windows_wfp.go`), offline RU GeoIP (`geoip_ru.go`), split routing (`bypass.go`), race-safe subscription auto-update (`service_profiles_autoupdate.go`), dead-tunnel recovery (`tunnel_recovery.go`), DPAPI secrets, SSH deploy + preflight, Admin/Profile APIs, Settings integrity/recovery, Wails services, headless CLI |
 | `backend/deployassets/` | Embedded `deploy_en.sh`, `deploy_ru.sh`, and prebuilt compressed `wdtt-server-linux-amd64.gz` / `arm64.gz` |
+| `backend/geoipassets/` | Embedded offline RIPE NCC Russian IPv4 CIDR dataset (`ru_ipv4.txt.gz`, 8,707 prefixes) |
 | `server/` | Standalone `wdtt-server` Go module (`qWDTT`-compatible VPS daemon, Admin HTTPS API, Profile status API, Telegram bot) |
 | `deploy/` | Bilingual server deployment bash scripts (`deploy_en.sh`, `deploy_ru.sh`) |
 | `scripts/` | Build, verification, and release automation (`verify.ps1`, `release.ps1`, `build-server-assets.ps1`) |
-| `frontend/` | React 19 + TypeScript + Vite UI, Vitest tests (`App.test.tsx`), and auto-generated Wails v3 TypeScript bindings (`frontend/bindings/`) |
+| `frontend/` | React 19 + TypeScript + Vite UI, Vitest tests (`App.test.tsx`), accessible `ActionTip` tooltips, and auto-generated Wails v3 TypeScript bindings (`frontend/bindings/`) |
 | `build/` | Wails v3 `config.yml`, `Taskfile.yml`, icons, Windows version metadata, and `BetterPWDTT.exe.manifest` |
-| `old_plan.md` | **Outdated archive** — initial pre-`v2.0.0` design plan preserved only for historical reference |
+| `old_plan.md` | **Outdated archive** - initial pre-`v2.0.0` design plan preserved only for historical reference |
 
 ### Building & Testing Commands
 
@@ -181,7 +190,7 @@ go test -v .
 Set-Location server; go test -v ./...
 
 # Regenerate Wails v3 TypeScript bindings after changing backend service signatures/models
-wails3 generate bindings -ts
+wails3 generate bindings -clean=true -ts -i
 
 # Frontend lint, Vitest unit tests, and TypeScript/Vite production build
 Set-Location frontend; npm ci; npm run lint; npm test; npm run build

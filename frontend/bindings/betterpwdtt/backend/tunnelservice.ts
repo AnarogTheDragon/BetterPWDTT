@@ -63,6 +63,20 @@ export function IsActive(): $CancellablePromise<boolean> {
     return $Call.ByID(2952847294);
 }
 
+/**
+ * IsConnected reports whether the tunnel is fully established and carrying traffic.
+ */
+export function IsConnected(): $CancellablePromise<boolean> {
+    return $Call.ByID(1626224691);
+}
+
+/**
+ * IsConnecting reports whether the tunnel is currently in the transitional connecting phase.
+ */
+export function IsConnecting(): $CancellablePromise<boolean> {
+    return $Call.ByID(2374818302);
+}
+
 export function Reconnect(): $CancellablePromise<void> {
     return $Call.ByID(2184625689);
 }

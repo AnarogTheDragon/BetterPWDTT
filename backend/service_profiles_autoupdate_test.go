@@ -110,7 +110,7 @@ func TestSubscriptionAutoUpdateStartupDeduplicatesWithElapsedInterval(t *testing
 	}
 }
 
-func TestSubscriptionAutoUpdateSkipsActiveTunnelAndRunsAfterDisconnect(t *testing.T) {
+func TestSubscriptionAutoUpdatePausesWhileConnectingAndRunsWhileConnected(t *testing.T) {
 	setupTempAppData(t)
 	settingsSvc := NewSettingsService()
 	st := settingsSvc.GetSettings()
@@ -123,9 +123,10 @@ func TestSubscriptionAutoUpdateSkipsActiveTunnelAndRunsAfterDisconnect(t *testin
 	profSvc := NewProfilesService(settingsSvc)
 	defer profSvc.StopAutoUpdate()
 
-	var tunnelUp atomic.Bool
-	tunnelUp.Store(true)
-	profSvc.setTunnelActiveChecker(tunnelUp.Load)
+	var isConnecting atomic.Bool
+	var isConnected atomic.Bool
+	isConnecting.Store(true)
+	profSvc.setTunnelStateCheckers(isConnecting.Load, isConnected.Load)
 
 	var hits atomic.Int32
 	var bodyMu sync.Mutex
@@ -164,12 +165,13 @@ func TestSubscriptionAutoUpdateSkipsActiveTunnelAndRunsAfterDisconnect(t *testin
 	time.Sleep(140 * time.Millisecond)
 
 	if got := hits.Load(); got != 0 {
-		t.Fatalf("auto-update must NOT run while tunnel is active, got %d HTTP hit(s)", got)
+		t.Fatalf("auto-update must pause while tunnel is connecting, got %d HTTP hit(s)", got)
 	}
 
-	// Simulate clean tunnel disconnect; deferred auto-update should now run once cleanly.
-	tunnelUp.Store(false)
-	profSvc.onTunnelDisconnected()
+	// Tunnel finishes connecting -> auto-update runs seamlessly THROUGH the live connected VPN tunnel!
+	isConnecting.Store(false)
+	isConnected.Store(true)
+	profSvc.onTunnelConnected()
 
 	deadline := time.Now().Add(3 * time.Second)
 	for time.Now().Before(deadline) {
@@ -179,11 +181,72 @@ func TestSubscriptionAutoUpdateSkipsActiveTunnelAndRunsAfterDisconnect(t *testin
 		time.Sleep(20 * time.Millisecond)
 	}
 	if got := hits.Load(); got != 1 {
-		t.Fatalf("expected 1 deferred auto-update after disconnect, got %d", got)
+		t.Fatalf("expected 1 auto-update once connected, got %d", got)
 	}
 	profs := profSvc.ListProfiles()
 	if len(profs) != 1 || profs[0].ServerAddr != "new.example.com:56000" {
-		t.Fatalf("expected deferred refresh to sync new server, got %+v", profs)
+		t.Fatalf("expected connected refresh to sync new server, got %+v", profs)
+	}
+}
+
+func TestSubscriptionAutoUpdateRetriesBlockedFeedAfterTunnelConnects(t *testing.T) {
+	setupTempAppData(t)
+	settingsSvc := NewSettingsService()
+	profSvc := NewProfilesService(settingsSvc)
+	defer profSvc.StopAutoUpdate()
+
+	var isConnecting atomic.Bool
+	var isConnected atomic.Bool
+	profSvc.setTunnelStateCheckers(isConnecting.Load, isConnected.Load)
+
+	var blockWithoutVPN atomic.Bool
+	var hits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		hits.Add(1)
+		if blockWithoutVPN.Load() && !isConnected.Load() {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"subscriptionName":"SubRU","version":1,"profiles":[{"name":"FreshViaVPN","peer":"fresh-vpn.example.com:56000","password":"pw2","hashes":["h1"],"workersPerHash":16}]}`))
+	}))
+	defer srv.Close()
+
+	if _, err := profSvc.ImportSubscription(srv.URL+"/sub.json", ""); err != nil {
+		t.Fatalf("initial import: %v", err)
+	}
+	hits.Store(0)
+
+	// Simulate Russia: subscription host fails at startup when VPN is disconnected.
+	blockWithoutVPN.Store(true)
+	profSvc.autoMu.Lock()
+	profSvc.autoTickEvery = 25 * time.Millisecond
+	profSvc.autoDisconnectDelay = 25 * time.Millisecond
+	profSvc.autoMu.Unlock()
+
+	if n := profSvc.runStartupAutoUpdate(context.Background()); n != 0 {
+		t.Fatalf("expected 0 updates when feed is blocked offline, got %d", n)
+	}
+	if hits.Load() != 1 {
+		t.Fatalf("expected 1 failed startup attempt, got %d", hits.Load())
+	}
+
+	// Start periodic scheduler, then connect VPN -> previously-failed subscription must retry once over VPN!
+	profSvc.startAutoUpdateLifecycle(true, nil)
+	isConnected.Store(true)
+	profSvc.onTunnelConnected()
+
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		profs := profSvc.ListProfiles()
+		if len(profs) == 1 && profs[0].ServerAddr == "fresh-vpn.example.com:56000" {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	profs := profSvc.ListProfiles()
+	if len(profs) != 1 || profs[0].ServerAddr != "fresh-vpn.example.com:56000" {
+		t.Fatalf("expected offline-blocked subscription to auto-retry once VPN connected, got %+v", profs)
 	}
 }
 

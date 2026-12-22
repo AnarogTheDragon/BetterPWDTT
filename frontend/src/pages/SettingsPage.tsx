@@ -4,6 +4,7 @@ import {
   IconCheck,
   IconExternalLink,
   IconFolderOpen,
+  IconInfoCircle,
   IconLink,
   IconLock,
   IconLogin,
@@ -117,21 +118,6 @@ export function SettingsPage({
     }
   }, [settings]);
 
-  // Cancel any pending debounced auto-save if the tunnel becomes active.
-  useEffect(() => {
-    if (!isBusy) return;
-    if (debounceRef.current !== null) {
-      clearTimeout(debounceRef.current);
-      debounceRef.current = null;
-    }
-    pendingSaveRef.current = null;
-    lastCommittedJsonRef.current = JSON.stringify(settings);
-    setDraft(settings);
-    setFallbackDnsText((settings.dnsFallback ?? []).join(", "));
-    setErrors({});
-    setSaveStatus("idle");
-  }, [isBusy, settings]);
-
   const validateAll = useCallback(
     (candidate: Settings): FieldErrors => {
       const errs: FieldErrors = {};
@@ -195,7 +181,6 @@ export function SettingsPage({
 
   const commitCandidate = useCallback(
     async (candidate: Settings, refreshAppInfo = false) => {
-      if (isBusy) return;
       if (debounceRef.current !== null) {
         clearTimeout(debounceRef.current);
         debounceRef.current = null;
@@ -226,7 +211,7 @@ export function SettingsPage({
         setSaving(false);
       }
     },
-    [isBusy, onRefreshAppInfo, onToast, onUpdateSettings, validateAll],
+    [onRefreshAppInfo, onToast, onUpdateSettings, validateAll],
   );
 
   const commitRef = useRef(commitCandidate);
@@ -247,7 +232,6 @@ export function SettingsPage({
   }, []);
 
   const applyImmediate = (nextDraft: Settings, opts?: { refreshAppInfo?: boolean }) => {
-    if (isBusy) return;
     setDraft(nextDraft);
     const candidate: Settings = {
       ...nextDraft,
@@ -261,7 +245,6 @@ export function SettingsPage({
     nextFallbackText = fallbackTextRef.current,
     clearKey?: keyof FieldErrors,
   ) => {
-    if (isBusy) return;
     setDraft(nextDraft);
     if (nextFallbackText !== fallbackTextRef.current) {
       setFallbackDnsText(nextFallbackText);
@@ -302,7 +285,6 @@ export function SettingsPage({
   };
 
   const flushOnBlur = (...keys: Array<keyof FieldErrors>) => {
-    if (isBusy) return;
     const candidate: Settings = {
       ...draftRef.current,
       dnsFallback: parseFallbackList(fallbackTextRef.current),
@@ -392,35 +374,26 @@ export function SettingsPage({
         <div className="row-actions">
           <span
             className={`badge ${
-              isBusy
+              saveStatus === "error"
                 ? "warn"
-                : saveStatus === "error"
-                  ? "warn"
-                  : saveStatus === "saved"
-                    ? "ok"
-                    : ""
+                : saveStatus === "saved"
+                  ? "ok"
+                  : ""
             }`}
           >
-            {isBusy ? (
-              <IconLock size={13} aria-hidden="true" />
-            ) : (
-              <IconCheck size={13} />
-            )}
-            {isBusy
-              ? t("settingsLockedBadge")
-              : saveStatus === "saving"
-                ? t("settingsAutoSavingBadge")
-                : saveStatus === "error"
-                  ? t("settingsInvalidBadge")
-                  : t("settingsAutoSavedBadge")}
+            <IconCheck size={13} />
+            {saveStatus === "saving"
+              ? t("settingsAutoSavingBadge")
+              : saveStatus === "error"
+                ? t("settingsInvalidBadge")
+                : t("settingsAutoSavedBadge")}
           </span>
           <ActionTip tip={t("settingsResetTooltip")} align="end">
             <button
               type="button"
               className="btn"
-              disabled={saving || isBusy}
+              disabled={saving}
               onClick={async () => {
-                if (isBusy) return;
                 if (debounceRef.current !== null) {
                   clearTimeout(debounceRef.current);
                   debounceRef.current = null;
@@ -444,10 +417,10 @@ export function SettingsPage({
       </div>
 
       {isBusy && (
-        <div className="alert warn" role="status">
+        <div className="alert" role="note">
           <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
-            <IconLock size={16} style={{ flexShrink: 0 }} aria-hidden="true" />
-            <span>{t("settingsLockedBanner")}</span>
+            <IconInfoCircle size={16} style={{ flexShrink: 0 }} aria-hidden="true" />
+            <span style={{ fontSize: 12.5 }}>{t("settingsNextReconnectNote")}</span>
           </div>
         </div>
       )}
@@ -455,7 +428,7 @@ export function SettingsPage({
       {/* Appearance & Language */}
       <div className="card form-stack">
         <div className="card-title">{t("secAppearanceTitle")}</div>
-        <fieldset className="settings-lock-fieldset" disabled={isBusy}>
+        <fieldset className="settings-lock-fieldset">
           <legend className="visually-hidden">{t("secAppearanceTitle")}</legend>
           <div className="grid-2">
             <div className="field">
@@ -498,7 +471,7 @@ export function SettingsPage({
           </span>
         </div>
 
-        <fieldset className="settings-lock-fieldset form-stack" disabled={isBusy}>
+        <fieldset className="settings-lock-fieldset form-stack">
           <legend className="visually-hidden">{t("secVkAuthTitle")}</legend>
           <div className="grid-2">
           <div className="field">
@@ -616,7 +589,7 @@ export function SettingsPage({
       {/* Protocol, Obfuscation & DNS */}
       <div className="card form-stack">
         <div className="card-title">{t("secTransportTitle")}</div>
-        <fieldset className="settings-lock-fieldset form-stack" disabled={isBusy}>
+        <fieldset className="settings-lock-fieldset form-stack">
           <legend className="visually-hidden">{t("secTransportTitle")}</legend>
           <div className="grid-2">
           <div className="field">
@@ -776,7 +749,6 @@ export function SettingsPage({
                   <button
                     type="button"
                     className="btn btn-sm btn-primary"
-                    disabled={isBusy}
                     onClick={() => {
                       setDnsProbeResult(null);
                       applyImmediate({ ...draft, goDns: "doh-quad9" });
@@ -787,7 +759,6 @@ export function SettingsPage({
                   <button
                     type="button"
                     className="btn btn-sm"
-                    disabled={isBusy}
                     onClick={() => {
                       setDnsProbeResult(null);
                       applyImmediate({ ...draft, goDns: "doh-yandex" });
@@ -1086,7 +1057,7 @@ export function SettingsPage({
       {/* SOCKS5 Proxy */}
       <div className="card form-stack">
         <div className="card-title">{t("secSocksTitle")}</div>
-        <fieldset className="settings-lock-fieldset form-stack" disabled={isBusy}>
+        <fieldset className="settings-lock-fieldset form-stack">
           <legend className="visually-hidden">{t("secSocksTitle")}</legend>
           <div className="grid-3">
           <div className="field">
@@ -1207,7 +1178,7 @@ export function SettingsPage({
           </span>
         </div>
 
-        <fieldset className="settings-lock-fieldset form-stack" disabled={isBusy}>
+        <fieldset className="settings-lock-fieldset form-stack">
           <legend className="visually-hidden">{t("secWindowsTitle")}</legend>
           <div className="grid-2">
           <div className="field">
@@ -1344,7 +1315,6 @@ export function SettingsPage({
             <button
               type="button"
               className="btn"
-              disabled={isBusy}
               onClick={async () => {
                 try {
                   await api.settings.RegisterURIHandlers();
@@ -1401,7 +1371,7 @@ export function SettingsPage({
           </span>
         </div>
 
-        <fieldset className="settings-lock-fieldset form-stack" disabled={isBusy}>
+        <fieldset className="settings-lock-fieldset form-stack">
           <legend className="visually-hidden">{t("secSubAutoUpdateTitle")}</legend>
           <div className="field">
             <fieldset className="radio-group">
@@ -1479,7 +1449,7 @@ export function SettingsPage({
             </div>
             <span className="field-hint">{t("updateRepoLockedHint")}</span>
 
-            <fieldset className="settings-lock-fieldset" disabled={isBusy}>
+            <fieldset className="settings-lock-fieldset">
               <legend className="visually-hidden">{t("updateEnableLabel")}</legend>
               <label className="checkbox-row" style={{ marginTop: "8px" }}>
                 <input

@@ -4,6 +4,7 @@ import {
   IconAlertTriangle,
   IconBolt,
   IconListDetails,
+  IconRefresh,
   IconRoute,
   IconServer,
   IconSettings,
@@ -102,6 +103,7 @@ const fallbackTunnel: TunnelStatus = {
   upBps: 0,
   downBps: 0,
   connectedSince: 0,
+  pendingReconnect: false,
 };
 
 const fallbackVkAuth: VKAuthState = {
@@ -285,13 +287,9 @@ export function App() {
     return () => window.removeEventListener("paste", onPaste);
   }, []);
 
-  const isTunnelBusy = tunnel.state === "connected" || tunnel.state === "connecting";
+  const [reconnecting, setReconnecting] = useState(false);
 
   const handleUpdateSettings = async (next: Settings) => {
-    if (isTunnelBusy) {
-      pushToast(t("settingsLockedBanner"));
-      return;
-    }
     const prev = settings;
     setSettings(next);
     try {
@@ -309,25 +307,29 @@ export function App() {
   };
 
   const handleResetSettings = async () => {
-    if (isTunnelBusy) {
-      pushToast(t("settingsLockedBanner"));
-      return;
-    }
     const reset = await api.settings.ResetSettings();
     setSettings(reset);
   };
 
   const handleUpdateLogPrefs = async (verboseLogs: boolean, logsAutoScroll: boolean) => {
-    if (isTunnelBusy) {
-      pushToast(t("settingsLockedBanner"));
-      return;
-    }
     setSettings((prev) => ({ ...prev, verboseLogs, logsAutoScroll }));
     try {
       const saved = await api.settings.SetLogPreferences(verboseLogs, logsAutoScroll);
       if (saved) setSettings(saved);
     } catch {
       // Allows pure frontend tests without Wails runtime while keeping live state
+    }
+  };
+
+  const handleReconnect = async () => {
+    if (reconnecting) return;
+    setReconnecting(true);
+    try {
+      await api.tunnel.Reconnect();
+    } catch (err) {
+      pushToast(err instanceof Error ? err.message : String(err));
+    } finally {
+      setReconnecting(false);
     }
   };
 
@@ -405,6 +407,29 @@ export function App() {
           </div>
         )}
 
+        {(tunnel.state === "connected" || tunnel.state === "connecting") &&
+          tunnel.pendingReconnect && (
+            <div className="alert warn" role="status">
+              <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+                <IconRefresh size={17} style={{ flexShrink: 0 }} aria-hidden="true" />
+                <span>{t("pendingReconnectBanner")}</span>
+              </div>
+              <button
+                type="button"
+                className="btn btn-primary btn-sm"
+                disabled={reconnecting}
+                onClick={() => void handleReconnect()}
+              >
+                <IconRefresh
+                  size={14}
+                  className={reconnecting ? "spin" : undefined}
+                  aria-hidden="true"
+                />
+                {reconnecting ? t("reconnectingBtn") : t("reconnectNowBtn")}
+              </button>
+            </div>
+          )}
+
         {page === "connect" && (
           <ConnectPage
             lang={lang}
@@ -476,7 +501,6 @@ export function App() {
             logs={logs}
             verboseLogs={settings.verboseLogs}
             autoScroll={settings.logsAutoScroll}
-            locked={isTunnelBusy}
             onUpdateLogPrefs={handleUpdateLogPrefs}
             onClearLogs={async () => {
               await api.tunnel.ClearLogs();

@@ -151,22 +151,25 @@ type ProfilesService struct {
 	pendingDeepLink string
 
 	// Subscription auto-update lifecycle & race protection.
-	isTunnelActive      func() bool
-	refreshOpMu         sync.Mutex
-	shuttingDown        atomic.Bool
-	autoMu              sync.Mutex
-	autoStarted         bool
-	autoRootCtx         context.Context
-	autoRootCancel      context.CancelFunc
-	autoRunCancel       context.CancelFunc
-	autoRunDone         chan struct{}
-	autoWg              sync.WaitGroup
-	autoWakeCh          chan struct{}
-	autoTickEvery       time.Duration
-	autoDisconnectDelay time.Duration
-	lastAutoAttempt     map[string]int64
-	deferredWhileActive bool
-	deferredLogged      bool
+	isTunnelTransitioning   func() bool
+	isTunnelConnected       func() bool
+	onChanged               func()
+	refreshOpMu             sync.Mutex
+	shuttingDown            atomic.Bool
+	autoMu                  sync.Mutex
+	autoStarted             bool
+	autoRootCtx             context.Context
+	autoRootCancel          context.CancelFunc
+	autoRunCancel           context.CancelFunc
+	autoRunDone             chan struct{}
+	autoWg                  sync.WaitGroup
+	autoWakeCh              chan struct{}
+	autoTickEvery           time.Duration
+	autoDisconnectDelay     time.Duration
+	lastAutoAttempt         map[string]int64
+	failedWhileDisconnected map[string]bool
+	deferredWhileConnecting bool
+	deferredLogged          bool
 }
 
 func (s *ProfilesService) QueueDeepLink(raw string) {
@@ -427,6 +430,7 @@ func (s *ProfilesService) SaveProfile(p Profile) (Profile, error) {
 		_ = s.settings.SetActiveSelection(p.ID, p.GroupID)
 	}
 	emitEvent("profiles:changed", s.ListProfiles())
+	s.notifyChanged()
 	return p, nil
 }
 
@@ -477,6 +481,7 @@ func (s *ProfilesService) DeleteProfile(id string) error {
 		_ = s.settings.SetActiveSelection(fallbackID, "")
 	}
 	emitEvent("profiles:changed", s.ListProfiles())
+	s.notifyChanged()
 	return nil
 }
 
@@ -614,6 +619,7 @@ func (s *ProfilesService) DeleteSubscription(id string) error {
 	if err == nil {
 		s.autoMu.Lock()
 		delete(s.lastAutoAttempt, id)
+		delete(s.failedWhileDisconnected, id)
 		s.autoMu.Unlock()
 		AppLog("INFO", appTrf("[SUBSCRIPTION] Deleted subscription id=%s", "[SUBSCRIPTION] Удалена подписка id=%s", id))
 		emitEvent("subscriptions:changed", s.ListSubscriptions())
@@ -1116,13 +1122,7 @@ func (s *ProfilesService) upsertImportedProfiles(parsed []Profile, groupID, subI
 		}
 		if curActiveID == "" || !activeExists {
 			if len(res.Profiles) > 0 {
-				if err := s.settings.SetActiveSelection(res.Profiles[0].ID, res.Profiles[0].GroupID); err != nil && !activeExists && curActiveID != "" {
-					AppLog("WARNING", appTrf(
-						"[SUBSCRIPTION] Active profile was removed by subscription refresh, keeping active selection unchanged while tunnel is active (%v)",
-						"[SUBSCRIPTION] Активный профиль был удалён обновлением подписки, текущий выбор оставлен без изменений во время работы туннеля (%v)",
-						err,
-					))
-				}
+				_ = s.settings.SetActiveSelection(res.Profiles[0].ID, res.Profiles[0].GroupID)
 			} else if len(remainingProfiles) > 0 {
 				_ = s.settings.SetActiveSelection(remainingProfiles[0].ID, remainingProfiles[0].GroupID)
 			} else if !activeExists && curActiveID != "" {
@@ -1131,6 +1131,7 @@ func (s *ProfilesService) upsertImportedProfiles(parsed []Profile, groupID, subI
 		}
 	}
 	emitEvent("profiles:changed", s.ListProfiles())
+	s.notifyChanged()
 	return res
 }
 
@@ -1423,6 +1424,9 @@ func (s *ProfilesService) importSubscriptionInternal(ctx context.Context, subURL
 	s.mu.Unlock()
 
 	res := s.upsertImportedProfiles(parsed, groupID, subID)
+	s.autoMu.Lock()
+	delete(s.failedWhileDisconnected, subID)
+	s.autoMu.Unlock()
 	AppLog("INFO", appTrf("[SUBSCRIPTION] Updated %q (%s): added=%d updated=%d removed=%d profiles=%d", "[SUBSCRIPTION] Обновлена %q (%s): добавлено=%d обновлено=%d удалено=%d всего=%d", resolvedName, urlHost, res.Added, res.Updated, res.Removed, len(res.Profiles)))
 	emitEvent("groups:changed", s.ListGroups())
 	emitEvent("subscriptions:changed", s.ListSubscriptions())

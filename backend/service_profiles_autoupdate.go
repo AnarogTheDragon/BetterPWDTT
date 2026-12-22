@@ -6,15 +6,38 @@ import (
 	"time"
 )
 
-func (s *ProfilesService) setTunnelActiveChecker(fn func() bool) {
+func (s *ProfilesService) setTunnelStateCheckers(isConnecting, isConnected func() bool) {
 	s.autoMu.Lock()
-	s.isTunnelActive = fn
+	s.isTunnelTransitioning = isConnecting
+	s.isTunnelConnected = isConnected
 	s.autoMu.Unlock()
 }
 
-func (s *ProfilesService) tunnelActive() bool {
+func (s *ProfilesService) setOnChanged(fn func()) {
 	s.autoMu.Lock()
-	fn := s.isTunnelActive
+	s.onChanged = fn
+	s.autoMu.Unlock()
+}
+
+func (s *ProfilesService) notifyChanged() {
+	s.autoMu.Lock()
+	fn := s.onChanged
+	s.autoMu.Unlock()
+	if fn != nil {
+		fn()
+	}
+}
+
+func (s *ProfilesService) tunnelTransitioning() bool {
+	s.autoMu.Lock()
+	fn := s.isTunnelTransitioning
+	s.autoMu.Unlock()
+	return fn != nil && fn()
+}
+
+func (s *ProfilesService) tunnelConnected() bool {
+	s.autoMu.Lock()
+	fn := s.isTunnelConnected
 	s.autoMu.Unlock()
 	return fn != nil && fn()
 }
@@ -29,7 +52,10 @@ func (s *ProfilesService) checkAutoUpdateAllowed(ctx context.Context, autoMode b
 		return ctx.Err()
 	}
 	if autoMode {
-		if s.shuttingDown.Load() || s.tunnelActive() {
+		// Pause auto-updates ONLY while shutting down or transitioning ("connecting").
+		// Updating while "connected" is intentionally allowed so subscriptions blocked in Russia
+		// can refresh seamlessly through the active VPN tunnel without disturbing the live session.
+		if s.shuttingDown.Load() || s.tunnelTransitioning() {
 			return context.Canceled
 		}
 	}
@@ -45,6 +71,9 @@ func (s *ProfilesService) ensureAutoRootLocked() context.Context {
 	}
 	if s.lastAutoAttempt == nil {
 		s.lastAutoAttempt = map[string]int64{}
+	}
+	if s.failedWhileDisconnected == nil {
+		s.failedWhileDisconnected = map[string]bool{}
 	}
 	if s.autoTickEvery <= 0 {
 		s.autoTickEvery = 1 * time.Minute
@@ -68,6 +97,8 @@ func (s *ProfilesService) effectiveSubLastTouch(sub Subscription) int64 {
 // selectDueSubscriptions returns the deduplicated list of subscriptions that need an auto-update.
 // When startupTrigger is true and SubAutoUpdateOnStartup is enabled, every subscription is returned
 // once (even if its periodic interval has also elapsed, preventing double-updates at launch).
+// When the VPN tunnel is connected, any subscription that previously failed while disconnected
+// (for example, because its host is blocked in Russia without VPN) is also retried once through VPN.
 func (s *ProfilesService) selectDueSubscriptions(nowUnix int64, startupTrigger bool) []Subscription {
 	if s.settings == nil {
 		return nil
@@ -82,12 +113,26 @@ func (s *ProfilesService) selectDueSubscriptions(nowUnix int64, startupTrigger b
 	if startupTrigger && st.SubAutoUpdateOnStartup {
 		return subs
 	}
-	if intervalSec <= 0 {
-		return nil
+
+	connected := s.tunnelConnected()
+	s.autoMu.Lock()
+	retryOffline := make(map[string]bool, len(s.failedWhileDisconnected))
+	for id, v := range s.failedWhileDisconnected {
+		if v {
+			retryOffline[id] = true
+		}
 	}
+	s.autoMu.Unlock()
 
 	var due []Subscription
 	for _, sub := range subs {
+		if connected && retryOffline[sub.ID] {
+			due = append(due, sub)
+			continue
+		}
+		if intervalSec <= 0 {
+			continue
+		}
 		lastTouch := s.effectiveSubLastTouch(sub)
 		if lastTouch <= 0 || nowUnix-lastTouch >= intervalSec {
 			due = append(due, sub)
@@ -98,9 +143,9 @@ func (s *ProfilesService) selectDueSubscriptions(nowUnix int64, startupTrigger b
 
 // runStartupAutoUpdate executes a single, deduplicated subscription refresh pass at app launch
 // when startup auto-update is enabled or any subscription has exceeded the periodic interval.
-// It skips cleanly if the app is shutting down, if the tunnel is active, or if a manual refresh is running.
+// It skips cleanly if the app is shutting down, if the tunnel is connecting, or if a manual refresh is running.
 func (s *ProfilesService) runStartupAutoUpdate(parentCtx context.Context) int {
-	if s.shuttingDown.Load() || s.tunnelActive() {
+	if s.shuttingDown.Load() || s.tunnelTransitioning() {
 		return 0
 	}
 	due := s.selectDueSubscriptions(time.Now().Unix(), true)
@@ -130,6 +175,8 @@ func (s *ProfilesService) startAutoUpdateLifecycle(autoConnect bool, onStartupCo
 		if autoConnect {
 			// Finish startup subscription sync BEFORE AutoConnect starts (bounded at 12s)
 			// so AutoConnect never races with subscription refresh and uses updated profiles.
+			// If a subscription host is blocked in Russia without VPN, failedWhileDisconnected
+			// ensures it is automatically retried once the VPN tunnel connects.
 			sctx, scancel := context.WithTimeout(rootCtx, 12*time.Second)
 			s.runStartupAutoUpdate(sctx)
 			scancel()
@@ -143,7 +190,7 @@ func (s *ProfilesService) startAutoUpdateLifecycle(autoConnect bool, onStartupCo
 			case <-rootCtx.Done():
 				return
 			}
-			if !s.shuttingDown.Load() && !s.tunnelActive() {
+			if !s.shuttingDown.Load() && !s.tunnelTransitioning() {
 				s.runStartupAutoUpdate(rootCtx)
 			}
 		}
@@ -155,7 +202,7 @@ func (s *ProfilesService) startAutoUpdateLifecycle(autoConnect bool, onStartupCo
 func (s *ProfilesService) periodicAutoUpdateLoop(rootCtx context.Context) {
 	s.autoMu.Lock()
 	tickEvery := s.autoTickEvery
-	disconnectDelay := s.autoDisconnectDelay
+	settleDelay := s.autoDisconnectDelay
 	wakeCh := s.autoWakeCh
 	s.autoMu.Unlock()
 
@@ -167,13 +214,17 @@ func (s *ProfilesService) periodicAutoUpdateLoop(rootCtx context.Context) {
 		case <-rootCtx.Done():
 			return
 		case <-wakeCh:
-			// Short settle window after tunnel disconnect so immediate reconnects abort cleanly.
+			// Short settle window after tunnel state transition so routes stabilize cleanly.
 			select {
-			case <-time.After(disconnectDelay):
+			case <-time.After(settleDelay):
 			case <-rootCtx.Done():
 				return
 			}
-			s.checkAndRunPeriodic(rootCtx, "post-disconnect")
+			trigger := "post-disconnect"
+			if s.tunnelConnected() {
+				trigger = "post-connect"
+			}
+			s.checkAndRunPeriodic(rootCtx, trigger)
 		case <-ticker.C:
 			s.checkAndRunPeriodic(rootCtx, "scheduled")
 		}
@@ -187,20 +238,20 @@ func (s *ProfilesService) checkAndRunPeriodic(rootCtx context.Context, trigger s
 	due := s.selectDueSubscriptions(time.Now().Unix(), false)
 	if len(due) == 0 {
 		s.autoMu.Lock()
-		s.deferredWhileActive = false
+		s.deferredWhileConnecting = false
 		s.autoMu.Unlock()
 		return
 	}
-	if s.tunnelActive() {
+	if s.tunnelTransitioning() {
 		s.autoMu.Lock()
-		s.deferredWhileActive = true
+		s.deferredWhileConnecting = true
 		shouldLog := !s.deferredLogged
 		s.deferredLogged = true
 		s.autoMu.Unlock()
 		if shouldLog {
 			AppLog("INFO", appTrf(
-				"[SUBSCRIPTION] Auto-update deferred while tunnel is active (%d subscription(s) due)",
-				"[SUBSCRIPTION] Автообновление подписок отложено на время работы туннеля (ожидает: %d)",
+				"[SUBSCRIPTION] Auto-update paused while tunnel is connecting (%d subscription(s) waiting)",
+				"[SUBSCRIPTION] Автообновление подписок приостановлено на время подключения туннеля (ожидает: %d)",
 				len(due),
 			))
 		}
@@ -208,14 +259,14 @@ func (s *ProfilesService) checkAndRunPeriodic(rootCtx context.Context, trigger s
 	}
 
 	s.autoMu.Lock()
-	s.deferredWhileActive = false
+	s.deferredWhileConnecting = false
 	s.deferredLogged = false
 	s.autoMu.Unlock()
 	s.runAutoUpdateBatch(rootCtx, due, trigger)
 }
 
 func (s *ProfilesService) runAutoUpdateBatch(parentCtx context.Context, due []Subscription, reason string) int {
-	if len(due) == 0 || s.shuttingDown.Load() || s.tunnelActive() {
+	if len(due) == 0 || s.shuttingDown.Load() || s.tunnelTransitioning() {
 		return 0
 	}
 	if !s.refreshOpMu.TryLock() {
@@ -231,7 +282,7 @@ func (s *ProfilesService) runAutoUpdateBatch(parentCtx context.Context, due []Su
 	if parentCtx == nil {
 		parentCtx = context.Background()
 	}
-	if s.shuttingDown.Load() || parentCtx.Err() != nil || s.tunnelActive() {
+	if s.shuttingDown.Load() || parentCtx.Err() != nil || s.tunnelTransitioning() {
 		return 0
 	}
 	s.autoMu.Lock()
@@ -268,7 +319,7 @@ func (s *ProfilesService) runAutoUpdateBatch(parentCtx context.Context, due []Su
 
 	updatedCount := 0
 	for _, sub := range due {
-		if runCtx.Err() != nil || s.shuttingDown.Load() || s.tunnelActive() {
+		if runCtx.Err() != nil || s.shuttingDown.Load() || s.tunnelTransitioning() {
 			AppLog("INFO", appTrf(
 				"[SUBSCRIPTION] Cancelled %s auto-update before completing remaining subscription(s)",
 				"[SUBSCRIPTION] Автообновление (%s) отменено до завершения оставшихся подписок",
@@ -277,19 +328,29 @@ func (s *ProfilesService) runAutoUpdateBatch(parentCtx context.Context, due []Su
 			return updatedCount
 		}
 		attemptTs := time.Now().Unix()
+		wasConnected := s.tunnelConnected()
 		res, err := s.refreshSubscriptionLocked(runCtx, sub.ID, true)
 		if err != nil {
-			if errors.Is(err, context.Canceled) || runCtx.Err() != nil || s.shuttingDown.Load() || s.tunnelActive() {
+			if errors.Is(err, context.Canceled) || runCtx.Err() != nil || s.shuttingDown.Load() || s.tunnelTransitioning() {
 				AppLog("INFO", appTrf(
-					"[SUBSCRIPTION] Aborted %s auto-update for %q safely (tunnel active or shutting down)",
-					"[SUBSCRIPTION] Автообновление (%s) для %q безопасно прервано (активен туннель или завершение работы)",
+					"[SUBSCRIPTION] Aborted %s auto-update for %q safely (tunnel connecting or shutting down)",
+					"[SUBSCRIPTION] Автообновление (%s) для %q безопасно прервано (подключение туннеля или завершение работы)",
 					reason, sub.Name,
 				))
 				return updatedCount
 			}
 			// Record failed attempt timestamp so unreachable hosts wait the full interval instead of tight-looping.
+			// If it failed while disconnected (e.g. blocked in Russia without VPN), mark it for one automatic retry once VPN connects.
 			s.autoMu.Lock()
 			s.lastAutoAttempt[sub.ID] = attemptTs
+			if !wasConnected {
+				if s.failedWhileDisconnected == nil {
+					s.failedWhileDisconnected = map[string]bool{}
+				}
+				s.failedWhileDisconnected[sub.ID] = true
+			} else {
+				delete(s.failedWhileDisconnected, sub.ID)
+			}
 			s.autoMu.Unlock()
 			AppLog("WARNING", appTrf(
 				"[SUBSCRIPTION] Auto-update (%s) failed for %q: %v",
@@ -300,6 +361,7 @@ func (s *ProfilesService) runAutoUpdateBatch(parentCtx context.Context, due []Su
 		}
 		s.autoMu.Lock()
 		s.lastAutoAttempt[sub.ID] = time.Now().Unix()
+		delete(s.failedWhileDisconnected, sub.ID)
 		s.autoMu.Unlock()
 		updatedCount++
 		_ = res
@@ -330,15 +392,13 @@ func (s *ProfilesService) cancelInFlightAutoUpdate(waitTimeout time.Duration) {
 	}
 }
 
-// onTunnelDisconnected notifies the scheduler that the tunnel is idle again so any
-// auto-update deferred while connected can run cleanly after a short settle delay.
-func (s *ProfilesService) onTunnelDisconnected() {
+func (s *ProfilesService) wakeSchedulerIfNeeded() {
 	if s.shuttingDown.Load() {
 		return
 	}
 	s.autoMu.Lock()
 	s.deferredLogged = false
-	shouldWake := s.deferredWhileActive
+	shouldWake := s.deferredWhileConnecting
 	wakeCh := s.autoWakeCh
 	s.autoMu.Unlock()
 
@@ -351,6 +411,18 @@ func (s *ProfilesService) onTunnelDisconnected() {
 		default:
 		}
 	}
+}
+
+// onTunnelConnected notifies the scheduler that the VPN tunnel is now up and routing traffic,
+// allowing subscriptions paused during connect or blocked while disconnected to refresh over VPN.
+func (s *ProfilesService) onTunnelConnected() {
+	s.wakeSchedulerIfNeeded()
+}
+
+// onTunnelDisconnected notifies the scheduler that the tunnel is idle again so any
+// auto-update paused during a failed connect attempt can run cleanly.
+func (s *ProfilesService) onTunnelDisconnected() {
+	s.wakeSchedulerIfNeeded()
 }
 
 // StopAutoUpdate permanently stops the background auto-update scheduler and aborts any

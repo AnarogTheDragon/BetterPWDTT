@@ -32,6 +32,8 @@ func setupTempAppData(t *testing.T) {
 	t.Setenv("APPDATA", tmp)
 	t.Setenv("AppData", tmp)
 	t.Setenv("HOME", tmp)
+	core.SetLogLanguage("en")
+	t.Cleanup(func() { core.SetLogLanguage("en") })
 }
 
 func TestDPAPIRoundTrip(t *testing.T) {
@@ -915,52 +917,122 @@ func TestResolveEffectiveProfileConfig(t *testing.T) {
 	}
 }
 
-func TestSettingsLockedWhileTunnelActive(t *testing.T) {
+func TestSettingsUnlockedWhileConnectedAndPendingReconnectTracking(t *testing.T) {
 	setupTempAppData(t)
+	t.Cleanup(func() { core.SetLogLanguage("en") })
 
 	settings := NewSettingsService()
-	tun := NewTunnelService(settings, nil, nil)
+	profiles := NewProfilesService(settings)
+	defer profiles.StopAutoUpdate()
+	tun := NewTunnelService(settings, profiles, nil)
 
-	for _, activeState := range []string{"connecting", "connected"} {
-		tun.mu.Lock()
-		tun.status.State = activeState
-		tun.mu.Unlock()
-
-		next := settings.GetSettings()
-		next.TurnTransport = "udp"
-		next.Workers = 27
-		if _, err := settings.SaveSettings(next); err != errSettingsLockedWhileActive {
-			t.Fatalf("SaveSettings while %s: got err=%v, want %v", activeState, err, errSettingsLockedWhileActive)
-		}
-		if _, err := settings.ResetSettings(); err != errSettingsLockedWhileActive {
-			t.Fatalf("ResetSettings while %s: got err=%v, want %v", activeState, err, errSettingsLockedWhileActive)
-		}
-		if _, err := settings.SetLogPreferences(true, false); err != errSettingsLockedWhileActive {
-			t.Fatalf("SetLogPreferences while %s: got err=%v, want %v", activeState, err, errSettingsLockedWhileActive)
-		}
-		if err := settings.SetAutoStart(true); err != errSettingsLockedWhileActive {
-			t.Fatalf("SetAutoStart while %s: got err=%v, want %v", activeState, err, errSettingsLockedWhileActive)
-		}
-		if err := settings.SetActiveSelection("p-new", "g-new"); err != errSettingsLockedWhileActive {
-			t.Fatalf("SetActiveSelection while %s: got err=%v, want %v", activeState, err, errSettingsLockedWhileActive)
-		}
-		if got := settings.GetSettings(); got.TurnTransport != "tcp" || got.Workers != 18 || got.ActiveProfileID != "" {
-			t.Fatalf("settings mutated while tunnel %s: %+v", activeState, got)
-		}
+	profA, err := profiles.SaveProfile(Profile{
+		Name:       "Germany",
+		GroupID:    "default",
+		ServerAddr: "de.example.com:56000",
+		Password:   "pw-de",
+		Workers:    18,
+	})
+	if err != nil {
+		t.Fatalf("SaveProfile A: %v", err)
 	}
+	profB, err := profiles.SaveProfile(Profile{
+		Name:       "Finland",
+		GroupID:    "default",
+		ServerAddr: "fi.example.com:56000",
+		Password:   "pw-fi",
+		Workers:    18,
+	})
+	if err != nil {
+		t.Fatalf("SaveProfile B: %v", err)
+	}
+	_ = settings.SetActiveSelection(profA.ID, profA.GroupID)
+	baseSt := settings.GetSettings()
 
+	// Simulate an active connected tunnel running on an immutable snapshot of profA + baseSt.
 	tun.mu.Lock()
-	tun.status.State = "disconnected"
+	tun.status = TunnelStatus{
+		State:       "connected",
+		ProfileID:   profA.ID,
+		ProfileName: profA.Name,
+		ServerAddr:  profA.ServerAddr,
+		Mode:        baseSt.Mode,
+	}
+	tun.hasSessionSnapshot = true
+	tun.runningProfile = cloneProfile(profA)
+	tun.runningSettings = cloneSettings(baseSt)
 	tun.mu.Unlock()
 
-	st := settings.GetSettings()
-	st.TurnTransport = "udp"
-	saved, err := settings.SaveSettings(st)
-	if err != nil {
-		t.Fatalf("SaveSettings while disconnected failed: %v", err)
+	// 1. Non-tunnel settings save immediately while connected and do NOT trigger PendingReconnect.
+	nonTunnel := settings.GetSettings()
+	nonTunnel.Theme = "light"
+	nonTunnel.Language = "ru"
+	nonTunnel.SubAutoUpdateIntervalHours = 6
+	nonTunnel.AutoRecoverDeadTunnel = false
+	if _, err := settings.SaveSettings(nonTunnel); err != nil {
+		t.Fatalf("SaveSettings non-tunnel while connected failed: %v", err)
 	}
-	if saved.TurnTransport != "udp" {
-		t.Fatalf("expected turnTransport=udp saved, got %q", saved.TurnTransport)
+	if _, err := settings.SetLogPreferences(true, false); err != nil {
+		t.Fatalf("SetLogPreferences while connected failed: %v", err)
+	}
+	if st := tun.GetStatus(); st.PendingReconnect {
+		t.Fatalf("non-tunnel settings should NOT set PendingReconnect=true, got %+v", st)
+	}
+
+	// 2. Tunnel / routing settings save immediately while connected, keep runningSettings snapshot untouched,
+	//    and flag PendingReconnect=true so user knows changes apply on next reconnect.
+	next := settings.GetSettings()
+	next.TurnTransport = "udp"
+	next.Workers = 27
+	next.BypassMode = "exclude"
+	next.BypassRuGeoIP = true
+	saved, err := settings.SaveSettings(next)
+	if err != nil {
+		t.Fatalf("SaveSettings tunnel setting while connected failed: %v", err)
+	}
+	if saved.TurnTransport != "udp" || saved.Workers != 27 || !saved.BypassRuGeoIP {
+		t.Fatalf("unexpected saved settings: %+v", saved)
+	}
+	tun.mu.Lock()
+	snapTransport := tun.runningSettings.TurnTransport
+	snapWorkers := tun.runningSettings.Workers
+	tun.mu.Unlock()
+	if snapTransport != "tcp" || snapWorkers != 18 {
+		t.Fatalf("live tunnel snapshot was mutated! got transport=%q workers=%d", snapTransport, snapWorkers)
+	}
+	if st := tun.GetStatus(); !st.PendingReconnect {
+		t.Fatalf("expected PendingReconnect=true after editing tunnel/routing settings while connected")
+	}
+
+	// 3. Reverting tunnel/routing settings back to the running snapshot clears PendingReconnect.
+	revert := settings.GetSettings()
+	revert.TurnTransport = baseSt.TurnTransport
+	revert.Workers = baseSt.Workers
+	revert.BypassMode = baseSt.BypassMode
+	revert.BypassRuGeoIP = baseSt.BypassRuGeoIP
+	if _, err := settings.SaveSettings(revert); err != nil {
+		t.Fatalf("SaveSettings revert failed: %v", err)
+	}
+	if st := tun.GetStatus(); st.PendingReconnect {
+		t.Fatalf("expected PendingReconnect=false after reverting tunnel settings to match running snapshot")
+	}
+
+	// 4. Switching active profile or removing the running profile while connected succeeds cleanly
+	//    and flags PendingReconnect=true without altering the running tunnel's ProfileID/snapshot.
+	if err := settings.SetActiveSelection(profB.ID, profB.GroupID); err != nil {
+		t.Fatalf("SetActiveSelection while connected failed: %v", err)
+	}
+	if st := tun.GetStatus(); !st.PendingReconnect || st.ProfileID != profA.ID {
+		t.Fatalf("expected PendingReconnect=true while still running profA, got %+v", st)
+	}
+	if err := profiles.DeleteProfile(profA.ID); err != nil {
+		t.Fatalf("DeleteProfile running server while connected failed: %v", err)
+	}
+	tun.mu.Lock()
+	stillRunningAddr := tun.runningProfile.ServerAddr
+	tun.mu.Unlock()
+	if stillRunningAddr != "de.example.com:56000" {
+		t.Fatalf("deleting running profile corrupted live session snapshot: %q", stillRunningAddr)
 	}
 }
 

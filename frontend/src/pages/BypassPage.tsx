@@ -1,10 +1,10 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
+  IconAlertCircle,
   IconCheck,
   IconFilter,
   IconGlobe,
   IconInfoCircle,
-  IconLock,
   IconRoute,
   IconShieldCheck,
   IconSparkles,
@@ -30,6 +30,28 @@ const FALLBACK_GEOIP_RU: GeoIPRUInfo = {
 };
 
 const PREVIEW_CIDR_LIMIT = 200;
+const MAX_RULES_BYTES = 512 * 1024;
+
+function hasInvalidControlChars(s: string): boolean {
+  for (let i = 0; i < s.length; i++) {
+    const code = s.charCodeAt(i);
+    if ((code < 0x20 && code !== 0x09 && code !== 0x0a && code !== 0x0d) || code === 0x7f) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function utf8ByteLength(s: string): number {
+  return new TextEncoder().encode(s).length;
+}
+
+interface RoutingDraft {
+  bypassMode: string;
+  bypassRules: string;
+  whitelistRules: string;
+  bypassRuGeoIp: boolean;
+}
 
 export function BypassPage({
   lang,
@@ -39,7 +61,7 @@ export function BypassPage({
   onToast,
 }: BypassPageProps) {
   const t = useT(lang);
-  const isBusy = tunnel.state === "connected" || tunnel.state === "connecting";
+  const isConnected = tunnel.state === "connected" || tunnel.state === "connecting";
   const [bypassMode, setBypassMode] = useState(settings.bypassMode);
   const [bypassRules, setBypassRules] = useState(settings.bypassRules);
   const [whitelistRules, setWhitelistRules] = useState(settings.whitelistRules ?? "");
@@ -48,18 +70,50 @@ export function BypassPage({
   const [preview, setPreview] = useState<BypassBuildResult | null>(null);
   const [showAllPreview, setShowAllPreview] = useState(false);
   const [testing, setTesting] = useState(false);
+  const [saveStatus, setSaveStatus] = useState<"idle" | "saving" | "saved" | "error">("idle");
+  const [rulesError, setRulesError] = useState("");
+
+  const settingsRef = useRef(settings);
+  settingsRef.current = settings;
+  const draftRef = useRef<RoutingDraft>({
+    bypassMode: settings.bypassMode,
+    bypassRules: settings.bypassRules,
+    whitelistRules: settings.whitelistRules ?? "",
+    bypassRuGeoIp: Boolean(settings.bypassRuGeoIp),
+  });
+  draftRef.current = { bypassMode, bypassRules, whitelistRules, bypassRuGeoIp };
+
+  const debounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const pendingDraftRef = useRef<RoutingDraft | null>(null);
+  const lastCommittedKeyRef = useRef<string>(
+    JSON.stringify({
+      bypassMode: settings.bypassMode,
+      bypassRules: settings.bypassRules,
+      whitelistRules: settings.whitelistRules ?? "",
+      bypassRuGeoIp: Boolean(settings.bypassRuGeoIp),
+    }),
+  );
 
   useEffect(() => {
-    setBypassMode(settings.bypassMode);
-    setBypassRules(settings.bypassRules);
-    setWhitelistRules(settings.whitelistRules ?? "");
-    setBypassRuGeoIp(Boolean(settings.bypassRuGeoIp));
+    const incomingKey = JSON.stringify({
+      bypassMode: settings.bypassMode,
+      bypassRules: settings.bypassRules,
+      whitelistRules: settings.whitelistRules ?? "",
+      bypassRuGeoIp: Boolean(settings.bypassRuGeoIp),
+    });
+    if (incomingKey !== lastCommittedKeyRef.current && debounceRef.current === null) {
+      lastCommittedKeyRef.current = incomingKey;
+      setBypassMode(settings.bypassMode);
+      setBypassRules(settings.bypassRules);
+      setWhitelistRules(settings.whitelistRules ?? "");
+      setBypassRuGeoIp(Boolean(settings.bypassRuGeoIp));
+      setRulesError("");
+    }
   }, [
     settings.bypassMode,
     settings.bypassRules,
     settings.whitelistRules,
     settings.bypassRuGeoIp,
-    isBusy,
   ]);
 
   useEffect(() => {
@@ -81,51 +135,120 @@ export function BypassPage({
     };
   }, []);
 
-  const persistRouting = async (
-    nextMode: string,
-    nextBypassRules: string,
-    nextWhitelistRules: string,
-    nextRuGeoIp: boolean,
-    toastMsg: string,
+  const validateRulesText = useCallback(
+    (bypassText: string, whitelistText: string): string => {
+      if (
+        utf8ByteLength(bypassText) > MAX_RULES_BYTES ||
+        hasInvalidControlChars(bypassText) ||
+        utf8ByteLength(whitelistText) > MAX_RULES_BYTES ||
+        hasInvalidControlChars(whitelistText)
+      ) {
+        return t("bypassRulesTooLargeErr");
+      }
+      return "";
+    },
+    [t],
+  );
+
+  const commitRouting = useCallback(
+    async (next: RoutingDraft, toastMsg?: string) => {
+      if (debounceRef.current !== null) {
+        clearTimeout(debounceRef.current);
+        debounceRef.current = null;
+      }
+      pendingDraftRef.current = null;
+
+      const normalized: RoutingDraft = {
+        bypassMode: next.bypassMode,
+        bypassRules: next.bypassRules,
+        whitelistRules: next.whitelistRules,
+        bypassRuGeoIp: next.bypassMode === "exclude" ? next.bypassRuGeoIp : false,
+      };
+      const errMsg = validateRulesText(normalized.bypassRules, normalized.whitelistRules);
+      setRulesError(errMsg);
+      if (errMsg) {
+        setSaveStatus("error");
+        return;
+      }
+
+      const key = JSON.stringify(normalized);
+      lastCommittedKeyRef.current = key;
+      setSaveStatus("saving");
+      try {
+        await onUpdateSettings({
+          ...settingsRef.current,
+          bypassMode: normalized.bypassMode,
+          bypassRules: normalized.bypassRules,
+          whitelistRules: normalized.whitelistRules,
+          bypassRuGeoIp: normalized.bypassRuGeoIp,
+        });
+        setSaveStatus("saved");
+        if (toastMsg) {
+          onToast(toastMsg);
+        }
+      } catch (err) {
+        lastCommittedKeyRef.current = "";
+        setSaveStatus("error");
+        onToast(err instanceof Error ? err.message : String(err));
+      }
+    },
+    [onToast, onUpdateSettings, validateRulesText],
+  );
+
+  const commitRef = useRef(commitRouting);
+  commitRef.current = commitRouting;
+
+  // Flush any pending debounced text edits on unmount (e.g., switching tabs).
+  useEffect(() => {
+    return () => {
+      if (debounceRef.current !== null) {
+        clearTimeout(debounceRef.current);
+        debounceRef.current = null;
+        if (pendingDraftRef.current) {
+          const pending = pendingDraftRef.current;
+          pendingDraftRef.current = null;
+          void commitRef.current(pending);
+        }
+      }
+    };
+  }, []);
+
+  const applyImmediate = (
+    next: RoutingDraft,
+    opts?: { clearPreview?: boolean; toastMsg?: string },
   ) => {
-    if (isBusy) return;
-    const normalizedRu = nextMode === "exclude" ? nextRuGeoIp : false;
-    setBypassMode(nextMode);
-    setBypassRules(nextBypassRules);
-    setWhitelistRules(nextWhitelistRules);
-    setBypassRuGeoIp(normalizedRu);
-    setPreview(null);
-    setShowAllPreview(false);
-    try {
-      await onUpdateSettings({
-        ...settings,
-        bypassMode: nextMode,
-        bypassRules: nextBypassRules,
-        whitelistRules: nextWhitelistRules,
-        bypassRuGeoIp: normalizedRu,
-      });
-      onToast(toastMsg);
-    } catch (err) {
-      onToast(err instanceof Error ? err.message : String(err));
+    const normalized: RoutingDraft = {
+      bypassMode: next.bypassMode,
+      bypassRules: next.bypassRules,
+      whitelistRules: next.whitelistRules,
+      bypassRuGeoIp: next.bypassMode === "exclude" ? next.bypassRuGeoIp : false,
+    };
+    setBypassMode(normalized.bypassMode);
+    setBypassRules(normalized.bypassRules);
+    setWhitelistRules(normalized.whitelistRules);
+    setBypassRuGeoIp(normalized.bypassRuGeoIp);
+    if (opts?.clearPreview) {
+      setPreview(null);
+      setShowAllPreview(false);
     }
+    void commitRouting(normalized, opts?.toastMsg);
   };
 
   const handleApplyAllPreset = () => {
-    void persistRouting("all", bypassRules, whitelistRules, false, t("bypassPresetAppliedToast"));
+    applyImmediate(
+      { bypassMode: "all", bypassRules, whitelistRules, bypassRuGeoIp: false },
+      { clearPreview: true, toastMsg: t("bypassPresetAppliedToast") },
+    );
   };
 
   const handleApplyRussiaPreset = () => {
-    void persistRouting(
-      "exclude",
-      bypassRules,
-      whitelistRules,
-      true,
-      t("bypassPresetAppliedToast"),
+    applyImmediate(
+      { bypassMode: "exclude", bypassRules, whitelistRules, bypassRuGeoIp: true },
+      { clearPreview: true, toastMsg: t("bypassPresetAppliedToast") },
     );
   };
 
   const handleApplyWhitelistPreset = async () => {
-    if (isBusy) return;
     let nextWhitelist = whitelistRules;
     if (!nextWhitelist.trim()) {
       try {
@@ -137,29 +260,33 @@ export function BypassPage({
         // Ignore in pure frontend test environment
       }
     }
-    await persistRouting(
-      "whitelist",
-      bypassRules,
-      nextWhitelist,
-      false,
-      t("bypassPresetAppliedToast"),
+    applyImmediate(
+      {
+        bypassMode: "whitelist",
+        bypassRules,
+        whitelistRules: nextWhitelist,
+        bypassRuGeoIp: false,
+      },
+      { clearPreview: true, toastMsg: t("bypassPresetAppliedToast") },
     );
   };
 
   const handleLoadBlockedPreset = async () => {
-    if (isBusy) return;
     try {
       const starter =
         typeof api.diagnostics.GetBlockedSitesPreset === "function"
           ? await api.diagnostics.GetBlockedSitesPreset()
           : "";
       if (starter) {
-        setWhitelistRules(starter);
-        setBypassMode("whitelist");
-        setBypassRuGeoIp(false);
-        setPreview(null);
-        setShowAllPreview(false);
-        onToast(t("bypassBlockedPresetLoadedToast"));
+        applyImmediate(
+          {
+            bypassMode: "whitelist",
+            bypassRules,
+            whitelistRules: starter,
+            bypassRuGeoIp: false,
+          },
+          { clearPreview: true, toastMsg: t("bypassBlockedPresetLoadedToast") },
+        );
       }
     } catch (err) {
       onToast(err instanceof Error ? err.message : String(err));
@@ -167,11 +294,48 @@ export function BypassPage({
   };
 
   const activeRulesValue = bypassMode === "whitelist" ? whitelistRules : bypassRules;
-  const setActiveRulesValue = (nextVal: string) => {
+
+  const handleRulesTextChange = (nextVal: string) => {
+    const nextDraft: RoutingDraft =
+      bypassMode === "whitelist"
+        ? { bypassMode, bypassRules, whitelistRules: nextVal, bypassRuGeoIp }
+        : { bypassMode, bypassRules: nextVal, whitelistRules, bypassRuGeoIp };
     if (bypassMode === "whitelist") {
       setWhitelistRules(nextVal);
     } else {
       setBypassRules(nextVal);
+    }
+
+    const errMsg = validateRulesText(nextDraft.bypassRules, nextDraft.whitelistRules);
+    setRulesError(errMsg);
+    if (errMsg) {
+      if (debounceRef.current !== null) {
+        clearTimeout(debounceRef.current);
+        debounceRef.current = null;
+      }
+      pendingDraftRef.current = null;
+      setSaveStatus("error");
+      return;
+    }
+
+    pendingDraftRef.current = nextDraft;
+    setSaveStatus("saving");
+    if (debounceRef.current !== null) {
+      clearTimeout(debounceRef.current);
+    }
+    debounceRef.current = setTimeout(() => {
+      debounceRef.current = null;
+      const pending = pendingDraftRef.current;
+      pendingDraftRef.current = null;
+      if (pending) {
+        void commitRouting(pending);
+      }
+    }, 350);
+  };
+
+  const handleRulesBlur = () => {
+    if (debounceRef.current !== null || pendingDraftRef.current !== null) {
+      void commitRouting(draftRef.current);
     }
   };
 
@@ -190,17 +354,6 @@ export function BypassPage({
     } finally {
       setTesting(false);
     }
-  };
-
-  const handleSave = async (e: React.FormEvent) => {
-    e.preventDefault();
-    await persistRouting(
-      bypassMode,
-      bypassRules,
-      whitelistRules,
-      bypassRuGeoIp,
-      t("bypassSavedToast"),
-    );
   };
 
   const activePreset =
@@ -225,20 +378,24 @@ export function BypassPage({
           <h1 className="page-title">{t("navBypass")}</h1>
           <p className="page-subtitle">{t("bypassSubtitle")}</p>
         </div>
-        {isBusy && (
-          <span className="badge warn">
-            <IconLock size={13} aria-hidden="true" />
-            {t("settingsLockedBadge")}
-          </span>
-        )}
+        <span
+          className={`badge ${
+            saveStatus === "error" ? "warn" : saveStatus === "saved" ? "ok" : ""
+          }`}
+        >
+          <IconCheck size={13} aria-hidden="true" />
+          {saveStatus === "saving"
+            ? t("settingsAutoSavingBadge")
+            : saveStatus === "error"
+              ? t("settingsInvalidBadge")
+              : t("settingsAutoSavedBadge")}
+        </span>
       </div>
 
-      {isBusy && (
-        <div className="alert warn" role="status">
-          <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
-            <IconLock size={16} style={{ flexShrink: 0 }} aria-hidden="true" />
-            <span>{t("settingsLockedBanner")}</span>
-          </div>
+      {isConnected && (
+        <div className="alert" role="note" style={{ margin: 0 }}>
+          <IconInfoCircle size={16} style={{ flexShrink: 0 }} aria-hidden="true" />
+          <span style={{ fontSize: 12.5 }}>{t("settingsNextReconnectNote")}</span>
         </div>
       )}
 
@@ -259,7 +416,6 @@ export function BypassPage({
             type="button"
             className={`preset-card ${activePreset === "all" ? "active" : ""}`}
             aria-pressed={activePreset === "all"}
-            disabled={isBusy}
             onClick={handleApplyAllPreset}
           >
             <div className="preset-card-head">
@@ -276,7 +432,6 @@ export function BypassPage({
             type="button"
             className={`preset-card ${activePreset === "russia" ? "active" : ""}`}
             aria-pressed={activePreset === "russia"}
-            disabled={isBusy}
             onClick={handleApplyRussiaPreset}
           >
             <div className="preset-card-head">
@@ -293,7 +448,6 @@ export function BypassPage({
             type="button"
             className={`preset-card ${activePreset === "whitelist" ? "active" : ""}`}
             aria-pressed={activePreset === "whitelist"}
-            disabled={isBusy}
             onClick={() => void handleApplyWhitelistPreset()}
           >
             <div className="preset-card-head">
@@ -326,130 +480,146 @@ export function BypassPage({
         </details>
       </div>
 
-      {/* Detailed Mode & Custom Rules */}
-      <form className="card form-stack" onSubmit={handleSave}>
-        <fieldset className="settings-lock-fieldset form-stack" disabled={isBusy}>
-          <legend className="visually-hidden">{t("navBypass")}</legend>
-          <fieldset className="radio-group" style={{ flexDirection: "column", alignItems: "stretch" }}>
-            <legend>{t("bypassModeLegend")}</legend>
-            <div className="routing-mode-list">
-              {[
-                { val: "all", label: t("bypassModeAll"), desc: t("bypassModeAllDesc") },
-                { val: "exclude", label: t("bypassModeExclude"), desc: t("bypassModeExcludeDesc") },
-                {
-                  val: "whitelist",
-                  label: t("bypassModeWhitelist"),
-                  desc: t("bypassModeWhitelistDesc"),
-                },
-              ].map((opt) => (
-                <label
-                  key={opt.val}
-                  className={`routing-mode-option ${bypassMode === opt.val ? "is-active" : ""}`}
-                >
-                  <input
-                    type="radio"
-                    name="bypass-mode"
-                    value={opt.val}
-                    checked={bypassMode === opt.val}
-                    onChange={() => {
-                      setBypassMode(opt.val);
-                      setPreview(null);
-                      setShowAllPreview(false);
-                      if (opt.val !== "exclude") {
-                        setBypassRuGeoIp(false);
-                      }
-                    }}
-                  />
-                  <span className="routing-mode-copy">
-                    <span className="routing-mode-title">{opt.label}</span>
-                    <span className="routing-mode-desc">{opt.desc}</span>
-                  </span>
-                </label>
-              ))}
-            </div>
-          </fieldset>
-
-          {bypassMode === "all" && (
-            <div className="alert" role="note" style={{ margin: 0 }}>
-              <IconInfoCircle size={16} style={{ flexShrink: 0 }} aria-hidden="true" />
-              <span style={{ fontSize: 12.5 }}>{t("bypassAllIgnoredBanner")}</span>
-            </div>
-          )}
-
-          {bypassMode === "exclude" && (
-            <div className="connect-panel-box">
-              <div className="field">
-                <label className="checkbox-row">
-                  <input
-                    type="checkbox"
-                    checked={bypassRuGeoIp}
-                    aria-describedby="hint-ru-geoip"
-                    onChange={(e) => setBypassRuGeoIp(e.target.checked)}
-                  />
-                  <span>{t("bypassRuGeoIpLabel")}</span>
-                </label>
-                <span id="hint-ru-geoip" className="field-hint">
-                  {t("bypassRuGeoIpHint")} ({t("bypassRuGeoIpMetaPrefix")}{" "}
-                  <strong className="mono">{geoInfo.prefixCount.toLocaleString()}</strong>{" "}
-                  {t("bypassRuGeoIpMetaSuffix")} · {geoInfo.updatedAt})
+      {/* Detailed Mode & Custom Rules (instant auto-save) */}
+      <div className="card form-stack">
+        <fieldset className="radio-group" style={{ flexDirection: "column", alignItems: "stretch" }}>
+          <legend>{t("bypassModeLegend")}</legend>
+          <div className="routing-mode-list">
+            {[
+              { val: "all", label: t("bypassModeAll"), desc: t("bypassModeAllDesc") },
+              { val: "exclude", label: t("bypassModeExclude"), desc: t("bypassModeExcludeDesc") },
+              {
+                val: "whitelist",
+                label: t("bypassModeWhitelist"),
+                desc: t("bypassModeWhitelistDesc"),
+              },
+            ].map((opt) => (
+              <label
+                key={opt.val}
+                className={`routing-mode-option ${bypassMode === opt.val ? "is-active" : ""}`}
+              >
+                <input
+                  type="radio"
+                  name="bypass-mode"
+                  value={opt.val}
+                  checked={bypassMode === opt.val}
+                  onChange={() => {
+                    applyImmediate(
+                      {
+                        bypassMode: opt.val,
+                        bypassRules,
+                        whitelistRules,
+                        bypassRuGeoIp: opt.val === "exclude" ? bypassRuGeoIp : false,
+                      },
+                      { clearPreview: true },
+                    );
+                  }}
+                />
+                <span className="routing-mode-copy">
+                  <span className="routing-mode-title">{opt.label}</span>
+                  <span className="routing-mode-desc">{opt.desc}</span>
                 </span>
-              </div>
-            </div>
-          )}
-
-          {bypassMode === "whitelist" && (
-            <div
-              className="alert warn"
-              role="note"
-              style={{ margin: 0, flexDirection: "column", alignItems: "flex-start" }}
-            >
-              <div style={{ display: "flex", alignItems: "flex-start", gap: 8 }}>
-                <IconInfoCircle size={16} style={{ flexShrink: 0, marginTop: 2 }} aria-hidden="true" />
-                <span style={{ fontSize: 12.5 }}>{t("bypassWhitelistCdnNote")}</span>
-              </div>
-              <ActionTip tip={t("bypassLoadBlockedTooltip")} align="start">
-                <button
-                  type="button"
-                  className="btn btn-sm"
-                  disabled={isBusy}
-                  onClick={() => void handleLoadBlockedPreset()}
-                >
-                  <IconSparkles size={14} aria-hidden="true" />
-                  {t("bypassLoadBlockedPresetBtn")}
-                </button>
-              </ActionTip>
-            </div>
-          )}
-
-          {bypassMode !== "all" && (
-            <div className="field">
-              <label htmlFor="bypass-rules-box">
-                {bypassMode === "whitelist"
-                  ? t("bypassWhitelistRulesLabel")
-                  : t("bypassRulesLabel")}
               </label>
-              <textarea
-                id="bypass-rules-box"
-                className="textarea"
-                style={{ minBlockSize: 200 }}
-                spellCheck={false}
-                placeholder={
-                  bypassMode === "whitelist"
-                    ? t("bypassWhitelistPlaceholder")
-                    : t("bypassRulesPlaceholder")
-                }
-                value={activeRulesValue}
-                onChange={(e) => setActiveRulesValue(e.target.value)}
-              />
-              <span className="field-hint">
+            ))}
+          </div>
+        </fieldset>
+
+        {bypassMode === "all" && (
+          <div className="alert" role="note" style={{ margin: 0 }}>
+            <IconInfoCircle size={16} style={{ flexShrink: 0 }} aria-hidden="true" />
+            <span style={{ fontSize: 12.5 }}>{t("bypassAllIgnoredBanner")}</span>
+          </div>
+        )}
+
+        {bypassMode === "exclude" && (
+          <div className="connect-panel-box">
+            <div className="field">
+              <label className="checkbox-row">
+                <input
+                  type="checkbox"
+                  checked={bypassRuGeoIp}
+                  aria-describedby="hint-ru-geoip"
+                  onChange={(e) => {
+                    applyImmediate({
+                      bypassMode,
+                      bypassRules,
+                      whitelistRules,
+                      bypassRuGeoIp: e.target.checked,
+                    });
+                  }}
+                />
+                <span>{t("bypassRuGeoIpLabel")}</span>
+              </label>
+              <span id="hint-ru-geoip" className="field-hint">
+                {t("bypassRuGeoIpHint")} ({t("bypassRuGeoIpMetaPrefix")}{" "}
+                <strong className="mono">{geoInfo.prefixCount.toLocaleString()}</strong>{" "}
+                {t("bypassRuGeoIpMetaSuffix")} · {geoInfo.updatedAt})
+              </span>
+            </div>
+          </div>
+        )}
+
+        {bypassMode === "whitelist" && (
+          <div
+            className="alert warn"
+            role="note"
+            style={{ margin: 0, flexDirection: "column", alignItems: "flex-start" }}
+          >
+            <div style={{ display: "flex", alignItems: "flex-start", gap: 8 }}>
+              <IconInfoCircle size={16} style={{ flexShrink: 0, marginTop: 2 }} aria-hidden="true" />
+              <span style={{ fontSize: 12.5 }}>{t("bypassWhitelistCdnNote")}</span>
+            </div>
+            <ActionTip tip={t("bypassLoadBlockedTooltip")} align="start">
+              <button
+                type="button"
+                className="btn btn-sm"
+                onClick={() => void handleLoadBlockedPreset()}
+              >
+                <IconSparkles size={14} aria-hidden="true" />
+                {t("bypassLoadBlockedPresetBtn")}
+              </button>
+            </ActionTip>
+          </div>
+        )}
+
+        {bypassMode !== "all" && (
+          <div className="field">
+            <label htmlFor="bypass-rules-box">
+              {bypassMode === "whitelist"
+                ? t("bypassWhitelistRulesLabel")
+                : t("bypassRulesLabel")}
+            </label>
+            <textarea
+              id="bypass-rules-box"
+              className="textarea"
+              style={{ minBlockSize: 200 }}
+              spellCheck={false}
+              aria-invalid={rulesError ? "true" : "false"}
+              aria-describedby={rulesError ? "err-bypass-rules" : "hint-bypass-rules"}
+              placeholder={
+                bypassMode === "whitelist"
+                  ? t("bypassWhitelistPlaceholder")
+                  : t("bypassRulesPlaceholder")
+              }
+              value={activeRulesValue}
+              onChange={(e) => handleRulesTextChange(e.target.value)}
+              onBlur={handleRulesBlur}
+            />
+            {rulesError ? (
+              <span id="err-bypass-rules" className="error-msg">
+                <IconAlertCircle size={14} aria-hidden="true" />
+                {rulesError}
+              </span>
+            ) : (
+              <span id="hint-bypass-rules" className="field-hint">
                 <IconRoute size={13} aria-hidden="true" /> {t("bypassSeparateListsNote")}{" "}
                 {t("bypassRefreshHint")}
               </span>
-            </div>
-          )}
-        </fieldset>
+            )}
+          </div>
+        )}
 
-        <div className="row-actions" style={{ justifyContent: "space-between" }}>
+        <div className="row-actions" style={{ justifyContent: "space-between", flexWrap: "wrap" }}>
           <ActionTip tip={t("bypassTestTooltip")} align="start">
             <button
               type="button"
@@ -461,16 +631,11 @@ export function BypassPage({
               {testing ? t("bypassTestingLabel") : t("bypassTestBtn")}
             </button>
           </ActionTip>
-          <ActionTip tip={t("bypassSaveTooltip")} align="end">
-            <button type="submit" className="btn btn-primary" disabled={isBusy}>
-              <IconCheck size={16} aria-hidden="true" /> {t("bypassSaveBtn")}
-            </button>
-          </ActionTip>
+          {bypassMode !== "all" && (
+            <span className="field-hint">{t("bypassTestInlineHint")}</span>
+          )}
         </div>
-        {bypassMode !== "all" && (
-          <span className="field-hint">{t("bypassTestInlineHint")}</span>
-        )}
-      </form>
+      </div>
 
       {preview && (
         <div className="card">

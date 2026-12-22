@@ -93,7 +93,7 @@ export function SaveSettings(next: $models.Settings): $CancellablePromise<$model
 }
 
 /**
- * SetActiveSelection updates activeProfileId / activeGroupId directly without disturbing other settings.
+ * SetActiveSelection updates activeProfileId / activeGroupId directly without disturbing other settings or a live tunnel.
  */
 export function SetActiveSelection(profileID: string, groupID: string): $CancellablePromise<void> {
     return $Call.ByID(734046547, profileID, groupID);

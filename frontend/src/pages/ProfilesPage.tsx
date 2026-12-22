@@ -12,7 +12,6 @@ import {
   IconFolderPlus,
   IconLink,
   IconLinkOff,
-  IconLock,
   IconPlus,
   IconQrcode,
   IconRefresh,
@@ -299,6 +298,7 @@ export function ProfilesPage({
   };
 
   const isBusy = tunnel.state === "connected" || tunnel.state === "connecting";
+  const isConnecting = tunnel.state === "connecting";
 
   return (
     <div>
@@ -347,15 +347,6 @@ export function ProfilesPage({
           </ActionTip>
         </div>
       </div>
-
-      {isBusy && (
-        <div className="alert warn" role="status">
-          <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
-            <IconLock size={16} style={{ flexShrink: 0 }} aria-hidden="true" />
-            <span>{t("settingsLockedBanner")}</span>
-          </div>
-        </div>
-      )}
 
       <div className="card">
         <div
@@ -650,7 +641,7 @@ export function ProfilesPage({
                           <button
                             type="button"
                             className="btn btn-primary"
-                            disabled={isBusy}
+                            disabled={isConnecting || isConnectedProfile}
                             onClick={async () => {
                               try {
                                 await api.profiles.SetActiveProfile(p.id);
@@ -660,7 +651,10 @@ export function ProfilesPage({
                               }
                             }}
                           >
-                            <IconCheck size={15} /> {t("quickConnectBtn")}
+                            <IconCheck size={15} />{" "}
+                            {isBusy && !isConnectedProfile
+                              ? t("quickSwitchBtn")
+                              : t("quickConnectBtn")}
                           </button>
                           <button
                             type="button"
@@ -673,7 +667,6 @@ export function ProfilesPage({
                           <button
                             type="button"
                             className="btn btn-icon"
-                            disabled={isBusy}
                             title={t("editBtn")}
                             onClick={() => openEditModal(p)}
                           >
@@ -682,7 +675,6 @@ export function ProfilesPage({
                           <button
                             type="button"
                             className="btn btn-icon"
-                            disabled={isBusy}
                             title={t("moveUpTooltip")}
                             onClick={() => handleMove(p.id, -1)}
                           >
@@ -691,7 +683,6 @@ export function ProfilesPage({
                           <button
                             type="button"
                             className="btn btn-icon"
-                            disabled={isBusy}
                             title={t("moveDownTooltip")}
                             onClick={() => handleMove(p.id, 1)}
                           >
@@ -700,7 +691,6 @@ export function ProfilesPage({
                           <button
                             type="button"
                             className="btn btn-icon btn-danger"
-                            disabled={isBusy}
                             title={t("deleteBtn")}
                             onClick={() => handleDeleteProfile(p)}
                           >

@@ -743,7 +743,7 @@ describe("App English default, explanations & settings validation", () => {
     );
   });
 
-  it("locks settings across Connect, Bypass, Logs, and Settings tabs while tunnel is active", () => {
+  it("allows live & next-reconnect edits across Connect, Bypass, Logs, and Settings while connected and auto-saves Split Routing without a Save button", async () => {
     const activeTunnel = {
       state: "connected",
       profileId: "p-1",
@@ -757,6 +757,7 @@ describe("App English default, explanations & settings validation", () => {
       upBps: 10,
       downBps: 20,
       connectedSince: 1000,
+      pendingReconnect: false,
     };
     const baseSettings = {
       theme: "dark",
@@ -772,7 +773,7 @@ describe("App English default, explanations & settings validation", () => {
       mode: "vpn",
       noDtls: false,
       obfsMode: "audio",
-      turnTransport: "udp",
+      turnTransport: "tcp",
       turnHosts: "",
       turnPort: "",
       vkAuthMode: "teams",
@@ -792,8 +793,8 @@ describe("App English default, explanations & settings validation", () => {
       diagAuto: true,
       connectTimeoutEnabled: true,
       autoRecoverDeadTunnel: true,
-      defaultDirectPort: 56003,
-      defaultRawPort: 56004,
+      defaultDirectPort: 56002,
+      defaultRawPort: 56003,
       bypassMode: "exclude",
       bypassRules: "1.1.1.1",
       whitelistRules: "",
@@ -813,40 +814,75 @@ describe("App English default, explanations & settings validation", () => {
       accountJoinLink: "",
     };
 
+    const connectUpdateSpy = vi.fn(async () => {});
     const { unmount } = render(
       <ConnectPage
         lang="en"
         settings={baseSettings}
-        profiles={[]}
+        profiles={[
+          {
+            id: "p-1",
+            name: "DE",
+            groupId: "default",
+            serverAddr: "rtc-de.example.com:56000",
+            password: "pw",
+            hashes: [],
+            workers: 18,
+            directPort: 0,
+            rawPort: 0,
+            diagKey: "",
+            adminPort: 0,
+            adminPin: "",
+            modeOverride: "",
+            obfsOverride: "",
+            noDtlsOverride: "",
+            subscriptionId: "",
+            sortOrder: 0,
+            lastLatencyMs: 0,
+            createdAt: 1,
+            updatedAt: 1,
+          },
+        ]}
         tunnel={activeTunnel}
         vkAuth={vkAuth}
-        onUpdateSettings={async () => {}}
+        onUpdateSettings={connectUpdateSpy}
         onOpenImport={() => {}}
         onToast={() => {}}
       />,
     );
-    expect(screen.getByRole("status")).toHaveTextContent(/Tunnel is active/i);
-    expect(screen.getByRole("radio", { name: "UDP" })).toBeDisabled();
-    expect(screen.getByRole("radio", { name: "TCP" })).toBeDisabled();
-    expect(screen.getByRole("radio", { name: "WireGuard" })).toBeDisabled();
-    expect(screen.getByRole("checkbox", { name: /Direct No-DTLS/i })).toBeDisabled();
-    expect(screen.getByLabelText(/Power \(Threads\)/i)).toBeDisabled();
+    expect(screen.getByRole("radio", { name: "UDP" })).not.toBeDisabled();
+    expect(screen.getByRole("radio", { name: "TCP" })).not.toBeDisabled();
+    expect(screen.getByRole("radio", { name: "WireGuard" })).not.toBeDisabled();
+    expect(screen.getByRole("checkbox", { name: /Direct No-DTLS/i })).not.toBeDisabled();
+    expect(screen.getByLabelText(/Power \(Threads\)/i)).not.toBeDisabled();
+    expect(screen.getByRole("button", { name: /Update Subscriptions/i })).not.toBeDisabled();
+    expect(screen.getByRole("button", { name: /^Ping$/i })).toBeDisabled();
+    fireEvent.click(screen.getByRole("radio", { name: "UDP" }));
+    expect(connectUpdateSpy).toHaveBeenCalledWith(expect.objectContaining({ turnTransport: "udp" }));
     unmount();
 
+    const bypassUpdateSpy = vi.fn(async () => {});
     const bypassView = render(
       <BypassPage
         lang="en"
         settings={baseSettings}
         tunnel={activeTunnel}
-        onUpdateSettings={async () => {}}
+        onUpdateSettings={bypassUpdateSpy}
         onToast={() => {}}
       />,
     );
-    expect(screen.getByRole("status")).toHaveTextContent(/Tunnel is active/i);
-    expect(screen.getByRole("radio", { name: /Route all traffic/i })).toBeDisabled();
-    expect(screen.getByRole("textbox", { name: /^Rules \(one per line/i })).toBeDisabled();
-    expect(screen.getByRole("button", { name: /Save Routing Rules/i })).toBeDisabled();
+    expect(screen.queryByRole("button", { name: /Save Routing Rules/i })).toBeNull();
+    expect(screen.getByRole("radio", { name: /Route all traffic/i })).not.toBeDisabled();
+    const rulesBox = screen.getByRole("textbox", { name: /^Rules \(one per line/i });
+    expect(rulesBox).not.toBeDisabled();
     expect(screen.getByRole("button", { name: /Test & Resolve Rules/i })).not.toBeDisabled();
+    fireEvent.change(rulesBox, { target: { value: "1.1.1.1\nmy-bank.ru" } });
+    fireEvent.blur(rulesBox);
+    await waitFor(() => {
+      expect(bypassUpdateSpy).toHaveBeenCalledWith(
+        expect.objectContaining({ bypassRules: "1.1.1.1\nmy-bank.ru" }),
+      );
+    });
     bypassView.unmount();
 
     const logsView = render(
@@ -855,14 +891,13 @@ describe("App English default, explanations & settings validation", () => {
         logs={[]}
         verboseLogs={false}
         autoScroll={true}
-        locked={true}
         onUpdateLogPrefs={async () => {}}
         onClearLogs={async () => {}}
         onToast={() => {}}
       />,
     );
-    expect(screen.getByLabelText("Auto-scroll")).toBeDisabled();
-    expect(screen.getByLabelText("Debug")).toBeDisabled();
+    expect(screen.getByLabelText("Auto-scroll")).not.toBeDisabled();
+    expect(screen.getByLabelText("Debug")).not.toBeDisabled();
     expect(screen.getByRole("button", { name: /Open log folder/i })).not.toBeDisabled();
     logsView.unmount();
 
@@ -881,16 +916,16 @@ describe("App English default, explanations & settings validation", () => {
         onToast={() => {}}
       />,
     );
-    expect(screen.getByRole("status")).toHaveTextContent(/Tunnel is active/i);
-    expect(screen.getByLabelText(/Color Theme/i)).toBeDisabled();
-    expect(screen.getByLabelText(/Interface Language/i)).toBeDisabled();
-    expect(screen.getByLabelText(/TURN Relay Transport/i)).toBeDisabled();
-    expect(screen.getByLabelText(/Minimum Workers/i)).toBeDisabled();
-    expect(screen.getByLabelText(/DNS for VK/i)).toBeDisabled();
-    expect(screen.getByLabelText(/SOCKS5 Listen Address/i)).toBeDisabled();
-    expect(screen.getByLabelText(/Auto-start with Windows/i)).toBeDisabled();
-    expect(screen.getByLabelText(/Check for updates automatically on startup/i)).toBeDisabled();
-    expect(screen.getByRole("button", { name: /Reset Defaults/i })).toBeDisabled();
+    expect(screen.getByText(/apply on next reconnect/i)).toBeInTheDocument();
+    expect(screen.getByLabelText(/Color Theme/i)).not.toBeDisabled();
+    expect(screen.getByLabelText(/Interface Language/i)).not.toBeDisabled();
+    expect(screen.getByLabelText(/TURN Relay Transport/i)).not.toBeDisabled();
+    expect(screen.getByLabelText(/Minimum Workers/i)).not.toBeDisabled();
+    expect(screen.getByLabelText(/DNS for VK/i)).not.toBeDisabled();
+    expect(screen.getByLabelText(/SOCKS5 Listen Address/i)).not.toBeDisabled();
+    expect(screen.getByLabelText(/Auto-start with Windows/i)).not.toBeDisabled();
+    expect(screen.getByLabelText(/Check for updates automatically on startup/i)).not.toBeDisabled();
+    expect(screen.getByRole("button", { name: /Reset Defaults/i })).not.toBeDisabled();
     expect(screen.getByRole("button", { name: /Open Config Folder/i })).not.toBeDisabled();
     expect(screen.getByRole("button", { name: /Open GitHub Page/i })).not.toBeDisabled();
   });
@@ -2234,5 +2269,114 @@ describe("App English default, explanations & settings validation", () => {
     expect(tipEl).toHaveAttribute("aria-hidden", "true");
 
     fetchSpy.mockRestore();
+  });
+
+  it("shows global Reconnect Now banner when tunnel.pendingReconnect is true and invokes Reconnect", async () => {
+    const spies = [
+      vi.spyOn(api.settings, "GetSettings").mockResolvedValue({
+        theme: "dark",
+        language: "en",
+        minimizeToTray: true,
+        startMinimized: false,
+        autoStart: false,
+        autoConnect: false,
+        verboseLogs: false,
+        logsAutoScroll: true,
+        activeProfileId: "p-new",
+        activeGroupId: "default",
+        mode: "vpn",
+        noDtls: false,
+        obfsMode: "audio",
+        turnTransport: "tcp",
+        turnHosts: "",
+        turnPort: "",
+        vkAuthMode: "teams",
+        vkAnonPath: "vkcalls",
+        captchaMode: "auto",
+        workers: 18,
+        accountPerHash: 8,
+        goDns: "yandex",
+        dnsFallback: ["77.88.8.8", "1.1.1.1"],
+        customDns: "",
+        blockOutsideDns: false,
+        socksAddr: "127.0.0.1:1080",
+        socksAuth: false,
+        socksUser: "",
+        socksPass: "",
+        setSystemProxy: false,
+        diagAuto: true,
+        defaultDirectPort: 56002,
+        defaultRawPort: 56003,
+        connectTimeoutEnabled: true,
+        autoRecoverDeadTunnel: true,
+        bypassMode: "all",
+        bypassRules: "",
+        whitelistRules: "",
+        bypassRuGeoIp: false,
+        subAutoUpdateIntervalHours: 3,
+        subAutoUpdateOnStartup: true,
+        updateCheckEnabled: false,
+        updateRepo: "AnarogTheDragon/BetterPWDTT",
+        lastUpdateCheckAt: 0,
+      }),
+      vi.spyOn(api.settings, "GetAppInfo").mockResolvedValue({
+        version: "2.2.1",
+        configDir: "C:\\Users\\test\\AppData\\Roaming\\BetterPWDTT",
+        isAdmin: true,
+        deviceId: "win-test",
+        uriRegistered: true,
+        autoStart: false,
+        githubRepo: "AnarogTheDragon/BetterPWDTT",
+        githubUrl: "https://github.com/AnarogTheDragon/BetterPWDTT",
+      }),
+      vi.spyOn(api.tunnel, "GetStatus").mockResolvedValue({
+        state: "connected",
+        profileId: "p-old",
+        profileName: "Germany",
+        serverAddr: "rtc-de.example.com:56000",
+        mode: "vpn",
+        vkAuthMode: "teams",
+        activeWorkers: 18,
+        bytesUp: 0,
+        bytesDown: 0,
+        upBps: 0,
+        downBps: 0,
+        connectedSince: 1000,
+        pendingReconnect: true,
+      }),
+      vi.spyOn(api.auth, "GetVKAuthState").mockResolvedValue({
+        loggedIn: false,
+        lastLoginAt: 0,
+        captchaPending: false,
+        captchaMode: "",
+        accountJoinPending: false,
+        accountJoinLink: "",
+      }),
+      vi.spyOn(api.tunnel, "GetLogs").mockResolvedValue([]),
+      vi.spyOn(api.profiles, "ConsumePendingDeepLink").mockResolvedValue(""),
+      vi.spyOn(api.settings, "ConsumeRecoveryWarning").mockResolvedValue(""),
+      vi.spyOn(api.profiles, "ListProfiles").mockResolvedValue([]),
+      vi.spyOn(api.profiles, "ListGroups").mockResolvedValue([]),
+      vi.spyOn(api.profiles, "ListSubscriptions").mockResolvedValue([]),
+      vi.spyOn(api.servers, "ListServers").mockResolvedValue([]),
+    ];
+    const reconnectSpy = vi.spyOn(api.tunnel, "Reconnect").mockResolvedValue();
+
+    try {
+      render(<App />);
+
+      const reconnectBtn = await screen.findByRole("button", { name: /Reconnect Now/i });
+      expect(
+        screen.getByText(/Your active connection keeps running undisturbed/i),
+      ).toBeInTheDocument();
+
+      fireEvent.click(reconnectBtn);
+      await waitFor(() => {
+        expect(reconnectSpy).toHaveBeenCalledTimes(1);
+      });
+    } finally {
+      spies.forEach((s) => s.mockRestore());
+      reconnectSpy.mockRestore();
+    }
   });
 });

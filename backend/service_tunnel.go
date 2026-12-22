@@ -20,20 +20,21 @@ import (
 
 // TunnelStatus describes the live state and metrics of the VPN/Proxy session.
 type TunnelStatus struct {
-	State          string `json:"state"` // "disconnected" | "connecting" | "connected" | "error"
-	ProfileID      string `json:"profileId"`
-	ProfileName    string `json:"profileName"`
-	ServerAddr     string `json:"serverAddr"`
-	Mode           string `json:"mode"`
-	VkAuthMode     string `json:"vkAuthMode"`
-	ActiveWorkers  int32  `json:"activeWorkers"`
-	BytesUp        int64  `json:"bytesUp"`
-	BytesDown      int64  `json:"bytesDown"`
-	UpBps          int64  `json:"upBps"`
-	DownBps        int64  `json:"downBps"`
-	ConnectedSince int64  `json:"connectedSince"`
-	SocksAddr      string `json:"socksAddr,omitempty"`
-	Error          string `json:"error,omitempty"`
+	State            string `json:"state"` // "disconnected" | "connecting" | "connected" | "error"
+	ProfileID        string `json:"profileId"`
+	ProfileName      string `json:"profileName"`
+	ServerAddr       string `json:"serverAddr"`
+	Mode             string `json:"mode"`
+	VkAuthMode       string `json:"vkAuthMode"`
+	ActiveWorkers    int32  `json:"activeWorkers"`
+	BytesUp          int64  `json:"bytesUp"`
+	BytesDown        int64  `json:"bytesDown"`
+	UpBps            int64  `json:"upBps"`
+	DownBps          int64  `json:"downBps"`
+	ConnectedSince   int64  `json:"connectedSince"`
+	SocksAddr        string `json:"socksAddr,omitempty"`
+	Error            string `json:"error,omitempty"`
+	PendingReconnect bool   `json:"pendingReconnect,omitempty"`
 }
 
 // LogEntry holds one structured log message emitted by core or backend.
@@ -65,6 +66,12 @@ type TunnelService struct {
 	connectAttemptID uint64
 	connectTimer     *time.Timer
 	connectTimeout   time.Duration
+
+	// Immutable snapshot of the active/connecting tunnel session so live settings edits
+	// or subscription updates never disturb or crash a running tunnel.
+	hasSessionSnapshot bool
+	runningProfile     Profile
+	runningSettings    Settings
 
 	logsMu       sync.Mutex
 	logs         []LogEntry
@@ -104,9 +111,11 @@ func NewTunnelService(settings *SettingsService, profiles *ProfilesService, auth
 	SetAppLogSink(sink)
 	if settings != nil {
 		settings.setTunnelActiveChecker(svc.IsActive)
+		settings.setOnChanged(svc.refreshPendingReconnectStatus)
 	}
 	if profiles != nil {
-		profiles.setTunnelActiveChecker(svc.IsActive)
+		profiles.setTunnelStateCheckers(svc.IsConnecting, svc.IsConnected)
+		profiles.setOnChanged(svc.refreshPendingReconnectStatus)
 	}
 	return svc
 }
@@ -276,6 +285,127 @@ func (s *TunnelService) IsActive() bool {
 	return s.status.State == "connected" || s.status.State == "connecting"
 }
 
+// IsConnecting reports whether the tunnel is currently in the transitional connecting phase.
+func (s *TunnelService) IsConnecting() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.status.State == "connecting"
+}
+
+// IsConnected reports whether the tunnel is fully established and carrying traffic.
+func (s *TunnelService) IsConnected() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.status.State == "connected"
+}
+
+func cloneSettings(st Settings) Settings {
+	cp := st
+	if len(st.DNSFallback) > 0 {
+		cp.DNSFallback = append([]string(nil), st.DNSFallback...)
+	}
+	return cp
+}
+
+func cloneProfile(p Profile) Profile {
+	cp := p
+	if len(p.Hashes) > 0 {
+		cp.Hashes = append([]string(nil), p.Hashes...)
+	}
+	return cp
+}
+
+// tunnelSettingsDiffer returns true only when settings that affect the live VPN/proxy tunnel,
+// protocol, DNS, SOCKS, or split-routing differ between two snapshots. Non-tunnel settings
+// (theme, language, tray, autostart, debug logs, auto-scroll, subscription auto-update,
+// update checker, connect timeout, dead-tunnel auto-recovery) apply immediately without reconnect.
+func tunnelSettingsDiffer(running, current Settings) bool {
+	if running.Mode != current.Mode ||
+		running.NoDTLS != current.NoDTLS ||
+		running.ObfsMode != current.ObfsMode ||
+		running.TurnTransport != current.TurnTransport ||
+		strings.TrimSpace(running.TurnHosts) != strings.TrimSpace(current.TurnHosts) ||
+		strings.TrimSpace(running.TurnPort) != strings.TrimSpace(current.TurnPort) ||
+		running.VkAuthMode != current.VkAuthMode ||
+		running.VkAnonPath != current.VkAnonPath ||
+		running.CaptchaMode != current.CaptchaMode ||
+		running.Workers != current.Workers ||
+		running.AccountPerHash != current.AccountPerHash ||
+		strings.TrimSpace(running.GoDNS) != strings.TrimSpace(current.GoDNS) ||
+		strings.Join(running.DNSFallback, ",") != strings.Join(current.DNSFallback, ",") ||
+		strings.TrimSpace(running.CustomDNS) != strings.TrimSpace(current.CustomDNS) ||
+		running.BlockOutsideDNS != current.BlockOutsideDNS ||
+		strings.TrimSpace(running.SocksAddr) != strings.TrimSpace(current.SocksAddr) ||
+		running.SocksAuth != current.SocksAuth ||
+		running.SocksUser != current.SocksUser ||
+		running.SocksPass != current.SocksPass ||
+		running.SetSystemProxy != current.SetSystemProxy ||
+		running.DiagAuto != current.DiagAuto ||
+		running.DefaultDirectPort != current.DefaultDirectPort ||
+		running.DefaultRawPort != current.DefaultRawPort ||
+		running.BypassMode != current.BypassMode ||
+		running.BypassRules != current.BypassRules ||
+		running.WhitelistRules != current.WhitelistRules ||
+		running.BypassRuGeoIP != current.BypassRuGeoIP {
+		return true
+	}
+	return false
+}
+
+func profileTunnelConfigDiffers(running, current Profile) bool {
+	if profileEndpointChanged(running, current) {
+		return true
+	}
+	if running.Workers != current.Workers || running.DiagKey != current.DiagKey {
+		return true
+	}
+	return false
+}
+
+// refreshPendingReconnectStatus checks whether saved tunnel/routing/profile configuration has
+// diverged from the running tunnel's immutable snapshot and emits tunnel:state if changed.
+func (s *TunnelService) refreshPendingReconnectStatus() {
+	s.mu.Lock()
+	if !s.hasSessionSnapshot || (s.status.State != "connected" && s.status.State != "connecting") {
+		s.mu.Unlock()
+		return
+	}
+	runningSt := cloneSettings(s.runningSettings)
+	runningProf := cloneProfile(s.runningProfile)
+	prevPending := s.status.PendingReconnect
+	s.mu.Unlock()
+
+	pending := false
+	if s.settings != nil {
+		liveSt := s.settings.GetSettings()
+		if tunnelSettingsDiffer(runningSt, liveSt) {
+			pending = true
+		} else if liveSt.ActiveProfileID != "" && liveSt.ActiveProfileID != runningProf.ID {
+			pending = true
+		}
+	}
+	if !pending && s.profiles != nil && runningProf.ID != "" {
+		curProf, ok := s.profiles.GetProfile(runningProf.ID)
+		if !ok || profileTunnelConfigDiffers(runningProf, curProf) {
+			pending = true
+		}
+	}
+
+	s.mu.Lock()
+	if !s.hasSessionSnapshot || (s.status.State != "connected" && s.status.State != "connecting") {
+		s.mu.Unlock()
+		return
+	}
+	if s.status.PendingReconnect == pending && prevPending == pending {
+		s.mu.Unlock()
+		return
+	}
+	s.status.PendingReconnect = pending
+	snap := s.status
+	s.mu.Unlock()
+	emitEvent("tunnel:state", snap)
+}
+
 func (s *TunnelService) Connect(profileID string) error {
 	s.cancelRecovery()
 	s.resetRecoveryBudget()
@@ -302,11 +432,16 @@ func (s *TunnelService) connectInternal(profileID string, isRecovery bool) error
 	_ = s.disconnectInternal(isRecovery)
 	_ = s.settings.SetActiveSelection(p.ID, p.GroupID)
 
-	mode, obfs, noDTLS, workers := resolveEffectiveProfileConfig(st, p)
-	ep := resolveTargetEndpoints(st, p, mode, noDTLS)
+	stSnap := cloneSettings(st)
+	pSnap := cloneProfile(p)
+	mode, obfs, noDTLS, workers := resolveEffectiveProfileConfig(stSnap, pSnap)
+	ep := resolveTargetEndpoints(stSnap, pSnap, mode, noDTLS)
 	peerAddr := ep.PeerAddr
 
 	s.mu.Lock()
+	s.hasSessionSnapshot = true
+	s.runningProfile = pSnap
+	s.runningSettings = stSnap
 	s.prevStatsAt = time.Now()
 	s.prevUp = 0
 	s.prevDown = 0
@@ -316,10 +451,10 @@ func (s *TunnelService) connectInternal(profileID string, isRecovery bool) error
 		s.connectTimer.Stop()
 		s.connectTimer = nil
 	}
-	if st.ConnectTimeoutEnabled || isRecovery {
+	if stSnap.ConnectTimeoutEnabled || isRecovery {
 		timeout := s.connectTimeout
 		if timeout <= 0 {
-			if isRecovery && !st.ConnectTimeoutEnabled {
+			if isRecovery && !stSnap.ConnectTimeoutEnabled {
 				timeout = defaultRecoveryConnectTimeout
 			} else {
 				timeout = defaultConnectTimeout
@@ -330,35 +465,36 @@ func (s *TunnelService) connectInternal(profileID string, isRecovery bool) error
 		})
 	}
 	s.status = TunnelStatus{
-		State:       "connecting",
-		ProfileID:   p.ID,
-		ProfileName: p.Name,
-		ServerAddr:  peerAddr,
-		Mode:        mode,
-		VkAuthMode:  st.VkAuthMode,
-		SocksAddr:   st.SocksAddr,
+		State:            "connecting",
+		ProfileID:        pSnap.ID,
+		ProfileName:      pSnap.Name,
+		ServerAddr:       peerAddr,
+		Mode:             mode,
+		VkAuthMode:       stSnap.VkAuthMode,
+		SocksAddr:        stSnap.SocksAddr,
+		PendingReconnect: false,
 	}
 	s.mu.Unlock()
 	emitEvent("tunnel:state", s.GetStatus())
-	ruGeoIPActive := st.BypassMode == "exclude" && st.BypassRuGeoIP
+	ruGeoIPActive := stSnap.BypassMode == "exclude" && stSnap.BypassRuGeoIP
 	s.AppendLog("INFO", appTrf("[TUNNEL] Connecting profile %q (%s) listener=%s portSrc=%s ports=[dtls=%d direct=%d raw=%d] mode=%s vkAuth=%s obfs=%s turn=%s noDTLS=%v goDns=%s workers=%d bypass=%s ruGeoIp=%v blockOutsideDns=%v connectTimeout=%v",
 		"[TUNNEL] Подключение профиля %q (%s) listener=%s portSrc=%s ports=[dtls=%d direct=%d raw=%d] mode=%s vkAuth=%s obfs=%s turn=%s noDTLS=%v goDns=%s workers=%d bypass=%s ruGeoIp=%v blockOutsideDns=%v connectTimeout=%v",
-		p.Name, peerAddr, ep.Listener, ep.PortSource, ep.DTLSPort, ep.DirectPort, ep.RawPort, mode, st.VkAuthMode, obfs, st.TurnTransport, noDTLS, st.GoDNS, workers, st.BypassMode, ruGeoIPActive, st.BlockOutsideDNS, st.ConnectTimeoutEnabled))
+		pSnap.Name, peerAddr, ep.Listener, ep.PortSource, ep.DTLSPort, ep.DirectPort, ep.RawPort, mode, stSnap.VkAuthMode, obfs, stSnap.TurnTransport, noDTLS, stSnap.GoDNS, workers, stSnap.BypassMode, ruGeoIPActive, stSnap.BlockOutsideDNS, stSnap.ConnectTimeoutEnabled))
 
-	dnsFallback := effectiveDNSFallback(st.DNSFallback)
+	dnsFallback := effectiveDNSFallback(stSnap.DNSFallback)
 
 	bypassCtx, bypassCancel := context.WithTimeout(context.Background(), 20*time.Second)
 	var bypassCIDRs []string
-	activeRules := st.ActiveRoutingRules()
-	if st.BypassMode != "all" && strings.TrimSpace(activeRules) != "" {
-		bRes := BuildBypassCIDRsWithOptions(bypassCtx, activeRules, st.GoDNS, dnsFallback, st.BypassMode == "whitelist")
+	activeRules := stSnap.ActiveRoutingRules()
+	if stSnap.BypassMode != "all" && strings.TrimSpace(activeRules) != "" {
+		bRes := BuildBypassCIDRsWithOptions(bypassCtx, activeRules, stSnap.GoDNS, dnsFallback, stSnap.BypassMode == "whitelist")
 		bypassCIDRs = bRes.CIDRs
-		s.AppendLog("INFO", appTrf("[TUNNEL] Bypass (%s): %d CIDR(s) resolved", "[TUNNEL] Обход (%s): резолвлено %d CIDR", st.BypassMode, len(bypassCIDRs)))
+		s.AppendLog("INFO", appTrf("[TUNNEL] Bypass (%s): %d CIDR(s) resolved", "[TUNNEL] Обход (%s): резолвлено %d CIDR", stSnap.BypassMode, len(bypassCIDRs)))
 		if len(bRes.Unresolved) > 0 {
 			s.AppendLog("WARNING", appTr("Failed to resolve bypass domains: ", "Не удалось резолвить bypass домены: ")+strings.Join(bRes.Unresolved, ", "))
 		}
 	} else {
-		s.AppendLog("INFO", appTrf("[TUNNEL] Bypass (%s, ruGeoIp=%v): custom domain resolution skipped", "[TUNNEL] Обход (%s, ruGeoIp=%v): резолв пользовательских доменов не требуется", st.BypassMode, ruGeoIPActive))
+		s.AppendLog("INFO", appTrf("[TUNNEL] Bypass (%s, ruGeoIp=%v): custom domain resolution skipped", "[TUNNEL] Обход (%s, ruGeoIp=%v): резолв пользовательских доменов не требуется", stSnap.BypassMode, ruGeoIPActive))
 	}
 	bypassCancel()
 
@@ -366,39 +502,39 @@ func (s *TunnelService) connectInternal(profileID string, isRecovery bool) error
 
 	coreInst := core.New(core.Config{
 		PeerAddr:       peerAddr,
-		Password:       p.Password,
-		Hashes:         p.Hashes,
+		Password:       pSnap.Password,
+		Hashes:         append([]string(nil), pSnap.Hashes...),
 		DeviceID:       GetOrCreateDeviceID(),
 		Workers:        workers,
-		AccountPerHash: st.AccountPerHash,
+		AccountPerHash: stSnap.AccountPerHash,
 		Mode:           mode,
 		NoDTLS:         noDTLS,
 		ObfsMode:       obfs,
-		TurnTransport:  st.TurnTransport,
-		TurnHosts:      core.ParseTurnHosts(st.TurnHosts),
-		TurnPort:       st.TurnPort,
-		VkAuthMode:     st.VkAuthMode,
-		VkAnonPath:     st.VkAnonPath,
-		CaptchaMode:    st.CaptchaMode,
-		GoDNS:          st.GoDNS,
+		TurnTransport:  stSnap.TurnTransport,
+		TurnHosts:      core.ParseTurnHosts(stSnap.TurnHosts),
+		TurnPort:       stSnap.TurnPort,
+		VkAuthMode:     stSnap.VkAuthMode,
+		VkAnonPath:     stSnap.VkAnonPath,
+		CaptchaMode:    stSnap.CaptchaMode,
+		GoDNS:          stSnap.GoDNS,
 		DNSFallback:    dnsFallback,
-		TunnelDNS:      st.CustomDNS,
+		TunnelDNS:      stSnap.CustomDNS,
 		TeamsCachePath: filepath.Join(ConfigDir(), "teams_creds.json"),
 		ProfileDir:     ConfigDir(),
-		DiagKey:        p.DiagKey,
+		DiagKey:        pSnap.DiagKey,
 		DiagPorts:      diagPorts,
-		DiagAuto:       st.DiagAuto,
-		SocksAddr:      st.SocksAddr,
-		SocksAuth:      st.SocksAuth,
-		SocksUser:      st.SocksUser,
-		SocksPass:      st.SocksPass,
+		DiagAuto:       stSnap.DiagAuto,
+		SocksAddr:      stSnap.SocksAddr,
+		SocksAuth:      stSnap.SocksAuth,
+		SocksUser:      stSnap.SocksUser,
+		SocksPass:      stSnap.SocksPass,
 	})
 
 	s.CleanupDirtySession("pre-connect")
 	physGW, _ := DiscoverWindowsDNSAndGateway()
 	var socksGuardAddr string
 	if mode == "socks" {
-		socksGuardAddr = st.SocksAddr
+		socksGuardAddr = stSnap.SocksAddr
 	}
 	_ = writeActiveSessionGuard(activeSessionState{
 		Mode:            mode,
@@ -414,8 +550,12 @@ func (s *TunnelService) connectInternal(profileID string, isRecovery bool) error
 		clearActiveSessionGuard()
 		s.AppendLog("ERROR", appTrf("[TUNNEL] Core start failed: %v", "[TUNNEL] Не удалось запустить ядро туннеля: %v", err))
 		s.mu.Lock()
+		s.hasSessionSnapshot = false
+		s.runningProfile = Profile{}
+		s.runningSettings = Settings{}
 		s.status.State = "error"
 		s.status.Error = err.Error()
+		s.status.PendingReconnect = false
 		s.mu.Unlock()
 		emitEvent("tunnel:state", s.GetStatus())
 		return err
@@ -428,11 +568,11 @@ func (s *TunnelService) connectInternal(profileID string, isRecovery bool) error
 	s.sessionCancel = sessCancel
 	s.mu.Unlock()
 
-	if st.BypassMode == "exclude" && HasDomainBypassRules(st.BypassRules) {
-		go s.domainBypassRefreshLoop(sessCtx, st)
+	if stSnap.BypassMode == "exclude" && HasDomainBypassRules(stSnap.BypassRules) {
+		go s.domainBypassRefreshLoop(sessCtx, stSnap)
 	}
 
-	go s.eventPumpLoop(coreInst, eventsCh, p, st, bypassCIDRs, st.BypassMode == "whitelist")
+	go s.eventPumpLoop(coreInst, eventsCh, pSnap, stSnap, bypassCIDRs, stSnap.BypassMode == "whitelist")
 	return nil
 }
 
@@ -497,6 +637,9 @@ func (s *TunnelService) eventPumpLoop(
 		isCurrent := s.activeCore == coreInst
 		if isCurrent {
 			s.activeCore = nil
+			s.hasSessionSnapshot = false
+			s.runningProfile = Profile{}
+			s.runningSettings = Settings{}
 			if s.sessionCancel != nil {
 				s.sessionCancel()
 				s.sessionCancel = nil
@@ -505,6 +648,7 @@ func (s *TunnelService) eventPumpLoop(
 			s.status.ActiveWorkers = 0
 			s.status.UpBps = 0
 			s.status.DownBps = 0
+			s.status.PendingReconnect = false
 		}
 		s.mu.Unlock()
 		if isCurrent {
@@ -547,7 +691,7 @@ func (s *TunnelService) eventPumpLoop(
 				healthySince = time.Time{}
 			}
 			lastTickAt = now
-			if !recoveryFired && st.AutoRecoverDeadTunnel && hadWorkersOnce && curActiveWorkers == 0 && !zeroWorkersSince.IsZero() && now.Sub(zeroWorkersSince) >= grace && s.GetStatus().State == "connected" {
+			if !recoveryFired && s.autoRecoverEnabled(st) && hadWorkersOnce && curActiveWorkers == 0 && !zeroWorkersSince.IsZero() && now.Sub(zeroWorkersSince) >= grace && s.GetStatus().State == "connected" {
 				recoveryFired = true
 				go s.triggerDeadTunnelRecovery(p, "dead_workers_timeout")
 			}
@@ -572,7 +716,7 @@ func (s *TunnelService) eventPumpLoop(
 		case core.EventDiag:
 			if ev.Diag != nil {
 				emitEvent("diag:event", *ev.Diag)
-				if !recoveryFired && st.AutoRecoverDeadTunnel && ev.Diag.Ev == "verdict" && hadWorkersOnce && curActiveWorkers == 0 && isRecoverableNetDiagVerdict(ev.Diag.Code) && s.GetStatus().State == "connected" {
+				if !recoveryFired && s.autoRecoverEnabled(st) && ev.Diag.Ev == "verdict" && hadWorkersOnce && curActiveWorkers == 0 && isRecoverableNetDiagVerdict(ev.Diag.Code) && s.GetStatus().State == "connected" {
 					recoveryFired = true
 					go s.triggerDeadTunnelRecovery(p, "netdiag:"+ev.Diag.Code)
 				}
@@ -708,6 +852,13 @@ func (s *TunnelService) eventPumpLoop(
 	}
 }
 
+func (s *TunnelService) autoRecoverEnabled(snapshot Settings) bool {
+	if s.settings != nil {
+		return s.settings.GetSettings().AutoRecoverDeadTunnel
+	}
+	return snapshot.AutoRecoverDeadTunnel
+}
+
 func (s *TunnelService) markConnected() {
 	s.mu.Lock()
 	if s.connectTimer != nil {
@@ -723,6 +874,10 @@ func (s *TunnelService) markConnected() {
 	s.mu.Unlock()
 	s.AppendLog("INFO", appTrf("[TUNNEL] Connected (%s, mode=%s, server=%s)", "[TUNNEL] Подключено (%s, режим=%s, сервер=%s)", snap.ProfileName, snap.Mode, snap.ServerAddr))
 	emitEvent("tunnel:state", snap)
+	s.refreshPendingReconnectStatus()
+	if s.profiles != nil {
+		s.profiles.onTunnelConnected()
+	}
 }
 
 func (s *TunnelService) handleConnectTimeout(attemptID uint64, timeout time.Duration) {
@@ -736,6 +891,8 @@ func (s *TunnelService) handleConnectTimeout(attemptID uint64, timeout time.Dura
 	profileName := s.status.ProfileName
 	mode := s.status.Mode
 	serverAddr := s.status.ServerAddr
+	runningSnap := cloneProfile(s.runningProfile)
+	hasRunningSnap := s.hasSessionSnapshot
 	s.mu.Unlock()
 
 	wasRecovery := s.isRecoveryConn()
@@ -758,9 +915,13 @@ func (s *TunnelService) handleConnectTimeout(attemptID uint64, timeout time.Dura
 	if wasRecovery && s.profiles != nil {
 		failedProf, ok := s.profiles.GetProfile(profileID)
 		if !ok {
-			s.recoveryMu.Lock()
-			failedProf = s.recoveryOrigProfile
-			s.recoveryMu.Unlock()
+			if hasRunningSnap && runningSnap.ID != "" {
+				failedProf = runningSnap
+			} else {
+				s.recoveryMu.Lock()
+				failedProf = s.recoveryOrigProfile
+				s.recoveryMu.Unlock()
+			}
 		}
 		go s.triggerDeadTunnelRecovery(failedProf, "recovery_connect_timeout")
 		return
@@ -860,6 +1021,9 @@ func (s *TunnelService) disconnectInternal(preserveRecovery bool) error {
 	s.activeCore = nil
 	s.sessionCancel = nil
 	s.sessionCtx = nil
+	s.hasSessionSnapshot = false
+	s.runningProfile = Profile{}
+	s.runningSettings = Settings{}
 	s.mu.Unlock()
 
 	if wasActive {
@@ -913,6 +1077,7 @@ func (s *TunnelService) disconnectInternal(preserveRecovery bool) error {
 		s.status.UpBps = 0
 		s.status.DownBps = 0
 		s.status.ConnectedSince = 0
+		s.status.PendingReconnect = false
 		s.mu.Unlock()
 		s.AppendLog("INFO", appTr("[TUNNEL] Disconnected cleanly", "[TUNNEL] Туннель корректно отключён"))
 		emitEvent("tunnel:state", s.GetStatus())
@@ -924,9 +1089,18 @@ func (s *TunnelService) disconnectInternal(preserveRecovery bool) error {
 }
 
 func (s *TunnelService) Reconnect() error {
-	pid := s.GetStatus().ProfileID
-	if pid == "" && s.settings != nil {
-		pid = s.settings.GetSettings().ActiveProfileID
+	var pid string
+	if s.settings != nil {
+		if activeID := strings.TrimSpace(s.settings.GetSettings().ActiveProfileID); activeID != "" {
+			if s.profiles == nil {
+				pid = activeID
+			} else if _, ok := s.profiles.GetProfile(activeID); ok {
+				pid = activeID
+			}
+		}
+	}
+	if pid == "" {
+		pid = s.GetStatus().ProfileID
 	}
 	s.AppendLog("INFO", appTrf("[TUNNEL] Reconnect requested (profileId=%s)", "[TUNNEL] Запрошено переподключение (profileId=%s)", pid))
 	_ = s.Disconnect()

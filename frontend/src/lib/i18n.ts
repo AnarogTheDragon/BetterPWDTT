@@ -119,8 +119,16 @@ const en = {
   errInvalidPortsRange: "Use 1-65535 for DTLS port and 0-65535 for Direct/Raw ports.",
   turnTransportShort: "TURN",
   settingsLockedBanner:
-    "Tunnel is active — disconnect to change settings, routing, or server profile.",
+    "Tunnel is active - disconnect to change settings, routing, or server profile.",
   settingsLockedBadge: "Locked (tunnel active)",
+  pendingReconnectBanner:
+    "Tunnel or routing settings changed. Your active connection keeps running undisturbed; reconnect to apply the new settings.",
+  reconnectNowBtn: "Reconnect Now",
+  reconnectingBtn: "Reconnecting...",
+  connectRunningServerHint: "Currently connected to:",
+  connectRunningRemovedNote: "(removed by subscription update - reconnect to switch)",
+  settingsNextReconnectNote:
+    "Tunnel is active: appearance, language, logs, and subscription settings apply immediately; tunnel, DNS, and routing changes save now and apply on next reconnect.",
   speedDown: "Download",
   speedUp: "Upload",
   workers: "Workers",
@@ -213,6 +221,7 @@ const en = {
   workerUnit: "worker(s)",
   pingErrBadge: "error",
   quickConnectBtn: "Connect",
+  quickSwitchBtn: "Switch",
   shareQrTooltip: "Share / QR",
   moveUpTooltip: "Move up",
   moveDownTooltip: "Move down",
@@ -422,7 +431,7 @@ const en = {
   bypassLoadBlockedPresetBtn: "Load blocked sites starter list (YouTube, Facebook, X, Bluesky, Discord)",
   bypassLoadBlockedTooltip:
     "Fills ONLY the Whitelist box below with ready-made domains (YouTube, Facebook, Instagram, X, Bluesky, Discord). Never affects Russia Mode or Bypass rules.",
-  bypassBlockedPresetLoadedToast: "Loaded starter list into Whitelist rules (click Save or Test to resolve)",
+  bypassBlockedPresetLoadedToast: "Loaded starter list into Whitelist rules (auto-saved)",
   bypassWhitelistCdnNote:
     "Tip: Large platforms like YouTube, Instagram, and X constantly rotate CDN IPs. If a site partially fails to load in Whitelist mode, switch to Russia Mode above so all non-Russian CDNs automatically go through VPN.",
   bypassGuideSummary: "How Split Routing & DNS Work (Beginner Guide)",
@@ -469,6 +478,8 @@ const en = {
   bypassSaveTooltip:
     "Saves the selected routing mode and custom rule lists. Applied the next time you connect.",
   bypassSavedToast: "Split routing rules saved",
+  bypassRulesTooLargeErr:
+    "Rules list exceeds 512 KB or contains invalid control characters.",
   bypassPreviewTitle: "Resolved Routes Preview",
   bypassPreviewRuIncluded: "Offline Russia GeoIP active:",
   bypassTruncatedBadge: "Capped at 25,000 CIDRs",
@@ -661,7 +672,7 @@ const en = {
   subAutoUpdate6h: "Every 6 hours",
   subAutoUpdate12h: "Every 12 hours",
   subAutoUpdateIntervalHint:
-    "Checks saved subscription URLs in the background when their update interval has elapsed. Never runs while the tunnel is connecting or active (deferred until disconnect), and cancels safely on shutdown.",
+    "Checks saved subscription URLs in the background when their update interval has elapsed. Works both offline and while VPN is connected (only pauses briefly while connecting), and automatically retries blocked subscriptions once VPN connects.",
   subAutoUpdateStartupLabel: "Update subscriptions on app startup",
   subAutoUpdateStartupHint:
     "Enabled by default. Refreshes subscriptions once when BetterPWDTT launches (before Auto-Connect if enabled). Deduplicated with the periodic interval so both never run twice at once.",
@@ -819,8 +830,16 @@ const ru: Record<keyof typeof en, string> = {
   errInvalidPortsRange: "Укажите 1-65535 для DTLS-порта и 0-65535 для Direct/Raw портов.",
   turnTransportShort: "TURN",
   settingsLockedBanner:
-    "Туннель активен — отключитесь, чтобы изменить настройки, маршруты или профиль сервера.",
+    "Туннель активен - отключитесь, чтобы изменить настройки, маршруты или профиль сервера.",
   settingsLockedBadge: "Заблокировано (туннель активен)",
+  pendingReconnectBanner:
+    "Настройки туннеля или маршрутизации изменены. Текущее подключение продолжает работать стабильно; переподключитесь, чтобы применить изменения.",
+  reconnectNowBtn: "Переподключить",
+  reconnectingBtn: "Переподключение...",
+  connectRunningServerHint: "Сейчас подключено к:",
+  connectRunningRemovedNote: "(удалён обновлением подписки - переподключитесь для смены)",
+  settingsNextReconnectNote:
+    "Туннель активен: тема, язык, логи и автообновление подписок применяются сразу; параметры туннеля, DNS и маршрутов сохраняются сейчас и вступят в силу при следующем переподключении.",
   speedDown: "Загрузка",
   speedUp: "Отдача",
   workers: "Потоки",
@@ -911,6 +930,7 @@ const ru: Record<keyof typeof en, string> = {
   workerUnit: "поток(а)",
   pingErrBadge: "ошибка",
   quickConnectBtn: "Подкл.",
+  quickSwitchBtn: "Перекл.",
   shareQrTooltip: "Поделиться / QR",
   moveUpTooltip: "Выше",
   moveDownTooltip: "Ниже",
@@ -1117,7 +1137,7 @@ const ru: Record<keyof typeof en, string> = {
   bypassLoadBlockedPresetBtn: "Загрузить стартовый список (YouTube, Facebook, X, Bluesky, Discord)",
   bypassLoadBlockedTooltip:
     "Заполняет ТОЛЬКО поле Белого списка готовыми доменами (YouTube, Facebook, Instagram, X, Bluesky, Discord). Не затрагивает Режим РФ и список исключений.",
-  bypassBlockedPresetLoadedToast: "Стартовый список загружен в Белый список (нажмите Сохранить или Проверить)",
+  bypassBlockedPresetLoadedToast: "Стартовый список загружен в Белый список (сохранено автоматически)",
   bypassWhitelistCdnNote:
     "Совет: крупные площадки (YouTube, Instagram, X) постоянно меняют IP своих CDN. Если часть медиа не загружается в Белом списке, включите Режим РФ выше: тогда все зарубежные CDN гарантированно пойдут через VPN.",
   bypassGuideSummary: "Как работает маршрутизация и защита DNS (понятная инструкция)",
@@ -1164,6 +1184,8 @@ const ru: Record<keyof typeof en, string> = {
   bypassSaveTooltip:
     "Сохраняет выбранный режим маршрутизации и списки правил. Применится при следующем подключении.",
   bypassSavedToast: "Правила маршрутизации сохранены",
+  bypassRulesTooLargeErr:
+    "Список правил превышает 512 КБ или содержит недопустимые управляющие символы.",
   bypassPreviewTitle: "Предпросмотр маршрутов",
   bypassPreviewRuIncluded: "Офлайн GeoIP РФ активен:",
   bypassTruncatedBadge: "Ограничено 25 000 CIDR",
@@ -1353,7 +1375,7 @@ const ru: Record<keyof typeof en, string> = {
   subAutoUpdate6h: "Каждые 6 часов",
   subAutoUpdate12h: "Каждые 12 часов",
   subAutoUpdateIntervalHint:
-    "Автоматически обновляет сохранённые подписки в фоне по истечении интервала. Никогда не запускается во время подключения или работы туннеля (откладывается до отключения) и безопасно прерывается при выходе.",
+    "Автоматически обновляет сохранённые подписки в фоне по истечении интервала. Работает и без VPN, и при активном подключении (приостанавливается только на момент установления соединения), а при ошибке без VPN автоматически повторяет попытку после подключения.",
   subAutoUpdateStartupLabel: "Обновлять подписки при каждом запуске",
   subAutoUpdateStartupHint:
     "Включено по умолчанию. Обновляет подписки один раз при запуске программы (до автоподключения, если оно включено). Согласовано с интервалом: даже если 3 часа уже прошли при старте, обновление выполнится ровно один раз.",

@@ -111,12 +111,14 @@ export function ConnectPage({
     profiles.find((p) => p.id === settings.activeProfileId) ?? profiles[0] ?? null;
 
   const isBusy = tunnel.state === "connected" || tunnel.state === "connecting";
-
-  useEffect(() => {
-    if (isBusy) {
-      setFrozenProfiles(null);
-    }
-  }, [isBusy]);
+  const runningRemoved =
+    isBusy &&
+    Boolean(tunnel.profileId) &&
+    !profiles.some((p) => p.id === tunnel.profileId);
+  const runningDiffersFromSelected =
+    isBusy &&
+    Boolean(tunnel.profileName) &&
+    (!activeProfile || activeProfile.id !== tunnel.profileId || runningRemoved);
 
   // Resolve effective protocol parameters including server/subscription profile overrides.
   const modeLocked = Boolean(activeProfile?.modeOverride);
@@ -177,7 +179,6 @@ export function ConnectPage({
 
   const handleSelectProfile = async (id: string) => {
     setFrozenProfiles(null);
-    if (isBusy) return;
     if (!profiles.some((p) => p.id === id)) {
       const fallback =
         profiles.find((p) => p.id === settings.activeProfileId) ?? profiles[0] ?? null;
@@ -282,7 +283,7 @@ export function ConnectPage({
 
   const handleSaveHashes = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!activeProfile || savingHashes || isBusy) return;
+    if (!activeProfile || savingHashes) return;
     setSavingHashes(true);
     try {
       const parsed = hashesText
@@ -313,7 +314,7 @@ export function ConnectPage({
 
   const handleSavePorts = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!activeProfile || savingPorts || isBusy) return;
+    if (!activeProfile || savingPorts) return;
     const dtlsNum = Number(dtlsPortDraft);
     const directNum = Number(directPortDraft);
     const rawNum = Number(rawPortDraft);
@@ -422,15 +423,6 @@ export function ConnectPage({
         </div>
       )}
 
-      {isBusy && (
-        <div className="alert warn" role="status">
-          <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
-            <IconLock size={16} style={{ flexShrink: 0 }} aria-hidden="true" />
-            <span>{t("settingsLockedBanner")}</span>
-          </div>
-        </div>
-      )}
-
       {tunnel.error && tunnel.state !== "connected" && (
         <div className="alert err" role="alert">
           <span>{tunnel.error}</span>
@@ -461,15 +453,14 @@ export function ConnectPage({
                 <select
                   id="connect-profile-select"
                   className="select"
-                  disabled={isBusy}
                   value={selectValue}
                   onMouseDown={() => {
-                    if (!isBusy && !frozenProfiles) {
+                    if (!frozenProfiles) {
                       setFrozenProfiles(profiles);
                     }
                   }}
                   onFocus={() => {
-                    if (!isBusy && !frozenProfiles) {
+                    if (!frozenProfiles) {
                       setFrozenProfiles(profiles);
                     }
                   }}
@@ -500,6 +491,14 @@ export function ConnectPage({
                   </ActionTip>
                 )}
               </div>
+              {runningDiffersFromSelected && (
+                <span className="field-hint">
+                  {t("connectRunningServerHint")}{" "}
+                  <strong>{tunnel.profileName}</strong>
+                  {tunnel.serverAddr ? ` (${tunnel.serverAddr})` : ""}
+                  {runningRemoved ? ` ${t("connectRunningRemovedNote")}` : ""}
+                </span>
+              )}
             </div>
 
             {activeProfile && (
@@ -526,7 +525,6 @@ export function ConnectPage({
                     <button
                       type="button"
                       className="btn btn-sm"
-                      disabled={isBusy}
                       onClick={handleOpenPortsModal}
                     >
                       <IconEdit size={14} />
@@ -538,7 +536,6 @@ export function ConnectPage({
                       <button
                         type="button"
                         className={`btn btn-sm ${missingHashes ? "btn-primary" : ""}`}
-                        disabled={isBusy}
                         onClick={handleOpenHashesModal}
                       >
                         <IconHash size={14} />
@@ -556,7 +553,7 @@ export function ConnectPage({
 
             <div className="grid-2">
               <div className="field">
-                <fieldset className="radio-group" disabled={isBusy || modeLocked}>
+                <fieldset className="radio-group" disabled={modeLocked}>
                   <legend>
                     {t("tunnelModeLegend")}
                     {modeLocked ? ` · ${t("profileOverrideBadge")}` : ""}
@@ -581,7 +578,7 @@ export function ConnectPage({
               </div>
 
               <div className="field">
-                <fieldset className="radio-group" disabled={isBusy || obfsLocked}>
+                <fieldset className="radio-group" disabled={obfsLocked}>
                   <legend>
                     {t("obfsShort")}
                     {obfsLocked ? ` · ${t("profileOverrideBadge")}` : ""}
@@ -626,7 +623,6 @@ export function ConnectPage({
                     min={1}
                     max={9}
                     step={1}
-                    disabled={isBusy}
                     value={accountPerCall}
                     onChange={(e) => {
                       void onUpdateSettings({
@@ -672,7 +668,6 @@ export function ConnectPage({
                     min={9}
                     max={54}
                     step={9}
-                    disabled={isBusy}
                     value={teamWorkers}
                     onChange={(e) => {
                       void onUpdateSettings({
@@ -702,7 +697,7 @@ export function ConnectPage({
 
             {/* VK Auth Method + Mode-specific status / warnings */}
             <div className="connect-panel-box">
-              <fieldset className="radio-group" disabled={isBusy}>
+              <fieldset className="radio-group">
                 <legend>{t("vkAuthLegend")}</legend>
                 {[
                   { val: "teams", label: t("authTeamsShort") },
@@ -768,7 +763,6 @@ export function ConnectPage({
                       <button
                         type="button"
                         className={`btn btn-sm ${vkAuth.loggedIn ? "" : "btn-primary"}`}
-                        disabled={isBusy}
                         onClick={() => api.auth.OpenVKLogin()}
                       >
                         <IconLogin size={14} /> {t("vkSignIn")}
@@ -777,7 +771,6 @@ export function ConnectPage({
                         <button
                           type="button"
                           className="btn btn-sm btn-danger"
-                          disabled={isBusy}
                           onClick={async () => {
                             await api.auth.ClearVKSessionData();
                             onToast(t("vkClearedToast"));
@@ -797,7 +790,6 @@ export function ConnectPage({
                   <button
                     type="button"
                     className="btn btn-sm"
-                    disabled={isBusy}
                     onClick={handleOpenHashesModal}
                   >
                     <IconHash size={14} /> {t("editHashesBtn")}
@@ -808,7 +800,7 @@ export function ConnectPage({
 
             <div className="connect-panel-box">
               <div className="field">
-                <fieldset className="radio-group" disabled={isBusy}>
+                <fieldset className="radio-group">
                   <legend>{t("turnTransportLabel")}</legend>
                   {[
                     { val: "tcp", label: "TCP" },
@@ -835,7 +827,7 @@ export function ConnectPage({
                 <label className="checkbox-row">
                   <input
                     type="checkbox"
-                    disabled={isBusy || noDtlsLocked}
+                    disabled={noDtlsLocked}
                     checked={effectiveNoDtls}
                     aria-describedby="connect-nodtls-hint"
                     onChange={(e) =>
@@ -934,7 +926,6 @@ export function ConnectPage({
               >
                 <input
                   type="checkbox"
-                  disabled={isBusy}
                   checked={settings.bypassMode === "exclude" && Boolean(settings.bypassRuGeoIp)}
                   onChange={(e) => {
                     const enableRu = e.target.checked;
@@ -1030,7 +1021,6 @@ export function ConnectPage({
               id="connect-hashes-textarea"
               className="textarea mono"
               rows={5}
-              disabled={isBusy}
               value={hashesText}
               onChange={(e) => setHashesText(e.target.value)}
             />
@@ -1047,7 +1037,7 @@ export function ConnectPage({
             <button
               type="submit"
               className="btn btn-primary"
-              disabled={savingHashes || isBusy}
+              disabled={savingHashes}
             >
               <IconCheck size={15} /> {savingHashes ? t("savingLabel") : t("saveBtn")}
             </button>
@@ -1072,7 +1062,6 @@ export function ConnectPage({
                 min={1}
                 max={65535}
                 className="input mono"
-                disabled={isBusy}
                 value={dtlsPortDraft}
                 onChange={(e) => setDtlsPortDraft(Number(e.target.value))}
               />
@@ -1085,7 +1074,6 @@ export function ConnectPage({
                 min={0}
                 max={65535}
                 className="input mono"
-                disabled={isBusy}
                 value={directPortDraft}
                 onChange={(e) => setDirectPortDraft(Number(e.target.value) || 0)}
               />
@@ -1101,7 +1089,6 @@ export function ConnectPage({
                 min={0}
                 max={65535}
                 className="input mono"
-                disabled={isBusy}
                 value={rawPortDraft}
                 onChange={(e) => setRawPortDraft(Number(e.target.value) || 0)}
               />
@@ -1121,7 +1108,7 @@ export function ConnectPage({
             <button
               type="submit"
               className="btn btn-primary"
-              disabled={savingPorts || isBusy}
+              disabled={savingPorts}
             >
               <IconCheck size={15} /> {savingPorts ? t("savingLabel") : t("saveBtn")}
             </button>

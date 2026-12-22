@@ -478,6 +478,7 @@ export interface TunnelStatus {
     "connectedSince": number;
     "socksAddr"?: string;
     "error"?: string;
+    "pendingReconnect"?: boolean;
 }
 
 /**

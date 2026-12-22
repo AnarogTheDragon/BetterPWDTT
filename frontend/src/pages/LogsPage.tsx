@@ -26,7 +26,6 @@ export function LogsPage({
   logs,
   verboseLogs,
   autoScroll,
-  locked = false,
   onUpdateLogPrefs,
   onClearLogs,
   onToast,
@@ -128,14 +127,9 @@ export function LogsPage({
                 {lvl}
               </button>
             ))}
-            <label
-              className="checkbox-row"
-              style={{ marginInlineStart: 6 }}
-              title={locked ? t("settingsLockedBanner") : undefined}
-            >
+            <label className="checkbox-row" style={{ marginInlineStart: 6 }}>
               <input
                 type="checkbox"
-                disabled={locked}
                 checked={autoScroll}
                 onChange={(e) => {
                   void onUpdateLogPrefs(verboseLogs, e.target.checked);
@@ -146,11 +140,10 @@ export function LogsPage({
             <label
               className="checkbox-row"
               style={{ marginInlineStart: 6 }}
-              title={locked ? t("settingsLockedBanner") : t("verboseLogsHint")}
+              title={t("verboseLogsHint")}
             >
               <input
                 type="checkbox"
-                disabled={locked}
                 checked={verboseLogs}
                 onChange={(e) => {
                   void onUpdateLogPrefs(e.target.checked, autoScroll);
